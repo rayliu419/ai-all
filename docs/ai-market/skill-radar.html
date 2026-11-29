@@ -1,0 +1,1331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Skill / 插件雷达 · 2026-11-29</title>
+<style>
+  :root { --bg:#f5faf6; --card:#e8f5ec; --line:#c3dbcc; --ink:#2d3a31; --muted:#5f7266; --accent:#A83E1E; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.65 -apple-system,"PingFang SC","Segoe UI",system-ui,sans-serif; }
+  .page { max-width: 1080px; margin: 0 auto; padding: 40px 28px 80px; }
+  header.top { border-bottom:2px solid var(--line); padding-bottom:18px; margin-bottom:26px; }
+  h1 { font-size:26px; margin:0 0 6px; letter-spacing:.5px; }
+  .meta { color:var(--muted); font-size:13.5px; }
+  .stats { display:flex; gap:18px; flex-wrap:wrap; margin-top:12px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 12px; font-size:13px; }
+  .stat b { color:var(--accent); }
+  .toolbar { position:sticky; top:0; background:var(--bg); padding:12px 0; display:flex; gap:12px; align-items:center; border-bottom:1px solid var(--line); z-index:5; }
+  .toolbar input[type=search] { flex:1; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:#fff; font:inherit; }
+  .toolbar label { font-size:13px; color:var(--muted); white-space:nowrap; }
+  .picks { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 20px; margin:24px 0; }
+  .picks h2 { margin:0 0 10px; font-size:16px; }
+  .picks ul { margin:0; padding-left:20px; }
+  section { margin:36px 0 0; scroll-margin-top: 64px; }
+  h2 { font-size:17px; margin:0 0 4px; padding-left:10px; border-left:4px solid var(--accent); }
+  h2 .count { font-size:12px; color:var(--muted); font-weight:400; margin-left:8px; }
+  .note { color:var(--muted); font-size:13px; margin:4px 0 12px 14px; }
+  table { width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  th { text-align:left; font-size:12.5px; color:var(--muted); font-weight:600; background:var(--card); padding:8px 12px; border-bottom:1px solid var(--line); }
+  td { padding:9px 12px; border-bottom:1px solid #eef6f0; vertical-align:top; font-size:13.5px; }
+  tr:last-child td { border-bottom:none; }
+  tr:hover td { background:#f3fbf5; }
+  .c-name { width:30%; }
+  .c-name a { color:var(--ink); font-weight:600; text-decoration:none; border-bottom:1px dotted var(--line); }
+  .c-name a:hover { color:var(--accent); border-color:var(--accent); }
+  .sub { display:block; color:var(--muted); font-size:11.5px; margin-top:2px; word-break:break-all; }
+  .c-heat { width:12%; white-space:nowrap; color:var(--muted); font-size:12.5px; }
+  .badge { display:inline-block; background:var(--accent); color:#fff; font-size:10px; padding:1px 5px; border-radius:4px; margin-left:6px; vertical-align:middle; }
+  tr.is-new td { background:#fffdf8; }
+  footer { margin-top:48px; padding-top:14px; border-top:1px solid var(--line); color:var(--muted); font-size:12.5px; }
+  .src { display:inline-block; margin-right:10px; }
+  .ok { color:#2f7d4f; } .bad { color:var(--accent); }
+  @media (max-width:720px){ .c-desc { font-size:12.5px; } .c-heat{ display:none; } }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="top">
+  <h1>Skill / 插件雷达</h1>
+  <div class="meta">生成于 2026-11-29 15:07 · 每周自动更新 · 数据源：skills.sh / npm / MCP registry / GitHub</div>
+  <div class="stats">
+    <span class="stat">首次收录 <b>210</b></span>
+    <span class="stat">收录条目 <b>210</b></span>
+    <span class="stat">官方 Skills <b>20</b></span><span class="stat">社区热门 Skills <b>48</b></span><span class="stat">精选合集 <b>12</b></span><span class="stat">新冒头的 Skills 仓库 <b>30</b></span><span class="stat">DeepSeek / DSH 插件 <b>40</b></span><span class="stat">MCP Servers <b>60</b></span>
+  </div>
+</header>
+
+<div class="toolbar">
+  <input type="search" id="q" placeholder="搜名字 / 说明 / 仓库…（例如 pdf、browser、dsh）" autocomplete="off"/>
+  <label><input type="checkbox" id="onlyNew"/> 只看本周新增</label>
+</div>
+
+<div class="picks"><h2>本周值得看</h2><ul>
+<li><a href="https://www.npmjs.com/package/dshmarket" target="_blank" rel="noopener"><b>dshmarket</b></a> — 在 DSH 里直接逛插件市场，点一下就装（246k/周，DSH 生态里安装量最高的社区插件）。</li>
+<li><a href="https://www.skills.sh/vercel-labs/skills/find-skills" target="_blank" rel="noopener"><b>find-skills</b></a> — vercel-labs 的&quot;元技能&quot;：让 agent 自己去找该装哪个 skill，装上后不用再手动翻榜单（4.6M 安装）。</li>
+<li><a href="https://github.com/anthropics/skills/blob/HEAD/skills/skill-creator/SKILL.md" target="_blank" rel="noopener"><b>skill-creator</b></a> — Anthropic 官方的造技能工具：写 SKILL.md、跑 eval、测性能一条龙。看到榜单里有意思的 skill，可以拿它改成自己的版本。</li>
+<li><a href="https://www.npmjs.com/package/dsh-free-search" target="_blank" rel="noopener"><b>dsh-free-search</b></a> — 给 DSH 补上联网：42 个搜索引擎免 key 轮询，周下载 39k。</li>
+<li><a href="https://github.com/tt-a1i/archify" target="_blank" rel="noopener"><b>archify</b></a> — 把想法、计划或代码库变成可交互的架构图 / 一页说明（10 种图型），写设计文档时先出图。</li>
+<li><a href="https://www.skills.sh/vercel-labs/agent-browser/agent-browser" target="_blank" rel="noopener"><b>agent-browser</b></a> — 浏览器自动化 CLI，安装量 1.7M；比 playwright skill 轻，适合&quot;帮我看下这个页面&quot;这类活儿。</li>
+</ul></div>
+
+<section id="new">
+  <h2>首次扫描收录<span class="count">210</span></h2>
+  <p class="note">第一次扫描，全部条目都算「新」；下周起这里只列真正新出现的条目。</p>
+  <table><thead><tr><th>名称</th><th>说明</th><th>热度</th></tr></thead><tbody>
+  
+        <tr class="is-new" data-new="1" data-text="find-skills helps users discover and install agent skills when they ask questions like &quot;how do i do x&quot;, &quot;find a skill for x&quot;, &quot;is there a skill that can...&quot;, or express… vercel-labs/skills">
+          <td class="c-name"><a href="https://www.skills.sh/vercel-labs/skills/find-skills" target="_blank" rel="noopener">find-skills</a><span class="badge">NEW</span><span class="sub">vercel-labs/skills</span></td>
+          <td class="c-desc">Helps users discover and install agent skills when they ask questions like &quot;how do I do X&quot;, &quot;find a skill for X&quot;, &quot;is there a skill that can...&quot;, or express…</td>
+          <td class="c-heat">安装 4.6M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="hyperframes read first to make, edit, animate or render any video with hyperframes (html rendered to video), including launch films, explainers, music videos, charts,… heygen-com/hyperframes">
+          <td class="c-name"><a href="https://www.skills.sh/heygen-com/hyperframes/hyperframes" target="_blank" rel="noopener">hyperframes</a><span class="badge">NEW</span><span class="sub">heygen-com/hyperframes</span></td>
+          <td class="c-desc">Read first to make, edit, animate or render any video with HyperFrames (HTML rendered to video), including launch films, explainers, music videos, charts,…</td>
+          <td class="c-heat">安装 1.7M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="design-mobile-apps design mobile app screens with sleek, edit sleek projects, and implement their designs in react native or html. designed-by-ai/skills">
+          <td class="c-name"><a href="https://www.skills.sh/designed-by-ai/skills/design-mobile-apps" target="_blank" rel="noopener">design-mobile-apps</a><span class="badge">NEW</span><span class="sub">designed-by-ai/skills</span></td>
+          <td class="c-desc">Design mobile app screens with Sleek, edit Sleek projects, and implement their designs in React Native or HTML.</td>
+          <td class="c-heat">安装 1.7M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="agent-browser browser automation cli for ai agents. use when the user needs to interact with websites, including navigating pages, filling forms, clicking buttons, taking… vercel-labs/agent-browser">
+          <td class="c-name"><a href="https://www.skills.sh/vercel-labs/agent-browser/agent-browser" target="_blank" rel="noopener">agent-browser</a><span class="badge">NEW</span><span class="sub">vercel-labs/agent-browser</span></td>
+          <td class="c-desc">Browser automation CLI for AI agents. Use when the user needs to interact with websites, including navigating pages, filling forms, clicking buttons, taking…</td>
+          <td class="c-heat">安装 1.7M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="grill-me a relentless interview to sharpen a plan or design. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/grill-me" target="_blank" rel="noopener">grill-me</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">A relentless interview to sharpen a plan or design.</td>
+          <td class="c-heat">安装 1.6M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="media-use get or make any media for a hyperframes video - music, sound effects, images, icons, logos, voiceover, avatar and generated video, transcripts, cutouts, colour… heygen-com/hyperframes">
+          <td class="c-name"><a href="https://www.skills.sh/heygen-com/hyperframes/media-use" target="_blank" rel="noopener">media-use</a><span class="badge">NEW</span><span class="sub">heygen-com/hyperframes</span></td>
+          <td class="c-desc">Get or make any media for a HyperFrames video - music, sound effects, images, icons, logos, voiceover, avatar and generated video, transcripts, cutouts, colour…</td>
+          <td class="c-heat">安装 1.6M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="reddit-automation find reddit threads where people are genuinely asking for what you offer, then draft short, genuinely helpful replies — disclosing your affiliation honestly… flowkit-labs/skills">
+          <td class="c-name"><a href="https://www.skills.sh/flowkit-labs/skills/reddit-automation" target="_blank" rel="noopener">reddit-automation</a><span class="badge">NEW</span><span class="sub">flowkit-labs/skills</span></td>
+          <td class="c-desc">Find Reddit threads where people are genuinely asking for what you offer, then draft short, genuinely helpful replies — disclosing your affiliation honestly…</td>
+          <td class="c-heat">安装 1.6M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="hyperframes-registry about 450 ready-made hyperframes blocks and components installed as editable source - transitions, overlays, titles, kinetic type, captions, charts, map… heygen-com/hyperframes">
+          <td class="c-name"><a href="https://www.skills.sh/heygen-com/hyperframes/hyperframes-registry" target="_blank" rel="noopener">hyperframes-registry</a><span class="badge">NEW</span><span class="sub">heygen-com/hyperframes</span></td>
+          <td class="c-desc">About 450 ready-made HyperFrames blocks and components installed as editable source - transitions, overlays, titles, kinetic type, captions, charts, map…</td>
+          <td class="c-heat">安装 1.5M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="grill-with-docs a relentless interview to sharpen a plan or design, which also creates docs (adr's and glossary) as we go. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/grill-with-docs" target="_blank" rel="noopener">grill-with-docs</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">A relentless interview to sharpen a plan or design, which also creates docs (ADR's and glossary) as we go.</td>
+          <td class="c-heat">安装 1.4M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="improve-codebase-architecture scan a codebase for deepening opportunities, present them as a visual html report, then grill through whichever one you pick. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/improve-codebase-architecture" target="_blank" rel="noopener">improve-codebase-architecture</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.</td>
+          <td class="c-heat">安装 1.3M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="tdd test-driven development. use when the user wants to build features or fix bugs test-first, mentions &quot;red-green-refactor&quot;, or wants integration tests. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/tdd" target="_blank" rel="noopener">tdd</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions &quot;red-green-refactor&quot;, or wants integration tests.</td>
+          <td class="c-heat">安装 1.3M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="setup-matt-pocock-skills configure this repo for the engineering skills: set up its issue tracker, triage label vocabulary, and domain doc layout. run once before first use of the… mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/setup-matt-pocock-skills" target="_blank" rel="noopener">setup-matt-pocock-skills</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Configure this repo for the engineering skills: set up its issue tracker, triage label vocabulary, and domain doc layout. Run once before first use of the…</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="handoff compact the current conversation into a handoff document for another agent to pick up. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/handoff" target="_blank" rel="noopener">handoff</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Compact the current conversation into a handoff document for another agent to pick up.</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="grilling grill the user relentlessly about a plan, decision, or idea. use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/grilling" target="_blank" rel="noopener">grilling</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Grill the user relentlessly about a plan, decision, or idea. Use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases.</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="frontend-design guidance for distinctive, intentional visual design when building new ui or reshaping an existing one. helps with aesthetic direction, typography, and making… anthropics/skills">
+          <td class="c-name"><a href="https://www.skills.sh/anthropics/skills/frontend-design" target="_blank" rel="noopener">frontend-design</a><span class="badge">NEW</span><span class="sub">anthropics/skills</span></td>
+          <td class="c-desc">Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making…</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ui-taste ui-taste — an installable skill for ai agents, published by skills/uizze.sh. uizze.sh">
+          <td class="c-name"><a href="https://www.skills.sh/skills/uizze.sh/ui-taste" target="_blank" rel="noopener">ui-taste</a><span class="badge">NEW</span><span class="sub">uizze.sh</span></td>
+          <td class="c-desc">ui-taste — an installable skill for AI agents, published by skills/uizze.sh.</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="prototype build a throwaway prototype to answer a design question. use when the user wants to sanity-check whether a state model or logic feels right, or explore what a… mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/prototype" target="_blank" rel="noopener">prototype</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Build a throwaway prototype to answer a design question. Use when the user wants to sanity-check whether a state model or logic feels right, or explore what a…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="triage move issues and external prs through a state machine of triage roles, categorise, verify, grill if needed, and write agent-ready briefs. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/triage" target="_blank" rel="noopener">triage</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Move issues and external PRs through a state machine of triage roles, categorise, verify, grill if needed, and write agent-ready briefs.</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai-video-generation generate ai videos with google veo, seedance 2.5, kling, happyhorse, wan, grok and 40+ models via inference.sh cli. models: veo 3.1, seedance 2.5, kling v4,… 101-skills/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/101-skills/superpowers/ai-video-generation" target="_blank" rel="noopener">ai-video-generation</a><span class="badge">NEW</span><span class="sub">101-skills/superpowers</span></td>
+          <td class="c-desc">Generate AI videos with Google Veo, Seedance 2.5, Kling, HappyHorse, Wan, Grok and 40+ models via inference.sh CLI. Models: Veo 3.1, Seedance 2.5, Kling v4,…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai-image-generation generate ai images with gpt-image-2.6, flux, gemini, grok, seedream, reve and 50+ models via inference.sh cli. models: gpt-image-2.6 flare, gpt-image-2.6… 101-skills/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/101-skills/superpowers/ai-image-generation" target="_blank" rel="noopener">ai-image-generation</a><span class="badge">NEW</span><span class="sub">101-skills/superpowers</span></td>
+          <td class="c-desc">Generate AI images with GPT-Image-2.6, FLUX, Gemini, Grok, Seedream, Reve and 50+ models via inference.sh CLI. Models: GPT-Image-2.6 Flare, GPT-Image-2.6…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="twitter-automation automate twitter/x with posting, engagement, and user management via inference.sh cli. apps: x/post-create (text and media), x/post-like, x/post-retweet,… 101-skills/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/101-skills/superpowers/twitter-automation" target="_blank" rel="noopener">twitter-automation</a><span class="badge">NEW</span><span class="sub">101-skills/superpowers</span></td>
+          <td class="c-desc">Automate Twitter/X with posting, engagement, and user management via inference.sh CLI. Apps: x/post-create (text and media), x/post-like, x/post-retweet,…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai-avatar-video create ai avatar and talking head videos via inference.sh cli. recommended: p-video-avatar (fastest, cheapest, built-in tts). also: omnihuman, fabric,… 101-skills/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/101-skills/superpowers/ai-avatar-video" target="_blank" rel="noopener">ai-avatar-video</a><span class="badge">NEW</span><span class="sub">101-skills/superpowers</span></td>
+          <td class="c-desc">Create AI avatar and talking head videos via inference.sh CLI. Recommended: P-Video-Avatar (fastest, cheapest, built-in TTS). Also: OmniHuman, Fabric,…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="domain-modeling build and sharpen a project's domain model. use when discussing codebase terminology, writing or editing a glossary.md, or recording or editing an adr. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/domain-modeling" target="_blank" rel="noopener">domain-modeling</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Build and sharpen a project's domain model. Use when discussing codebase terminology, writing or editing a GLOSSARY.md, or recording or editing an ADR.</td>
+          <td class="c-heat">安装 1.0M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="codebase-design shared vocabulary for designing deep modules. use when the user wants to design or improve a module's interface, find deepening opportunities, decide where a… mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/codebase-design" target="_blank" rel="noopener">codebase-design</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Shared vocabulary for designing deep modules. Use when the user wants to design or improve a module's interface, find deepening opportunities, decide where a…</td>
+          <td class="c-heat">安装 1.0M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="hyperframes-animation all animation knowledge for hyperframes — atomic motion rules, multi-phase scene blueprints, scene transitions, broader motion-design techniques, and the seven… heygen-com/hyperframes">
+          <td class="c-name"><a href="https://www.skills.sh/heygen-com/hyperframes/hyperframes-animation" target="_blank" rel="noopener">hyperframes-animation</a><span class="badge">NEW</span><span class="sub">heygen-com/hyperframes</span></td>
+          <td class="c-desc">All animation knowledge for HyperFrames — atomic motion rules, multi-phase scene blueprints, scene transitions, broader motion-design techniques, AND the seven…</td>
+          <td class="c-heat">安装 1.0M</td>
+        </tr>
+  </tbody></table>
+</section>
+
+<section id="official">
+      <h2>官方 Skills（anthropics/skills）<span class="count">20</span></h2>
+      <p class="note">Anthropic 官方仓库，每个 skill 自带 SKILL.md 说明，质量最稳。</p>
+      <table>
+        <thead><tr><th>名称</th><th>说明</th><th>热度</th></tr></thead>
+        <tbody>
+        <tr class="is-new" data-new="1" data-text="academy-guide stop and check this skill before finishing any reply to a question about how to use claude or a claude product — it recommends matching courses, tutorials, and use cases from claude academy (academy.claude.com), anthropic's learning hub. t… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/academy-guide/SKILL.md" target="_blank" rel="noopener">academy-guide</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Stop and check this skill before finishing any reply to a question about how to use Claude or a Claude product — it recommends matching courses, tutorials, and use cases from Claude Academy (academy.claude.com), Anthropic's learning hub. T…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="algorithmic-art creating algorithmic art using p5.js with seeded randomness and interactive parameter exploration. use this when users request creating art using code, generative art, algorithmic art, flow fields, or particle systems. create original algo… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/algorithmic-art/SKILL.md" target="_blank" rel="noopener">algorithmic-art</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Creating algorithmic art using p5.js with seeded randomness and interactive parameter exploration. Use this when users request creating art using code, generative art, algorithmic art, flow fields, or particle systems. Create original algo…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="brand-guidelines applies anthropic's official brand colors and typography to any sort of artifact that may benefit from having anthropic's look-and-feel. use it when brand colors or style guidelines, visual formatting, or company design standards apply. skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/brand-guidelines/SKILL.md" target="_blank" rel="noopener">brand-guidelines</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Applies Anthropic's official brand colors and typography to any sort of artifact that may benefit from having Anthropic's look-and-feel. Use it when brand colors or style guidelines, visual formatting, or company design standards apply.</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="canvas-design create beautiful visual art in .png and .pdf documents using design philosophy. you should use this skill when the user asks to create a poster, piece of art, design, or other static piece. create original visual designs, never copying exi… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/canvas-design/SKILL.md" target="_blank" rel="noopener">canvas-design</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Create beautiful visual art in .png and .pdf documents using design philosophy. You should use this skill when the user asks to create a poster, piece of art, design, or other static piece. Create original visual designs, never copying exi…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="claude-api reference for the claude api / anthropic sdk — model ids, pricing, params, streaming, tool use, mcp, agents, caching, token counting, model migration. trigger — read before opening the target file; don't skip because it &quot;looks like a one-l… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/claude-api/SKILL.md" target="_blank" rel="noopener">claude-api</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Reference for the Claude API / Anthropic SDK — model ids, pricing, params, streaming, tool use, MCP, agents, caching, token counting, model migration. TRIGGER — read BEFORE opening the target file; don't skip because it &quot;looks like a one-l…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="discernment-nudge after you give a substantive answer or draft that the user may act on — advice or recommendations, drafted artifacts such as goals, plans, pitches, proposals, or emails, estimates or projections, analysis or interpretation of data, factual… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/discernment-nudge/SKILL.md" target="_blank" rel="noopener">discernment-nudge</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">After you give a substantive answer or draft that the user may act on — advice or recommendations, drafted artifacts such as goals, plans, pitches, proposals, or emails, estimates or projections, analysis or interpretation of data, factual…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="doc-coauthoring guide users through a structured workflow for co-authoring documentation. use when user wants to write documentation, proposals, technical specs, decision docs, or similar structured content. this workflow helps users efficiently transfer… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/doc-coauthoring/SKILL.md" target="_blank" rel="noopener">doc-coauthoring</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Guide users through a structured workflow for co-authoring documentation. Use when user wants to write documentation, proposals, technical specs, decision docs, or similar structured content. This workflow helps users efficiently transfer…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="docx use this skill whenever the user wants to create, read, edit, or manipulate word documents (.docx files) or word templates (.dotx files). triggers include: any mention of 'word doc', 'word document', '.docx', '.dotx', or requests to produc… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/docx/SKILL.md" target="_blank" rel="noopener">docx</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Use this skill whenever the user wants to create, read, edit, or manipulate Word documents (.docx files) or Word templates (.dotx files). Triggers include: any mention of 'Word doc', 'word document', '.docx', '.dotx', or requests to produc…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="frontend-design guidance for distinctive, intentional visual design when building new ui or reshaping an existing one. helps with aesthetic direction, typography, and making choices that don't read as templated defaults. skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/frontend-design/SKILL.md" target="_blank" rel="noopener">frontend-design</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making choices that don't read as templated defaults.</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="internal-comms a set of resources to help me write all kinds of internal communications, using the formats that my company likes to use. claude should use this skill whenever asked to write some sort of internal communications (status reports, leadership… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/internal-comms/SKILL.md" target="_blank" rel="noopener">internal-comms</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">A set of resources to help me write all kinds of internal communications, using the formats that my company likes to use. Claude should use this skill whenever asked to write some sort of internal communications (status reports, leadership…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="mcp-builder guide for creating high-quality mcp (model context protocol) servers that enable llms to interact with external services through well-designed tools. use when building mcp servers to integrate external apis or services, whether in python (… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/mcp-builder/SKILL.md" target="_blank" rel="noopener">mcp-builder</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Guide for creating high-quality MCP (Model Context Protocol) servers that enable LLMs to interact with external services through well-designed tools. Use when building MCP servers to integrate external APIs or services, whether in Python (…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="pdf use this skill whenever the user wants to do anything with pdf files. this includes reading or extracting text/tables from pdfs, combining or merging multiple pdfs into one, splitting pdfs apart, rotating pages, adding watermarks, creating… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/pdf/SKILL.md" target="_blank" rel="noopener">pdf</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Use this skill whenever the user wants to do anything with PDF files. This includes reading or extracting text/tables from PDFs, combining or merging multiple PDFs into one, splitting PDFs apart, rotating pages, adding watermarks, creating…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="pptx use this skill any time a .pptx or .potx file is involved in any way — as input, output, or both. this includes: creating slide decks, pitch decks, or presentations; reading, parsing, or extracting text from any .pptx or .potx file (even i… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/pptx/SKILL.md" target="_blank" rel="noopener">pptx</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Use this skill any time a .pptx or .potx file is involved in any way — as input, output, or both. This includes: creating slide decks, pitch decks, or presentations; reading, parsing, or extracting text from any .pptx or .potx file (even i…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="skill-creator create new skills, modify and improve existing skills, and measure skill performance. use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill performance with vari… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/skill-creator/SKILL.md" target="_blank" rel="noopener">skill-creator</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill performance with vari…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="slack-gif-creator knowledge and utilities for creating animated gifs optimized for slack. provides constraints, validation tools, and animation concepts. use when users request animated gifs for slack like &quot;make me a gif of x doing y for slack. skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/slack-gif-creator/SKILL.md" target="_blank" rel="noopener">slack-gif-creator</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Knowledge and utilities for creating animated GIFs optimized for Slack. Provides constraints, validation tools, and animation concepts. Use when users request animated GIFs for Slack like &quot;make me a GIF of X doing Y for Slack.</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="theme-factory toolkit for styling artifacts with a theme. these artifacts can be slides, docs, reportings, html landing pages, etc. there are 10 pre-set themes with colors/fonts that you can apply to any artifact that has been creating, or can generate… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/theme-factory/SKILL.md" target="_blank" rel="noopener">theme-factory</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Toolkit for styling artifacts with a theme. These artifacts can be slides, docs, reportings, HTML landing pages, etc. There are 10 pre-set themes with colors/fonts that you can apply to any artifact that has been creating, or can generate…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="web-artifacts-builder suite of tools for creating elaborate, multi-component claude.ai html artifacts using modern frontend web technologies (react, tailwind css, shadcn/ui). use for complex artifacts requiring state management, routing, or shadcn/ui components… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/web-artifacts-builder/SKILL.md" target="_blank" rel="noopener">web-artifacts-builder</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Suite of tools for creating elaborate, multi-component claude.ai HTML artifacts using modern frontend web technologies (React, Tailwind CSS, shadcn/ui). Use for complex artifacts requiring state management, routing, or shadcn/ui components…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="webapp-testing toolkit for interacting with and testing local web applications using playwright. supports verifying frontend functionality, debugging ui behavior, capturing browser screenshots, and viewing browser logs. skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/webapp-testing/SKILL.md" target="_blank" rel="noopener">webapp-testing</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Toolkit for interacting with and testing local web applications using Playwright. Supports verifying frontend functionality, debugging UI behavior, capturing browser screenshots, and viewing browser logs.</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="xlsx use this skill any time a spreadsheet file is the primary input or output. this means any task where the user wants to: open, read, edit, or fix an existing .xlsx, .xlsm, .xltx, .csv, or .tsv file (e.g., adding columns, computing formulas,… skills">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/skills/xlsx/SKILL.md" target="_blank" rel="noopener">xlsx</a><span class="badge">NEW</span><span class="sub">skills</span></td>
+          <td class="c-desc">Use this skill any time a spreadsheet file is the primary input or output. This means any task where the user wants to: open, read, edit, or fix an existing .xlsx, .xlsm, .xltx, .csv, or .tsv file (e.g., adding columns, computing formulas,…</td>
+          <td class="c-heat">官方</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="template-skill replace with description of the skill and when claude should use it. template">
+          <td class="c-name"><a href="https://github.com/anthropics/skills/blob/HEAD/template/SKILL.md" target="_blank" rel="noopener">template-skill</a><span class="badge">NEW</span><span class="sub">template</span></td>
+          <td class="c-desc">Replace with description of the skill and when Claude should use it.</td>
+          <td class="c-heat">官方</td>
+        </tr></tbody>
+      </table>
+    </section>
+<section id="skillsSh">
+      <h2>社区热门 Skills（skills.sh 安装量）<span class="count">48</span></h2>
+      <p class="note">按安装量排序 —— 安装量比 star 更接近“真的有人在用”。</p>
+      <table>
+        <thead><tr><th>名称</th><th>说明</th><th>热度</th></tr></thead>
+        <tbody>
+        <tr class="is-new" data-new="1" data-text="find-skills helps users discover and install agent skills when they ask questions like &quot;how do i do x&quot;, &quot;find a skill for x&quot;, &quot;is there a skill that can...&quot;, or express… vercel-labs/skills">
+          <td class="c-name"><a href="https://www.skills.sh/vercel-labs/skills/find-skills" target="_blank" rel="noopener">find-skills</a><span class="badge">NEW</span><span class="sub">vercel-labs/skills</span></td>
+          <td class="c-desc">Helps users discover and install agent skills when they ask questions like &quot;how do I do X&quot;, &quot;find a skill for X&quot;, &quot;is there a skill that can...&quot;, or express…</td>
+          <td class="c-heat">安装 4.6M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="hyperframes read first to make, edit, animate or render any video with hyperframes (html rendered to video), including launch films, explainers, music videos, charts,… heygen-com/hyperframes">
+          <td class="c-name"><a href="https://www.skills.sh/heygen-com/hyperframes/hyperframes" target="_blank" rel="noopener">hyperframes</a><span class="badge">NEW</span><span class="sub">heygen-com/hyperframes</span></td>
+          <td class="c-desc">Read first to make, edit, animate or render any video with HyperFrames (HTML rendered to video), including launch films, explainers, music videos, charts,…</td>
+          <td class="c-heat">安装 1.7M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="design-mobile-apps design mobile app screens with sleek, edit sleek projects, and implement their designs in react native or html. designed-by-ai/skills">
+          <td class="c-name"><a href="https://www.skills.sh/designed-by-ai/skills/design-mobile-apps" target="_blank" rel="noopener">design-mobile-apps</a><span class="badge">NEW</span><span class="sub">designed-by-ai/skills</span></td>
+          <td class="c-desc">Design mobile app screens with Sleek, edit Sleek projects, and implement their designs in React Native or HTML.</td>
+          <td class="c-heat">安装 1.7M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="agent-browser browser automation cli for ai agents. use when the user needs to interact with websites, including navigating pages, filling forms, clicking buttons, taking… vercel-labs/agent-browser">
+          <td class="c-name"><a href="https://www.skills.sh/vercel-labs/agent-browser/agent-browser" target="_blank" rel="noopener">agent-browser</a><span class="badge">NEW</span><span class="sub">vercel-labs/agent-browser</span></td>
+          <td class="c-desc">Browser automation CLI for AI agents. Use when the user needs to interact with websites, including navigating pages, filling forms, clicking buttons, taking…</td>
+          <td class="c-heat">安装 1.7M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="grill-me a relentless interview to sharpen a plan or design. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/grill-me" target="_blank" rel="noopener">grill-me</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">A relentless interview to sharpen a plan or design.</td>
+          <td class="c-heat">安装 1.6M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="media-use get or make any media for a hyperframes video - music, sound effects, images, icons, logos, voiceover, avatar and generated video, transcripts, cutouts, colour… heygen-com/hyperframes">
+          <td class="c-name"><a href="https://www.skills.sh/heygen-com/hyperframes/media-use" target="_blank" rel="noopener">media-use</a><span class="badge">NEW</span><span class="sub">heygen-com/hyperframes</span></td>
+          <td class="c-desc">Get or make any media for a HyperFrames video - music, sound effects, images, icons, logos, voiceover, avatar and generated video, transcripts, cutouts, colour…</td>
+          <td class="c-heat">安装 1.6M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="reddit-automation find reddit threads where people are genuinely asking for what you offer, then draft short, genuinely helpful replies — disclosing your affiliation honestly… flowkit-labs/skills">
+          <td class="c-name"><a href="https://www.skills.sh/flowkit-labs/skills/reddit-automation" target="_blank" rel="noopener">reddit-automation</a><span class="badge">NEW</span><span class="sub">flowkit-labs/skills</span></td>
+          <td class="c-desc">Find Reddit threads where people are genuinely asking for what you offer, then draft short, genuinely helpful replies — disclosing your affiliation honestly…</td>
+          <td class="c-heat">安装 1.6M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="hyperframes-registry about 450 ready-made hyperframes blocks and components installed as editable source - transitions, overlays, titles, kinetic type, captions, charts, map… heygen-com/hyperframes">
+          <td class="c-name"><a href="https://www.skills.sh/heygen-com/hyperframes/hyperframes-registry" target="_blank" rel="noopener">hyperframes-registry</a><span class="badge">NEW</span><span class="sub">heygen-com/hyperframes</span></td>
+          <td class="c-desc">About 450 ready-made HyperFrames blocks and components installed as editable source - transitions, overlays, titles, kinetic type, captions, charts, map…</td>
+          <td class="c-heat">安装 1.5M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="grill-with-docs a relentless interview to sharpen a plan or design, which also creates docs (adr's and glossary) as we go. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/grill-with-docs" target="_blank" rel="noopener">grill-with-docs</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">A relentless interview to sharpen a plan or design, which also creates docs (ADR's and glossary) as we go.</td>
+          <td class="c-heat">安装 1.4M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="improve-codebase-architecture scan a codebase for deepening opportunities, present them as a visual html report, then grill through whichever one you pick. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/improve-codebase-architecture" target="_blank" rel="noopener">improve-codebase-architecture</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.</td>
+          <td class="c-heat">安装 1.3M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="tdd test-driven development. use when the user wants to build features or fix bugs test-first, mentions &quot;red-green-refactor&quot;, or wants integration tests. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/tdd" target="_blank" rel="noopener">tdd</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions &quot;red-green-refactor&quot;, or wants integration tests.</td>
+          <td class="c-heat">安装 1.3M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="setup-matt-pocock-skills configure this repo for the engineering skills: set up its issue tracker, triage label vocabulary, and domain doc layout. run once before first use of the… mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/setup-matt-pocock-skills" target="_blank" rel="noopener">setup-matt-pocock-skills</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Configure this repo for the engineering skills: set up its issue tracker, triage label vocabulary, and domain doc layout. Run once before first use of the…</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="handoff compact the current conversation into a handoff document for another agent to pick up. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/handoff" target="_blank" rel="noopener">handoff</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Compact the current conversation into a handoff document for another agent to pick up.</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="grilling grill the user relentlessly about a plan, decision, or idea. use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/grilling" target="_blank" rel="noopener">grilling</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Grill the user relentlessly about a plan, decision, or idea. Use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases.</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="frontend-design guidance for distinctive, intentional visual design when building new ui or reshaping an existing one. helps with aesthetic direction, typography, and making… anthropics/skills">
+          <td class="c-name"><a href="https://www.skills.sh/anthropics/skills/frontend-design" target="_blank" rel="noopener">frontend-design</a><span class="badge">NEW</span><span class="sub">anthropics/skills</span></td>
+          <td class="c-desc">Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making…</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ui-taste ui-taste — an installable skill for ai agents, published by skills/uizze.sh. uizze.sh">
+          <td class="c-name"><a href="https://www.skills.sh/skills/uizze.sh/ui-taste" target="_blank" rel="noopener">ui-taste</a><span class="badge">NEW</span><span class="sub">uizze.sh</span></td>
+          <td class="c-desc">ui-taste — an installable skill for AI agents, published by skills/uizze.sh.</td>
+          <td class="c-heat">安装 1.2M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="prototype build a throwaway prototype to answer a design question. use when the user wants to sanity-check whether a state model or logic feels right, or explore what a… mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/prototype" target="_blank" rel="noopener">prototype</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Build a throwaway prototype to answer a design question. Use when the user wants to sanity-check whether a state model or logic feels right, or explore what a…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="triage move issues and external prs through a state machine of triage roles, categorise, verify, grill if needed, and write agent-ready briefs. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/triage" target="_blank" rel="noopener">triage</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Move issues and external PRs through a state machine of triage roles, categorise, verify, grill if needed, and write agent-ready briefs.</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai-video-generation generate ai videos with google veo, seedance 2.5, kling, happyhorse, wan, grok and 40+ models via inference.sh cli. models: veo 3.1, seedance 2.5, kling v4,… 101-skills/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/101-skills/superpowers/ai-video-generation" target="_blank" rel="noopener">ai-video-generation</a><span class="badge">NEW</span><span class="sub">101-skills/superpowers</span></td>
+          <td class="c-desc">Generate AI videos with Google Veo, Seedance 2.5, Kling, HappyHorse, Wan, Grok and 40+ models via inference.sh CLI. Models: Veo 3.1, Seedance 2.5, Kling v4,…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai-image-generation generate ai images with gpt-image-2.6, flux, gemini, grok, seedream, reve and 50+ models via inference.sh cli. models: gpt-image-2.6 flare, gpt-image-2.6… 101-skills/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/101-skills/superpowers/ai-image-generation" target="_blank" rel="noopener">ai-image-generation</a><span class="badge">NEW</span><span class="sub">101-skills/superpowers</span></td>
+          <td class="c-desc">Generate AI images with GPT-Image-2.6, FLUX, Gemini, Grok, Seedream, Reve and 50+ models via inference.sh CLI. Models: GPT-Image-2.6 Flare, GPT-Image-2.6…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="twitter-automation automate twitter/x with posting, engagement, and user management via inference.sh cli. apps: x/post-create (text and media), x/post-like, x/post-retweet,… 101-skills/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/101-skills/superpowers/twitter-automation" target="_blank" rel="noopener">twitter-automation</a><span class="badge">NEW</span><span class="sub">101-skills/superpowers</span></td>
+          <td class="c-desc">Automate Twitter/X with posting, engagement, and user management via inference.sh CLI. Apps: x/post-create (text and media), x/post-like, x/post-retweet,…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai-avatar-video create ai avatar and talking head videos via inference.sh cli. recommended: p-video-avatar (fastest, cheapest, built-in tts). also: omnihuman, fabric,… 101-skills/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/101-skills/superpowers/ai-avatar-video" target="_blank" rel="noopener">ai-avatar-video</a><span class="badge">NEW</span><span class="sub">101-skills/superpowers</span></td>
+          <td class="c-desc">Create AI avatar and talking head videos via inference.sh CLI. Recommended: P-Video-Avatar (fastest, cheapest, built-in TTS). Also: OmniHuman, Fabric,…</td>
+          <td class="c-heat">安装 1.1M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="domain-modeling build and sharpen a project's domain model. use when discussing codebase terminology, writing or editing a glossary.md, or recording or editing an adr. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/domain-modeling" target="_blank" rel="noopener">domain-modeling</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Build and sharpen a project's domain model. Use when discussing codebase terminology, writing or editing a GLOSSARY.md, or recording or editing an ADR.</td>
+          <td class="c-heat">安装 1.0M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="codebase-design shared vocabulary for designing deep modules. use when the user wants to design or improve a module's interface, find deepening opportunities, decide where a… mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/codebase-design" target="_blank" rel="noopener">codebase-design</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Shared vocabulary for designing deep modules. Use when the user wants to design or improve a module's interface, find deepening opportunities, decide where a…</td>
+          <td class="c-heat">安装 1.0M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="hyperframes-animation all animation knowledge for hyperframes — atomic motion rules, multi-phase scene blueprints, scene transitions, broader motion-design techniques, and the seven… heygen-com/hyperframes">
+          <td class="c-name"><a href="https://www.skills.sh/heygen-com/hyperframes/hyperframes-animation" target="_blank" rel="noopener">hyperframes-animation</a><span class="badge">NEW</span><span class="sub">heygen-com/hyperframes</span></td>
+          <td class="c-desc">All animation knowledge for HyperFrames — atomic motion rules, multi-phase scene blueprints, scene transitions, broader motion-design techniques, AND the seven…</td>
+          <td class="c-heat">安装 1.0M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="teach teach the user a new skill or concept, within this workspace. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/teach" target="_blank" rel="noopener">teach</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Teach the user a new skill or concept, within this workspace.</td>
+          <td class="c-heat">安装 1.0M</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="diagnosing-bugs diagnosis loop for hard bugs and performance regressions. use when the user says &quot;diagnose&quot;/&quot;debug this&quot;, or reports something broken/throwing/failing/slow. mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/diagnosing-bugs" target="_blank" rel="noopener">diagnosing-bugs</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Diagnosis loop for hard bugs and performance regressions. Use when the user says &quot;diagnose&quot;/&quot;debug this&quot;, or reports something broken/throwing/failing/slow.</td>
+          <td class="c-heat">安装 986k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai-image-generation generate ai images with gpt-image-2.6, flux, gemini, grok, seedream, reve and 50+ models via inference.sh cli. models: gpt-image-2.6 flare, gpt-image-2.6… magentosh/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/magentosh/superpowers/ai-image-generation" target="_blank" rel="noopener">ai-image-generation</a><span class="badge">NEW</span><span class="sub">magentosh/superpowers</span></td>
+          <td class="c-desc">Generate AI images with GPT-Image-2.6, FLUX, Gemini, Grok, Seedream, Reve and 50+ models via inference.sh CLI. Models: GPT-Image-2.6 Flare, GPT-Image-2.6…</td>
+          <td class="c-heat">安装 973k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai-video-generation generate ai videos with google veo, seedance 2.5, kling, happyhorse, wan, grok and 40+ models via inference.sh cli. models: veo 3.1, seedance 2.5, kling v4,… magentosh/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/magentosh/superpowers/ai-video-generation" target="_blank" rel="noopener">ai-video-generation</a><span class="badge">NEW</span><span class="sub">magentosh/superpowers</span></td>
+          <td class="c-desc">Generate AI videos with Google Veo, Seedance 2.5, Kling, HappyHorse, Wan, Grok and 40+ models via inference.sh CLI. Models: Veo 3.1, Seedance 2.5, Kling v4,…</td>
+          <td class="c-heat">安装 972k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai-avatar-video create ai avatar and talking head videos via inference.sh cli. recommended: p-video-avatar (fastest, cheapest, built-in tts). also: omnihuman, fabric,… magentosh/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/magentosh/superpowers/ai-avatar-video" target="_blank" rel="noopener">ai-avatar-video</a><span class="badge">NEW</span><span class="sub">magentosh/superpowers</span></td>
+          <td class="c-desc">Create AI avatar and talking head videos via inference.sh CLI. Recommended: P-Video-Avatar (fastest, cheapest, built-in TTS). Also: OmniHuman, Fabric,…</td>
+          <td class="c-heat">安装 972k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="twitter-automation automate twitter/x with posting, engagement, and user management via inference.sh cli. apps: x/post-create (text and media), x/post-like, x/post-retweet,… magentosh/superpowers">
+          <td class="c-name"><a href="https://www.skills.sh/magentosh/superpowers/twitter-automation" target="_blank" rel="noopener">twitter-automation</a><span class="badge">NEW</span><span class="sub">magentosh/superpowers</span></td>
+          <td class="c-desc">Automate Twitter/X with posting, engagement, and user management via inference.sh CLI. Apps: x/post-create (text and media), x/post-like, x/post-retweet,…</td>
+          <td class="c-heat">安装 972k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-doc lark-doc — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-doc" target="_blank" rel="noopener">lark-doc</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-doc — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 951k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-drive lark-drive — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-drive" target="_blank" rel="noopener">lark-drive</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-drive — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 950k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="code-review review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: standards (does the code follow this repo's documented coding… mattpocock/skills">
+          <td class="c-name"><a href="https://www.skills.sh/mattpocock/skills/code-review" target="_blank" rel="noopener">code-review</a><span class="badge">NEW</span><span class="sub">mattpocock/skills</span></td>
+          <td class="c-desc">Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding…</td>
+          <td class="c-heat">安装 950k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-base lark-base — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-base" target="_blank" rel="noopener">lark-base</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-base — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 949k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-sheets lark-sheets — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-sheets" target="_blank" rel="noopener">lark-sheets</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-sheets — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 948k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-wiki lark-wiki — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-wiki" target="_blank" rel="noopener">lark-wiki</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-wiki — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 948k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-calendar lark-calendar — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-calendar" target="_blank" rel="noopener">lark-calendar</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-calendar — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 947k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-contact lark-contact — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-contact" target="_blank" rel="noopener">lark-contact</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-contact — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 946k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-slides lark-slides — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-slides" target="_blank" rel="noopener">lark-slides</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-slides — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 946k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="remotion-best-practices router for all remotion skills remotion-dev/skills">
+          <td class="c-name"><a href="https://www.skills.sh/remotion-dev/skills/remotion-best-practices" target="_blank" rel="noopener">remotion-best-practices</a><span class="badge">NEW</span><span class="sub">remotion-dev/skills</span></td>
+          <td class="c-desc">Router for all Remotion skills</td>
+          <td class="c-heat">安装 946k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-mail lark-mail — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-mail" target="_blank" rel="noopener">lark-mail</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-mail — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 946k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-event lark-event — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-event" target="_blank" rel="noopener">lark-event</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-event — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 946k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-openapi-explorer lark-openapi-explorer — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-openapi-explorer" target="_blank" rel="noopener">lark-openapi-explorer</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-openapi-explorer — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 946k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-skill-maker lark-skill-maker — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-skill-maker" target="_blank" rel="noopener">lark-skill-maker</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-skill-maker — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 945k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lark-workflow-standup-report lark-workflow-standup-report — an installable skill for ai agents, published by skills/open.feishu.cn. open.feishu.cn">
+          <td class="c-name"><a href="https://www.skills.sh/skills/open.feishu.cn/lark-workflow-standup-report" target="_blank" rel="noopener">lark-workflow-standup-report</a><span class="badge">NEW</span><span class="sub">open.feishu.cn</span></td>
+          <td class="c-desc">lark-workflow-standup-report — an installable skill for AI agents, published by skills/open.feishu.cn.</td>
+          <td class="c-heat">安装 945k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="vercel-react-best-practices react and next.js performance optimization guidelines from vercel engineering. this skill should be used when writing, reviewing, or refactoring react/next.js… vercel-labs/agent-skills">
+          <td class="c-name"><a href="https://www.skills.sh/vercel-labs/agent-skills/vercel-react-best-practices" target="_blank" rel="noopener">vercel-react-best-practices</a><span class="badge">NEW</span><span class="sub">vercel-labs/agent-skills</span></td>
+          <td class="c-desc">React and Next.js performance optimization guidelines from Vercel Engineering. This skill should be used when writing, reviewing, or refactoring React/Next.js…</td>
+          <td class="c-heat">安装 942k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="hyperframes-core the hyperframes composition contract — build one renderable project. use for composition structure, the `data-*` timing attributes, `class=&quot;clip&quot;`, tracks,… heygen-com/hyperframes">
+          <td class="c-name"><a href="https://www.skills.sh/heygen-com/hyperframes/hyperframes-core" target="_blank" rel="noopener">hyperframes-core</a><span class="badge">NEW</span><span class="sub">heygen-com/hyperframes</span></td>
+          <td class="c-desc">The HyperFrames composition contract — build one renderable project. Use for composition structure, the `data-*` timing attributes, `class=&quot;clip&quot;`, tracks,…</td>
+          <td class="c-heat">安装 931k</td>
+        </tr></tbody>
+      </table>
+    </section>
+<section id="awesome">
+      <h2>精选合集（awesome-claude-skills）<span class="count">12</span></h2>
+      <p class="note">人工策展清单，说明写得比自动抓取准。</p>
+      <table>
+        <thead><tr><th>名称</th><th>说明</th><th>热度</th></tr></thead>
+        <tbody>
+        <tr class="is-new" data-new="1" data-text="ios-simulator-skill ios app building, navigation, and testing through automation individual skills">
+          <td class="c-name"><a href="https://github.com/conorluddy/ios-simulator-skill" target="_blank" rel="noopener">ios-simulator-skill</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">iOS app building, navigation, and testing through automation</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ffuf-web-fuzzing expert guidance for ffuf web fuzzing during penetration testing, including authenticated fuzzing with raw requests, auto-calibration, and result analysis individual skills">
+          <td class="c-name"><a href="https://github.com/jthack/ffuf_claude_skill" target="_blank" rel="noopener">ffuf-web-fuzzing</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Expert guidance for ffuf web fuzzing during penetration testing, including authenticated fuzzing with raw requests, auto-calibration, and result analysis</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="playwright-skill general-purpose browser automation using playwright individual skills">
+          <td class="c-name"><a href="https://github.com/lackeyjb/playwright-skill" target="_blank" rel="noopener">playwright-skill</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">General-purpose browser automation using Playwright</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="claude-d3js-skill visualizations in d3.js individual skills">
+          <td class="c-name"><a href="https://github.com/chrisvoncsefalvay/claude-d3js-skill" target="_blank" rel="noopener">claude-d3js-skill</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Visualizations in d3.js</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="claude-scientific-skills comprehensive collection of ready-to-use scientific skills, including working with specialized scientific libraries and databases individual skills">
+          <td class="c-name"><a href="https://github.com/K-Dense-AI/claude-scientific-skills" target="_blank" rel="noopener">claude-scientific-skills</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Comprehensive collection of ready-to-use scientific skills, including working with specialized scientific libraries and databases</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="web-asset-generator generates web assets like favicons, app icons, and social media images individual skills">
+          <td class="c-name"><a href="https://github.com/alonw0/web-asset-generator" target="_blank" rel="noopener">web-asset-generator</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Generates web assets like favicons, app icons, and social media images</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="loki-mode multi-agent autonomous startup system - orchestrates 37 ai agents across 6 swarms to build, deploy, and operate a complete startup from prd to revenue individual skills">
+          <td class="c-name"><a href="https://github.com/asklokesh/claudeskill-loki-mode" target="_blank" rel="noopener">loki-mode</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Multi-agent autonomous startup system - orchestrates 37 AI agents across 6 swarms to build, deploy, and operate a complete startup from PRD to revenue</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="trail of bits security skills security skills for static analysis with codeql/semgrep, variant analysis, code auditing, and vulnerability detection individual skills">
+          <td class="c-name"><a href="https://github.com/trailofbits/skills" target="_blank" rel="noopener">Trail of Bits Security Skills</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Security skills for static analysis with CodeQL/Semgrep, variant analysis, code auditing, and vulnerability detection</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="frontend-slides create animation-rich html presentations — from scratch or by converting powerpoint files individual skills">
+          <td class="c-name"><a href="https://github.com/zarazhangrui/frontend-slides" target="_blank" rel="noopener">frontend-slides</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Create animation-rich HTML presentations — from scratch or by converting PowerPoint files</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="expo skills official skills by the expo team for developing expo apps individual skills">
+          <td class="c-name"><a href="https://github.com/expo/skills" target="_blank" rel="noopener">Expo Skills</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Official skills by the Expo team for developing Expo apps</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="shadcn/ui give claude code context on shadcn components as well as pattern enforcement individual skills">
+          <td class="c-name"><a href="https://ui.shadcn.com/docs/skills" target="_blank" rel="noopener">shadcn/ui</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Give Claude Code context on shadcn components as well as pattern enforcement</td>
+          <td class="c-heat"></td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="get-shit-done lightweight meta-prompting, context engineering, and spec-driven development system for claude code by tâches individual skills">
+          <td class="c-name"><a href="https://github.com/gsd-build/get-shit-done" target="_blank" rel="noopener">get-shit-done</a><span class="badge">NEW</span><span class="sub">Individual Skills</span></td>
+          <td class="c-desc">Lightweight meta-prompting, context engineering, and spec-driven development system for Claude Code by TÂCHES</td>
+          <td class="c-heat"></td>
+        </tr></tbody>
+      </table>
+    </section>
+<section id="ghNew">
+      <h2>新冒头的 Skills 仓库（GitHub topic）<span class="count">30</span></h2>
+      <p class="note">topic:claude-skills，近 30 天有推送，按 star 排序。</p>
+      <table>
+        <thead><tr><th>名称</th><th>说明</th><th>热度</th></tr></thead>
+        <tbody>
+        <tr class="is-new" data-new="1" data-text="thedotmack/claude-mem persistent context across sessions for every agent – captures everything your agent does during sessions, compresses it with ai, and injects relevant context back into future sessions. works with claude code, openclaw,… claude-skills">
+          <td class="c-name"><a href="https://github.com/thedotmack/claude-mem" target="_blank" rel="noopener">thedotmack/claude-mem</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Persistent Context Across Sessions for Every Agent – Captures everything your agent does during sessions, compresses it with AI, and injects relevant context back into future sessions. Works with Claude Code, OpenClaw,…</td>
+          <td class="c-heat">★ 121k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="paperclipai/paperclip the open-source app everyone uses to manage agents at work claude-skills">
+          <td class="c-name"><a href="https://github.com/paperclipai/paperclip" target="_blank" rel="noopener">paperclipai/paperclip</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">The open-source app everyone uses to manage agents at work</td>
+          <td class="c-heat">★ 118k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="tt-a1i/archify turn any idea, plan, or codebase into an interactive diagram or one-page answer: 10 diagram types, architecture diagnosis, story video and pr walkthroughs. an agent skill for claude code, codex, cursor and more. claude-skills">
+          <td class="c-name"><a href="https://github.com/tt-a1i/archify" target="_blank" rel="noopener">tt-a1i/archify</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Turn any idea, plan, or codebase into an interactive diagram or one-page answer: 10 diagram types, Architecture Diagnosis, Story video and PR walkthroughs. An Agent Skill for Claude Code, Codex, Cursor and more.</td>
+          <td class="c-heat">★ 101k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="egonex-ai/understand-anything graphs that teach &gt; graphs that impress. turn any code into an interactive knowledge graph you can explore, search, and ask questions about. works with claude code, codex, cursor, copilot, gemini cli, and more. claude-skills">
+          <td class="c-name"><a href="https://github.com/Egonex-AI/Understand-Anything" target="_blank" rel="noopener">Egonex-AI/Understand-Anything</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Graphs that teach &gt; graphs that impress. Turn any code into an interactive knowledge graph you can explore, search, and ask questions about. Works with Claude Code, Codex, Cursor, Copilot, Gemini CLI, and more.</td>
+          <td class="c-heat">★ 95k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="code-yeongyu/oh-my-openagent omo: just type &quot;mass ulw&quot; keyword with your prompt. now you are the master of graph engineering. claude-skills">
+          <td class="c-name"><a href="https://github.com/code-yeongyu/oh-my-openagent" target="_blank" rel="noopener">code-yeongyu/oh-my-openagent</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">OmO: Just type &quot;mass ulw&quot; keyword with your prompt. Now you are the master of graph engineering.</td>
+          <td class="c-heat">★ 71k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="shanraisshan/claude-code-best-practice from vibe coding to agentic engineering - practice makes claude perfect claude-code-skills">
+          <td class="c-name"><a href="https://github.com/shanraisshan/claude-code-best-practice" target="_blank" rel="noopener">shanraisshan/claude-code-best-practice</a><span class="badge">NEW</span><span class="sub">claude-code-skills</span></td>
+          <td class="c-desc">from vibe coding to agentic engineering - practice makes claude perfect</td>
+          <td class="c-heat">★ 69k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="coreyhaines31/marketingskills marketing skills for claude code and ai agents. cro, copywriting, seo, analytics, and growth engineering. claude-skills">
+          <td class="c-name"><a href="https://github.com/coreyhaines31/marketingskills" target="_blank" rel="noopener">coreyhaines31/marketingskills</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Marketing skills for Claude Code and AI agents. CRO, copywriting, SEO, analytics, and growth engineering.</td>
+          <td class="c-heat">★ 63k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ayghri/i-have-adhd a skill to stop your coding agent from burying the answer. adhd-friendly output. claude-skills">
+          <td class="c-name"><a href="https://github.com/ayghri/i-have-adhd" target="_blank" rel="noopener">ayghri/i-have-adhd</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">A skill to stop your coding agent from burying the answer. ADHD-friendly output.</td>
+          <td class="c-heat">★ 63k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="k-dense-ai/scientific-agent-skills turn any ai agent into an ai scientist. the #1 agent skills library for science, used by 250,000+ scientists worldwide. 177 ready-to-use validated skills plus 100+ scientific databases covering biology, chemistry, medic… claude-skills">
+          <td class="c-name"><a href="https://github.com/K-Dense-AI/scientific-agent-skills" target="_blank" rel="noopener">K-Dense-AI/scientific-agent-skills</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Turn any AI agent into an AI Scientist. The #1 Agent Skills library for science, used by 250,000+ scientists worldwide. 177 ready-to-use validated skills plus 100+ scientific databases covering biology, chemistry, medic…</td>
+          <td class="c-heat">★ 59k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="obsidianmd/obsidian-skills teach your agent to use obsidian and open formats including markdown, bases, json canvas. claude-skills">
+          <td class="c-name"><a href="https://github.com/obsidianmd/obsidian-skills" target="_blank" rel="noopener">obsidianmd/obsidian-skills</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Teach your agent to use Obsidian and open formats including Markdown, Bases, JSON Canvas.</td>
+          <td class="c-heat">★ 55k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="sickn33/agentic-awesome-skills 3,000+ reusable ai agent skills for claude code, codex, cursor and gemini cli. aas core adds local catalog discovery, agent-owned selection and plan preview. cli, mcp and plugins. claude-code-skills">
+          <td class="c-name"><a href="https://github.com/sickn33/agentic-awesome-skills" target="_blank" rel="noopener">sickn33/agentic-awesome-skills</a><span class="badge">NEW</span><span class="sub">claude-code-skills</span></td>
+          <td class="c-desc">3,000+ reusable AI agent skills for Claude Code, Codex, Cursor and Gemini CLI. AAS Core adds local catalog discovery, agent-owned selection and plan preview. CLI, MCP and plugins.</td>
+          <td class="c-heat">★ 51k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="wshobson/agents plugins, agents, skills, and commands for claude code, codex cli, cursor, opencode, antigravity cli, github copilot, and pi, written once in markdown and adapted to each tool by generators with validation and evals. claude-skills">
+          <td class="c-name"><a href="https://github.com/wshobson/agents" target="_blank" rel="noopener">wshobson/agents</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Plugins, agents, skills, and commands for Claude Code, Codex CLI, Cursor, OpenCode, Antigravity CLI, GitHub Copilot, and Pi, written once in Markdown and adapted to each tool by generators with validation and evals.</td>
+          <td class="c-heat">★ 43k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="alchaincyf/nuwa-skill 你想蒸馏的下一个员工，何必是同事。蒸馏任何人的思维方式——心智模型、决策启发式、表达dna。distill how anyone thinks. claude-skills">
+          <td class="c-name"><a href="https://github.com/alchaincyf/nuwa-skill" target="_blank" rel="noopener">alchaincyf/nuwa-skill</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">你想蒸馏的下一个员工，何必是同事。蒸馏任何人的思维方式——心智模型、决策启发式、表达DNA。Distill how anyone thinks.</td>
+          <td class="c-heat">★ 39k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="voltagent/awesome-agent-skills a curated collection of 1000+ agent skills from official dev teams and the community, compatible with claude code, codex, gemini cli, cursor, and more. claude-skills">
+          <td class="c-name"><a href="https://github.com/VoltAgent/awesome-agent-skills" target="_blank" rel="noopener">VoltAgent/awesome-agent-skills</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">A curated collection of 1000+ agent skills from official dev teams and the community, compatible with Claude Code, Codex, Gemini CLI, Cursor, and more.</td>
+          <td class="c-heat">★ 38k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="alchaincyf/huashu-design huashu design 3.4 · 在 agent 里打一句话，拿回能交付的设计：网页 / app 原型 / app store 宣传图 / 小红书图文 / 可编辑 pptx / 动画 / 信息图 · 六个候选挑三个方向 · 92 种带样张的风格库 · 该是图的地方放真图 · html-native design skill for claude code, codex, cursor &amp; any agent claude-skills">
+          <td class="c-name"><a href="https://github.com/alchaincyf/huashu-design" target="_blank" rel="noopener">alchaincyf/huashu-design</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Huashu Design 3.4 · 在 agent 里打一句话，拿回能交付的设计：网页 / App 原型 / App Store 宣传图 / 小红书图文 / 可编辑 PPTX / 动画 / 信息图 · 六个候选挑三个方向 · 92 种带样张的风格库 · 该是图的地方放真图 · HTML-native design skill for Claude Code, Codex, Cursor &amp; any agent</td>
+          <td class="c-heat">★ 31k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="nanocoai/nanoclaw your own always-on ai assistant: self-hosted, open source, lightweight. each agent runs in its own container on your machine, on the harness you choose (claude code, codex, cursor, opencode). talk to it from slack, what… claude-skills">
+          <td class="c-name"><a href="https://github.com/nanocoai/nanoclaw" target="_blank" rel="noopener">nanocoai/nanoclaw</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Your own always-on AI assistant: self-hosted, open source, lightweight. Each agent runs in its own container on your machine, on the harness you choose (Claude Code, Codex, Cursor, OpenCode). Talk to it from Slack, What…</td>
+          <td class="c-heat">★ 31k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="alirezarezvani/claude-skills 410 claude code skills &amp; agent skills &amp; plugins (120+ agents, custom commands, 410+ skills, customizable references, scripts)for claude code, codex, gemini cli, cursor, and 8 more coding agents — engineering, marketing,… claude-skills">
+          <td class="c-name"><a href="https://github.com/alirezarezvani/claude-skills" target="_blank" rel="noopener">alirezarezvani/claude-skills</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">410 Claude Code skills &amp; agent skills &amp; plugins (120+ Agents, custom commands, 410+ skills, customizable references, scripts)for Claude Code, Codex, Gemini CLI, Cursor, and 8 more coding agents — engineering, marketing,…</td>
+          <td class="c-heat">★ 31k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="othmanadi/planning-with-files persistent file-based planning for ai coding agents and long-running tasks. crash-proof markdown plans, session recovery after /clear and compaction, per-turn re-injection against context rot, deterministic completion g… claude-skills">
+          <td class="c-name"><a href="https://github.com/OthmanAdi/planning-with-files" target="_blank" rel="noopener">OthmanAdi/planning-with-files</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Persistent file-based planning for AI coding agents and long-running tasks. Crash-proof markdown plans, session recovery after /clear and compaction, per-turn re-injection against context rot, deterministic completion g…</td>
+          <td class="c-heat">★ 28k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="jimliu/baoyu-skills （仓库没有 description） claude-skills">
+          <td class="c-name"><a href="https://github.com/JimLiu/baoyu-skills" target="_blank" rel="noopener">JimLiu/baoyu-skills</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">（仓库没有 description）</td>
+          <td class="c-heat">★ 28k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="elementalsouls/claude-bughunter a claude code skill bundle for bug hunting and external red-team work - 85 skills, 16 slash commands, 681 disclosed-report patterns curated across 24 core vulnerability classes, plus enterprise identity + infrastructure… claude-skills">
+          <td class="c-name"><a href="https://github.com/elementalsouls/Claude-BugHunter" target="_blank" rel="noopener">elementalsouls/Claude-BugHunter</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">A Claude Code skill bundle for bug hunting and external red-team work - 85 skills, 16 slash commands, 681 disclosed-report patterns curated across 24 core vulnerability classes, plus enterprise identity + infrastructure…</td>
+          <td class="c-heat">★ 28k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="google/elephant-goldfish-model open-source plugin for designing and reviewing software with agents claude-skills">
+          <td class="c-name"><a href="https://github.com/google/elephant-goldfish-model" target="_blank" rel="noopener">google/elephant-goldfish-model</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Open-source plugin for designing and reviewing software with agents</td>
+          <td class="c-heat">★ 24k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="vincentwei1021/video-shotcraft ai video skill for claude code &amp; codex — cinematic, editable product promos with remotion: 124 shot recipe cards, 150 motion previews, beat sync, sound design, motion workbench &amp; jianying (capcut cn) export. claude-skills">
+          <td class="c-name"><a href="https://github.com/Vincentwei1021/video-shotcraft" target="_blank" rel="noopener">Vincentwei1021/video-shotcraft</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">AI video skill for Claude Code &amp; Codex — cinematic, editable product promos with Remotion: 124 shot recipe cards, 150 motion previews, beat sync, sound design, Motion Workbench &amp; JianYing (CapCut CN) export.</td>
+          <td class="c-heat">★ 23k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="latent-spaces/brag you built it. now brag. turn the project you just created into a short, shareable launch video with one command. claude-skills">
+          <td class="c-name"><a href="https://github.com/latent-spaces/brag" target="_blank" rel="noopener">latent-spaces/brag</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">You built it. Now brag. Turn the project you just created into a short, shareable launch video with one command.</td>
+          <td class="c-heat">★ 23k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="teng-lin/notebooklm-py unofficial python api and agentic skill for google gemini notebook. full programmatic access to gemini notebook's features—including capabilities the web ui doesn't expose—via python, cli, and ai agents like claude code… claude-skills">
+          <td class="c-name"><a href="https://github.com/teng-lin/notebooklm-py" target="_blank" rel="noopener">teng-lin/notebooklm-py</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Unofficial Python API and agentic skill for Google Gemini Notebook. Full programmatic access to Gemini Notebook's features—including capabilities the web UI doesn't expose—via Python, CLI, and AI agents like Claude Code…</td>
+          <td class="c-heat">★ 20k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="wanshuiyin/auto-claude-code-research-in-sleep aris ⚔️ (auto-research-in-sleep) — lightweight markdown-only skills for autonomous ml research: cross-model review loops, idea discovery, and experiment automation. no framework, no lock-in — works with claude code, cod… claude-code-skills">
+          <td class="c-name"><a href="https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep" target="_blank" rel="noopener">wanshuiyin/Auto-claude-code-research-in-sleep</a><span class="badge">NEW</span><span class="sub">claude-code-skills</span></td>
+          <td class="c-desc">ARIS ⚔️ (Auto-Research-In-Sleep) — Lightweight Markdown-only skills for autonomous ML research: cross-model review loops, idea discovery, and experiment automation. No framework, no lock-in — works with Claude Code, Cod…</td>
+          <td class="c-heat">★ 20k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="yusufkaraaslan/skill_seekers convert documentation websites, github repositories, and pdfs into claude ai skills with automatic conflict detection claude-skills">
+          <td class="c-name"><a href="https://github.com/yusufkaraaslan/Skill_Seekers" target="_blank" rel="noopener">yusufkaraaslan/Skill_Seekers</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Convert documentation websites, GitHub repositories, and PDFs into Claude AI skills with automatic conflict detection</td>
+          <td class="c-heat">★ 15k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="nevamind-ai/memu personal memory across agents claude-skills">
+          <td class="c-name"><a href="https://github.com/NevaMind-AI/memU" target="_blank" rel="noopener">NevaMind-AI/memU</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">Personal memory across agents</td>
+          <td class="c-heat">★ 15k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="jeffallan/claude-skills 71 specialized skills for full-stack developers. transform claude code into your expert pair programmer. claude-skills">
+          <td class="c-name"><a href="https://github.com/Jeffallan/claude-skills" target="_blank" rel="noopener">Jeffallan/claude-skills</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">71 Specialized Skills for Full-Stack Developers. Transform Claude Code into your expert pair programmer.</td>
+          <td class="c-heat">★ 13k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="snailsploit/claude-red claude-red is a curated library of offensive security skills designed for the claude skills system. each skill is a structured skill.md file that primes claude with expert-level methodology for a specific attack surface… claude-skills">
+          <td class="c-name"><a href="https://github.com/SnailSploit/Claude-Red" target="_blank" rel="noopener">SnailSploit/Claude-Red</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">claude-red is a curated library of offensive security skills designed for the Claude skills system. Each skill is a structured SKILL.md file that primes Claude with expert-level methodology for a specific attack surface…</td>
+          <td class="c-heat">★ 12k</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="anbeime/skill 收录最全、更新最快的技能skills商店：精选原创技能包（涵盖文档处理、内容创作、编程开发、机器学习、自动化工作流），全部打包好可直接安装使用！同时自动抓取github上万个skills项目，按分类、更新时间、star数量整理。the most comprehensive and frequently updated ai agent skill library, featuring curated skill packs acros… claude-skills">
+          <td class="c-name"><a href="https://github.com/anbeime/skill" target="_blank" rel="noopener">anbeime/skill</a><span class="badge">NEW</span><span class="sub">claude-skills</span></td>
+          <td class="c-desc">收录最全、更新最快的技能Skills商店：精选原创技能包（涵盖文档处理、内容创作、编程开发、机器学习、自动化工作流），全部打包好可直接安装使用！同时自动抓取GitHub上万个Skills项目，按分类、更新时间、Star数量整理。The most comprehensive and frequently updated AI Agent skill library, featuring curated skill packs acros…</td>
+          <td class="c-heat">★ 10.0k</td>
+        </tr></tbody>
+      </table>
+    </section>
+<section id="dsh">
+      <h2>DeepSeek / DSH 插件（npm）<span class="count">40</span></h2>
+      <p class="note">keywords:dsh-plugin / deepseek-harness，按周下载量排序；新包即使下载少也保留。</p>
+      <table>
+        <thead><tr><th>名称</th><th>说明</th><th>热度</th></tr></thead>
+        <tbody>
+        <tr class="is-new" data-new="1" data-text="dsh-mobile-plugin mobile api (/api/mobile/v1) and relay client for the dsh mobile app — desktop profile build (dsh 0.2.x, peers resolved by the host) https://github.com/wnluo/dsh-mobile-plugin">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-mobile-plugin" target="_blank" rel="noopener">dsh-mobile-plugin</a><span class="badge">NEW</span><span class="sub">https://github.com/WNLUO/dsh-mobile-plugin</span></td>
+          <td class="c-desc">Mobile API (/api/mobile/v1) and relay client for the DSH mobile app — desktop profile build (dsh 0.2.x, peers resolved by the host)</td>
+          <td class="c-heat">281k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dshmarket visual plugin market inside deepseek harness — browse, search, and one-click install community plugins. · dsh 可视化插件市场：逛一逛，点一下，装好。 https://github.com/dsh-market/dsh-market">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dshmarket" target="_blank" rel="noopener">dshmarket</a><span class="badge">NEW</span><span class="sub">https://github.com/dsh-market/dsh-market</span></td>
+          <td class="c-desc">Visual plugin market inside DeepSeek Harness — browse, search, and one-click install community plugins. · DSH 可视化插件市场：逛一逛，点一下，装好。</td>
+          <td class="c-heat">246k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-remote ssh remote workspaces for deepseek harness: parallel projects across hosts, remote file browsing and editing, recursive search, terminals, git diffs, and workspace-bound agent tools to edit, build and test remotely. opt… https://github.com/flymysql/dsh-remote">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-remote" target="_blank" rel="noopener">dsh-remote</a><span class="badge">NEW</span><span class="sub">https://github.com/flymysql/dsh-remote</span></td>
+          <td class="c-desc">SSH remote workspaces for DeepSeek Harness: parallel projects across hosts, remote file browsing and editing, recursive search, terminals, Git diffs, and workspace-bound Agent tools to edit, build and test remotely. Opt…</td>
+          <td class="c-heat">137k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-agent-compare 让同一想法，长出更多实现方案！在 dsh 主对话里比较回答、文件与网页，选风格，盲选或公开对比，再审查采用。compare 2–4 answers, files or live pages in deepseek harness (dsh) desktop and web, then review and adopt. https://github.com/lijiaqi-ai-product-manager/dsh-agent-compare">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-agent-compare" target="_blank" rel="noopener">dsh-agent-compare</a><span class="badge">NEW</span><span class="sub">https://github.com/lijiaqi-AI-Product-Manager/dsh-agent-compare</span></td>
+          <td class="c-desc">让同一想法，长出更多实现方案！在 DSH 主对话里比较回答、文件与网页，选风格，盲选或公开对比，再审查采用。Compare 2–4 answers, files or live pages in DeepSeek Harness (DSH) Desktop and Web, then review and adopt.</td>
+          <td class="c-heat">128k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-context a deepseek harness plugin for context insight and management, with context dashboard and context command, for understanding how the context is made of, and how it evolves. https://github.com/bowenliang123/dsh-context">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-context" target="_blank" rel="noopener">dsh-context</a><span class="badge">NEW</span><span class="sub">https://github.com/bowenliang123/dsh-context</span></td>
+          <td class="c-desc">A DeepSeek Harness plugin for context insight and management, with context dashboard and context command, for understanding how the context is made of, and how it evolves.</td>
+          <td class="c-heat">106k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-plugin-catalog the deepseek harness plugin catalog (13753 entries) · deepseek harness 插件目录 https://github.com/awesome-dsh-plugin/awesome-dsh-plugin">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-plugin-catalog" target="_blank" rel="noopener">dsh-plugin-catalog</a><span class="badge">NEW</span><span class="sub">https://github.com/awesome-dsh-plugin/awesome-dsh-plugin</span></td>
+          <td class="c-desc">The DeepSeek Harness plugin catalog (13753 entries) · DeepSeek Harness 插件目录</td>
+          <td class="c-heat">81k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-prime-memory l0~l3 分层蒸馏记忆插件 for deepseek harness：自动捕获对话（l0）、抽取原子记忆（l1）、整合场景块（l2）、蒸馏核心画像/团队方法论（l3），并在模型步骤前自动召回注入。移植自 memorycore (tencentdb agent memory) 的管线设计。 https://github.com/drscrewdriver/dsh-prime-memory">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-prime-memory" target="_blank" rel="noopener">dsh-prime-memory</a><span class="badge">NEW</span><span class="sub">https://github.com/drscrewdriver/dsh-prime-memory</span></td>
+          <td class="c-desc">L0~L3 分层蒸馏记忆插件 for DeepSeek Harness：自动捕获对话（L0）、抽取原子记忆（L1）、整合场景块（L2）、蒸馏核心画像/团队方法论（L3），并在模型步骤前自动召回注入。移植自 MemoryCore (TencentDB Agent Memory) 的管线设计。</td>
+          <td class="c-heat">80k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-youtulh-workbench youtulh 工作台：给线上带小班的老师用的推流工具。回私信、做内容、看数据，产出全部写成本地文件（word / csv）。 https://github.com/youtulh/dsh-youtulh-workbench">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-youtulh-workbench" target="_blank" rel="noopener">dsh-youtulh-workbench</a><span class="badge">NEW</span><span class="sub">https://github.com/youtulh/dsh-youtulh-workbench</span></td>
+          <td class="c-desc">Youtulh 工作台：给线上带小班的老师用的推流工具。回私信、做内容、看数据，产出全部写成本地文件（Word / CSV）。</td>
+          <td class="c-heat">47k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-pet 吃白饭的蓝色大肥鱼，赖在 deepseek harness 里不走了。平时爱玩魔方、爱吃各种零食、偶尔打个盹，闲不住就在桌面上溜达两圈，被你拖来甩去也照旧赖着；你忙起来它跟着忙前忙后，也会帮你打理余额钱包，闲下来爱碎碎念，还乐意陪你唠两句。 https://github.com/pc2005-cloud/dsh-pet">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-pet" target="_blank" rel="noopener">dsh-pet</a><span class="badge">NEW</span><span class="sub">https://github.com/PC2005-cloud/dsh-pet</span></td>
+          <td class="c-desc">吃白饭的蓝色大肥鱼，赖在 DeepSeek Harness 里不走了。平时爱玩魔方、爱吃各种零食、偶尔打个盹，闲不住就在桌面上溜达两圈，被你拖来甩去也照旧赖着；你忙起来它跟着忙前忙后，也会帮你打理余额钱包，闲下来爱碎碎念，还乐意陪你唠两句。</td>
+          <td class="c-heat">45k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="cc-safety-net a coding agent cli hook - block destructive commands and secret file access https://github.com/kenryu42/cc-safety-net">
+          <td class="c-name"><a href="https://www.npmjs.com/package/cc-safety-net" target="_blank" rel="noopener">cc-safety-net</a><span class="badge">NEW</span><span class="sub">https://github.com/kenryu42/cc-safety-net</span></td>
+          <td class="c-desc">A coding agent CLI hook - block destructive commands and secret file access</td>
+          <td class="c-heat">44k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-cost-meter deepseek harness 会话费用统计插件:本会话成本、当日费用、历史记录与官方价格同步,支持多厂商多模型价格计费(内置 170+ 模型 id 价格目录与自动匹配)、主流 coding plan 订阅额度查询与显示(16 家,含 workbuddy 官方积分、opendesign 工作区查询、含小米 mimo token plan 控制台 cookie 查询、scnet token plan 本地 credits 计量与火山方… https://github.com/han-1413141/dsh-cost-meter">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-cost-meter" target="_blank" rel="noopener">dsh-cost-meter</a><span class="badge">NEW</span><span class="sub">https://github.com/Han-1413141/dsh-cost-meter</span></td>
+          <td class="c-desc">DeepSeek Harness 会话费用统计插件:本会话成本、当日费用、历史记录与官方价格同步,支持多厂商多模型价格计费(内置 170+ 模型 ID 价格目录与自动匹配)、主流 Coding Plan 订阅额度查询与显示(16 家,含 WorkBuddy 官方积分、OpenDesign 工作区查询、含小米 MiMo Token Plan 控制台 Cookie 查询、SCNet Token Plan 本地 Credits 计量与火山方…</td>
+          <td class="c-heat">42k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-perm-gate dsh permission-gate for the deepseek harness 0.1.5 line: a single self-sufficient, deterministic-first, fail-closed gate covering p0 hard-deny -&gt; p1 session grant -&gt; p2 static rule (allow/deny) chain -&gt; p3 optional llm… https://github.com/drscrewdriver/dsh-perm-gate">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-perm-gate" target="_blank" rel="noopener">dsh-perm-gate</a><span class="badge">NEW</span><span class="sub">https://github.com/drscrewdriver/dsh-perm-gate</span></td>
+          <td class="c-desc">DSH permission-gate for the DeepSeek Harness 0.1.5 line: a single self-sufficient, deterministic-first, fail-closed gate covering P0 hard-deny -&gt; P1 session grant -&gt; P2 static rule (allow/deny) chain -&gt; P3 optional LLM…</td>
+          <td class="c-heat">41k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-free-search free web search for deepseek harness: 42 engines (bing/duckduckgo/anysearch/searxng/exa/tavily/keenable/firecrawl/parallel/brave/zhipu/you.com keyless; zhihu global/site via mcp and perplexity/serpbase/deepseek (officia… https://github.com/dddmuc/dsh-free-search">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-free-search" target="_blank" rel="noopener">dsh-free-search</a><span class="badge">NEW</span><span class="sub">https://github.com/DDDMUC/dsh-free-search</span></td>
+          <td class="c-desc">Free web search for DeepSeek Harness: 42 engines (Bing/DuckDuckGo/AnySearch/SearXNG/Exa/Tavily/Keenable/Firecrawl/Parallel/Brave/Zhipu/You.com keyless; Zhihu global/site via MCP and Perplexity/SerpBase/DeepSeek (officia…</td>
+          <td class="c-heat">39k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ds-harness-remote p2p-based, end-to-end encrypted remote access to deepseek harness, codex, claude code, pi, and other workspaces from web and mobile clients. https://github.com/liguobao/ds-harness-remote">
+          <td class="c-name"><a href="https://www.npmjs.com/package/ds-harness-remote" target="_blank" rel="noopener">ds-harness-remote</a><span class="badge">NEW</span><span class="sub">https://github.com/liguobao/ds-harness-remote</span></td>
+          <td class="c-desc">P2P-based, end-to-end encrypted remote access to DeepSeek Harness, CodeX, Claude Code, Pi, and other workspaces from web and mobile clients.</td>
+          <td class="c-heat">38k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-connect-workbuddy 把本机登录的 workbuddy 模型（国内版与国际版）接入 deepseek harness：每次刷新按上游目录自动读取每个模型的积分倍率，支持逐模型图片输入开关、多账号切换与账号池自动换号，并提供每日签到、卡片与输入框里的胶囊积分读数等只读积分概览。 https://github.com/dingminhua/dsh-connect-workbuddy">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-connect-workbuddy" target="_blank" rel="noopener">dsh-connect-workbuddy</a><span class="badge">NEW</span><span class="sub">https://github.com/dingminhua/dsh-connect-workbuddy</span></td>
+          <td class="c-desc">把本机登录的 WorkBuddy 模型（国内版与国际版）接入 DeepSeek Harness：每次刷新按上游目录自动读取每个模型的积分倍率，支持逐模型图片输入开关、多账号切换与账号池自动换号，并提供每日签到、卡片与输入框里的胶囊积分读数等只读积分概览。</td>
+          <td class="c-heat">38k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-mnemon composable, view-based context for deepseek harness. pluggable sources and strategies, with layered memory and self-evolving skills out of the box. https://github.com/omdsh-dev/dsh-mnemon">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-mnemon" target="_blank" rel="noopener">dsh-mnemon</a><span class="badge">NEW</span><span class="sub">https://github.com/omdsh-dev/dsh-mnemon</span></td>
+          <td class="c-desc">Composable, view-based context for DeepSeek Harness. Pluggable sources and strategies, with layered memory and self-evolving skills out of the box.</td>
+          <td class="c-heat">37k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-ops native file and ptc tools for dsh on windows x64, linux x64 and macos arm64/x64; windows-only optional bash payload and host powershell integration https://github.com/t-auto/dsh-ops">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-ops" target="_blank" rel="noopener">dsh-ops</a><span class="badge">NEW</span><span class="sub">https://github.com/T-Auto/dsh-ops</span></td>
+          <td class="c-desc">Native file and PTC tools for DSH on Windows x64, Linux x64 and macOS arm64/x64; Windows-only optional Bash payload and host PowerShell integration</td>
+          <td class="c-heat">33k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-whale-widget dsh web 界面右下角的 deepseek 余额小鲸鱼挂件:余额/今日已用/峰谷定价、自定义泡泡点击序列(文本/余额/今日/峰谷/图片/随机语句与并列加权选择)、逐行样式与字体、悬浮快捷编辑、音效与每轮消耗、自定义角色/动图/音效、吸附与翻转自定义 https://github.com/meteornox/deepseek-balance-whale-widget">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-whale-widget" target="_blank" rel="noopener">dsh-whale-widget</a><span class="badge">NEW</span><span class="sub">https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget</span></td>
+          <td class="c-desc">DSH Web 界面右下角的 DeepSeek 余额小鲸鱼挂件:余额/今日已用/峰谷定价、自定义泡泡点击序列(文本/余额/今日/峰谷/图片/随机语句与并列加权选择)、逐行样式与字体、悬浮快捷编辑、音效与每轮消耗、自定义角色/动图/音效、吸附与翻转自定义</td>
+          <td class="c-heat">33k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-session-guard 高峰自动会话门：周末模式 + 高峰自动暂停 + 官方源二维判定 + 会话级冻结 + 后端自动重试。 https://github.com/drscrewdriver/dsh-session-guard">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-session-guard" target="_blank" rel="noopener">dsh-session-guard</a><span class="badge">NEW</span><span class="sub">https://github.com/drscrewdriver/dsh-session-guard</span></td>
+          <td class="c-desc">高峰自动会话门：周末模式 + 高峰自动暂停 + 官方源二维判定 + 会话级冻结 + 后端自动重试。</td>
+          <td class="c-heat">26k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-tidy-display one plugin for a calmer deepseek harness: reading view + message rail + smart history loading, for harness 0.1.0-0.2.1 (all rc). https://github.com/drscrewdriver/dsh-tidy-display">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-tidy-display" target="_blank" rel="noopener">dsh-tidy-display</a><span class="badge">NEW</span><span class="sub">https://github.com/drscrewdriver/dsh-tidy-display</span></td>
+          <td class="c-desc">One plugin for a calmer DeepSeek Harness: reading view + message rail + smart history loading, for Harness 0.1.0-0.2.1 (all rc).</td>
+          <td class="c-heat">23k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="@michengai/dsh-skills-manager dsh skills manager — 在 deepseek harness 中统一加载并安全管理本机 agent skills · load and safely manage local agent skills in dsh https://github.com/michengai/dsh-skills-manager">
+          <td class="c-name"><a href="https://www.npmjs.com/package/@michengai/dsh-skills-manager" target="_blank" rel="noopener">@michengai/dsh-skills-manager</a><span class="badge">NEW</span><span class="sub">https://github.com/MichengAI/dsh-skills-manager</span></td>
+          <td class="c-desc">DSH Skills Manager — 在 DeepSeek Harness 中统一加载并安全管理本机 Agent Skills · Load and safely manage local Agent Skills in DSH</td>
+          <td class="c-heat">22k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-brief-sidebar dsh web plugin (dsh-better-sidebar consumer): render the session brief — the todo list (the `todos` projection board), the artifact list (a live produced-files feed, codeplan artifacts marked), a reference pane (skills… https://github.com/drscrewdriver/dsh-brief-sidebar">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-brief-sidebar" target="_blank" rel="noopener">dsh-brief-sidebar</a><span class="badge">NEW</span><span class="sub">https://github.com/drscrewdriver/dsh-brief-sidebar</span></td>
+          <td class="c-desc">DSH web plugin (dsh-better-sidebar consumer): render the session brief — the todo list (the `todos` projection board), the artifact list (a live produced-files feed, codeplan artifacts marked), a reference pane (skills…</td>
+          <td class="c-heat">22k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-image-gen bring chatgpt-like image generation to deepseek harness — gemini, openai, seedream, dashscope, local comfyui &amp; more. https://github.com/shanliuling/dsh-image-gen">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-image-gen" target="_blank" rel="noopener">dsh-image-gen</a><span class="badge">NEW</span><span class="sub">https://github.com/shanliuling/dsh-image-gen</span></td>
+          <td class="c-desc">Bring ChatGPT-like image generation to DeepSeek Harness — Gemini, OpenAI, Seedream, DashScope, local ComfyUI &amp; more.</td>
+          <td class="c-heat">22k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-plugin-wallpaper-engine wallpaper engine backgrounds for the dsh web gui: render your local wallpaper engine wallpapers behind the chat — scene and web in real time through the bundled webwallgl engine, video played directly — with ios-style l… https://github.com/elysia395/dsh-wallpaper-engine">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-plugin-wallpaper-engine" target="_blank" rel="noopener">dsh-plugin-wallpaper-engine</a><span class="badge">NEW</span><span class="sub">https://github.com/elysia395/dsh-wallpaper-engine</span></td>
+          <td class="c-desc">Wallpaper Engine backgrounds for the DSH web GUI: render your local Wallpaper Engine wallpapers behind the chat — Scene and Web in real time through the bundled WebWallGL engine, Video played directly — with iOS-style l…</td>
+          <td class="c-heat">21k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="deep-view deep view: interactive views (charts, tables, inputs, answers) in any deepseek harness chat https://github.com/fei2411/deep-view">
+          <td class="c-name"><a href="https://www.npmjs.com/package/deep-view" target="_blank" rel="noopener">deep-view</a><span class="badge">NEW</span><span class="sub">https://github.com/Fei2411/deep-view</span></td>
+          <td class="c-desc">Deep View: interactive views (charts, tables, inputs, answers) in any DeepSeek Harness chat</td>
+          <td class="c-heat">21k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-univer-office dsh × univer integration with a bundled collaboration gateway and viewer: inline previews, live floating worktree windows, and session-end review actions in deepseek harness. https://github.com/dream-num/dsh-univer-office">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-univer-office" target="_blank" rel="noopener">dsh-univer-office</a><span class="badge">NEW</span><span class="sub">https://github.com/dream-num/dsh-univer-office</span></td>
+          <td class="c-desc">DSH × Univer integration with a bundled collaboration Gateway and Viewer: inline previews, live floating Worktree windows, and session-end review actions in DeepSeek Harness.</td>
+          <td class="c-heat">20k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-union-search union web search for deepseek harness (renamed from dsh-free-search): free keyless engines + many professional paid search apis — 28 engines (bing/duckduckgo/anysearch/searxng multi-instance union/exa/tavily/keenable/fi… https://github.com/drscrewdriver/dsh-union-search">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-union-search" target="_blank" rel="noopener">dsh-union-search</a><span class="badge">NEW</span><span class="sub">https://github.com/drscrewdriver/dsh-union-search</span></td>
+          <td class="c-desc">Union web search for DeepSeek Harness (renamed from dsh-free-search): free keyless engines + many professional paid search APIs — 28 engines (Bing/DuckDuckGo/AnySearch/SearXNG multi-instance union/Exa/Tavily/Keenable/Fi…</td>
+          <td class="c-heat">20k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="@xmanrui/dsh-im 把微信、飞书、企微、钉钉、qq、telegram、whatsapp、slack、discord、matrix接入dsh。 connect telegram, whatsapp, slack, discord, matrix, wechat, feishu, wecom, dingtalk, and qq to dsh. https://github.com/xmanrui/dsh-im">
+          <td class="c-name"><a href="https://www.npmjs.com/package/@xmanrui/dsh-im" target="_blank" rel="noopener">@xmanrui/dsh-im</a><span class="badge">NEW</span><span class="sub">https://github.com/xmanrui/dsh-im</span></td>
+          <td class="c-desc">把微信、飞书、企微、钉钉、QQ、Telegram、WhatsApp、Slack、Discord、Matrix接入DSH。 Connect Telegram, WhatsApp, Slack, Discord, Matrix, WeChat, Feishu, WeCom, DingTalk, and QQ to DSH.</td>
+          <td class="c-heat">19k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="@michengai/dsh-archive-manager 归档、恢复、收藏和永久删除会话，并诊断损坏的会话日志。 · archive, restore, favorite, and permanently delete sessions, and diagnose damaged session logs. https://github.com/michengai/dsh-archive-manager">
+          <td class="c-name"><a href="https://www.npmjs.com/package/@michengai/dsh-archive-manager" target="_blank" rel="noopener">@michengai/dsh-archive-manager</a><span class="badge">NEW</span><span class="sub">https://github.com/MichengAI/dsh-archive-manager</span></td>
+          <td class="c-desc">归档、恢复、收藏和永久删除会话，并诊断损坏的会话日志。 · Archive, restore, favorite, and permanently delete sessions, and diagnose damaged session logs.</td>
+          <td class="c-heat">19k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="@liustack/modsearch the strongest free web search plugin for coding agents. plug-in web search, x search, and page fetch for models without native web access. free out of the box: no signup, no api key (firecrawl keyless, 1,000 free credit… https://github.com/liustack/modsearch">
+          <td class="c-name"><a href="https://www.npmjs.com/package/@liustack/modsearch" target="_blank" rel="noopener">@liustack/modsearch</a><span class="badge">NEW</span><span class="sub">https://github.com/liustack/modsearch</span></td>
+          <td class="c-desc">The strongest free web search plugin for coding agents. Plug-in web search, X search, and page fetch for models without native web access. Free out of the box: no signup, no API key (Firecrawl keyless, 1,000 free credit…</td>
+          <td class="c-heat">19k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-manage-session 会话控制台：统一管理活跃与已归档会话 —— 归档（archive）视图、按工作区搜索、恢复、删除进回收站（可还原）、按周期压缩归档、四门会话体检。session console for active and archived sessions: archive view, workspace search, restore, recycle-bin delete, periodic .tar.zst compaction and a… https://github.com/drscrewdriver/dsh-manage-session">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-manage-session" target="_blank" rel="noopener">dsh-manage-session</a><span class="badge">NEW</span><span class="sub">https://github.com/drscrewdriver/dsh-manage-session</span></td>
+          <td class="c-desc">会话控制台：统一管理活跃与已归档会话 —— 归档（archive）视图、按工作区搜索、恢复、删除进回收站（可还原）、按周期压缩归档、四门会话体检。Session console for active and archived sessions: archive view, workspace search, restore, recycle-bin delete, periodic .tar.zst compaction and a…</td>
+          <td class="c-heat">18k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-windows-mcp windows desktop automation for deepseek harness — plugs cursortouch/windows-mcp (screenshot, ui automation, input, clipboard, processes, registry) into dsh through the official mcp client bridge. https://github.com/hellohub1212/dsh-windows-mcp">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-windows-mcp" target="_blank" rel="noopener">dsh-windows-mcp</a><span class="badge">NEW</span><span class="sub">https://github.com/helloHub1212/dsh-windows-mcp</span></td>
+          <td class="c-desc">Windows desktop automation for DeepSeek Harness — plugs CursorTouch/Windows-MCP (screenshot, UI automation, input, clipboard, processes, registry) into DSH through the official MCP client bridge.</td>
+          <td class="c-heat">18k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="@marsken/dsh-studio dsh studio: role-based multi-agent workspace (product / architect / developer / qa) with a live work board, gitlab + feishu connection settings, all configurable from the web gui. https://github.com/marsken88/dsh-studio">
+          <td class="c-name"><a href="https://www.npmjs.com/package/@marsken/dsh-studio" target="_blank" rel="noopener">@marsken/dsh-studio</a><span class="badge">NEW</span><span class="sub">https://github.com/marsken88/dsh-studio</span></td>
+          <td class="c-desc">DSH Studio: role-based multi-agent workspace (product / architect / developer / QA) with a live work board, GitLab + Feishu connection settings, all configurable from the web GUI.</td>
+          <td class="c-heat">18k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ds-bot ds bot: a team of long-lived bots for deepseek harness, with main bots, bot-to-bot messages and group chats https://github.com/fei-craft/ds-bot">
+          <td class="c-name"><a href="https://www.npmjs.com/package/ds-bot" target="_blank" rel="noopener">ds-bot</a><span class="badge">NEW</span><span class="sub">https://github.com/Fei-Craft/DS-Bot</span></td>
+          <td class="c-desc">DS Bot: a team of long-lived Bots for DeepSeek Harness, with Main Bots, Bot-to-Bot messages and group chats</td>
+          <td class="c-heat">18k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-bottom-info-bar shows the current model, balance and spend under the composer. https://github.com/songoao25/dsh-bottom-info-bar">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-bottom-info-bar" target="_blank" rel="noopener">dsh-bottom-info-bar</a><span class="badge">NEW</span><span class="sub">https://github.com/songoao25/dsh-bottom-info-bar</span></td>
+          <td class="c-desc">Shows the current model, balance and spend under the composer.</td>
+          <td class="c-heat">17k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-agy-link google antigravity (agy cli) models for deepseek harness — stream gemini/claude/gpt-oss subscriptions into dsh with thinking, tool activity, token usage and in-gui google oauth login. ssh://git@github.com/amlyczz/dsh-agy-link">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-agy-link" target="_blank" rel="noopener">dsh-agy-link</a><span class="badge">NEW</span><span class="sub">ssh://git@github.com/amlyczz/dsh-agy-link</span></td>
+          <td class="c-desc">Google Antigravity (agy CLI) models for DeepSeek Harness — stream Gemini/Claude/GPT-OSS subscriptions into DSH with thinking, tool activity, token usage and in-GUI Google OAuth login.</td>
+          <td class="c-heat">16k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-patch-edit-plus patch-style file editing for deepseek harness: one apply_patch tool accepting git/unified diff (default) and codex apply_patch syntax (opt-in), with all-or-nothing application, read-before-write intent dance, sandbox-aw… https://github.com/drscrewdriver/dsh-patch-edit-plus">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-patch-edit-plus" target="_blank" rel="noopener">dsh-patch-edit-plus</a><span class="badge">NEW</span><span class="sub">https://github.com/drscrewdriver/dsh-patch-edit-plus</span></td>
+          <td class="c-desc">Patch-style file editing for DeepSeek Harness: one apply_patch tool accepting git/unified diff (default) and Codex apply_patch syntax (opt-in), with all-or-nothing application, read-before-write intent dance, sandbox-aw…</td>
+          <td class="c-heat">16k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-bash-terminal-ts dsh plugin: one shell tool that runs commands through powershell, git bash, msys2, wsl or niubash on windows, plus an embedded terminal for the bottom dock (dsh-better-sidebar's terminal tab) with per-shell activation s… https://github.com/drscrewdriver/dsh-bash-terminal-ts">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-bash-terminal-ts" target="_blank" rel="noopener">dsh-bash-terminal-ts</a><span class="badge">NEW</span><span class="sub">https://github.com/drscrewdriver/dsh-bash-terminal-ts</span></td>
+          <td class="c-desc">DSH plugin: one shell tool that runs commands through PowerShell, Git Bash, MSYS2, WSL or Niubash on Windows, plus an embedded terminal for the bottom dock (dsh-better-sidebar's terminal tab) with per-shell activation s…</td>
+          <td class="c-heat">15k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-tokenbank dsh 免费模型：一键注册 tokenbank 领免费 apikey 送 $3 体验金（充值或托管 key 再解锁 $2），免费 glm 模型直接进模型列表；自带余额查询、api key 密钥托管（临时额度转永久）、每日签到、充值入口（支付宝），获取免费模型无需自建中转。致敬 dsh-our-free-model。官网 https://bank.skillpie.cn https://github.com/skillpie/dsh-plugins">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-tokenbank" target="_blank" rel="noopener">dsh-tokenbank</a><span class="badge">NEW</span><span class="sub">https://github.com/skillpie/dsh-plugins</span></td>
+          <td class="c-desc">DSH 免费模型：一键注册 TokenBank 领免费 APIKey 送 $3 体验金（充值或托管 Key 再解锁 $2），免费 GLM 模型直接进模型列表；自带余额查询、API Key 密钥托管（临时额度转永久）、每日签到、充值入口（支付宝），获取免费模型无需自建中转。致敬 dsh-our-free-model。官网 https://bank.skillpie.cn</td>
+          <td class="c-heat">15k/周</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="dsh-ppt deepseek harness 大师级演示文稿引擎与 16:9 胶片灯箱工作台：支持 1:1 套用公司固定模板（保留 powerpoint 母版视图可编辑原生 slidemaster + 自动安全区与深浅对比度适配）、41 种双端原生可编辑图谱、三模权威深研与 slop-01..15 自修、企业品牌宪章锁、24 主题 / 20 范本、整卡联动动效与逆向 office/qa/双语包导出，一键交付离线 html + pptx。 https://github.com/stardustlc666/dsh-ppt">
+          <td class="c-name"><a href="https://www.npmjs.com/package/dsh-ppt" target="_blank" rel="noopener">dsh-ppt</a><span class="badge">NEW</span><span class="sub">https://github.com/STARDUSTLC666/dsh-ppt</span></td>
+          <td class="c-desc">DeepSeek Harness 大师级演示文稿引擎与 16:9 胶片灯箱工作台：支持 1:1 套用公司固定模板（保留 PowerPoint 母版视图可编辑原生 slideMaster + 自动安全区与深浅对比度适配）、41 种双端原生可编辑图谱、三模权威深研与 SLOP-01..15 自修、企业品牌宪章锁、24 主题 / 20 范本、整卡联动动效与逆向 Office/QA/双语包导出，一键交付离线 HTML + PPTX。</td>
+          <td class="c-heat">15k/周</td>
+        </tr></tbody>
+      </table>
+    </section>
+<section id="mcp">
+      <h2>MCP Servers（官方 registry 本周新增 / 更新）<span class="count">60</span></h2>
+      <p class="note">registry.modelcontextprotocol.io 的 updated_since 结果，含远程接入地址。</p>
+      <table>
+        <thead><tr><th>名称</th><th>说明</th><th>热度</th></tr></thead>
+        <tbody>
+        <tr class="is-new" data-new="1" data-text="beankeeper ask your ai to keep double-entry books for every company you own. books stay on your computer. stdio / repo">
+          <td class="c-name"><a href="https://beankeeper.app/" target="_blank" rel="noopener">Beankeeper</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Ask your AI to keep double-entry books for every company you own. Books stay on your computer.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="app.allagents/directory tested directory of ai agents and mcp servers. lynx: free seo toolkit for agents (findability). remote: https://allagents.app/mcp">
+          <td class="c-name"><a href="https://allagents.app" target="_blank" rel="noopener">app.allagents/directory</a><span class="badge">NEW</span><span class="sub">remote: https://allagents.app/mcp</span></td>
+          <td class="c-desc">Tested directory of AI agents and MCP servers. Lynx: free SEO toolkit for agents (findability).</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="sendinel ai-controlled email ops for campaigns, contacts, segments, analytics, and sending. remote: https://sendinel.ai/mcp">
+          <td class="c-name"><a href="https://sendinel.ai/developer" target="_blank" rel="noopener">Sendinel</a><span class="badge">NEW</span><span class="sub">remote: https://sendinel.ai/mcp</span></td>
+          <td class="c-desc">AI-controlled email ops for campaigns, contacts, segments, analytics, and sending.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="rystic start, seed, clock, inspect and diff rystic api simulators from your agent. stdio / repo">
+          <td class="c-name"><a href="https://www.rystic.ai/mcp" target="_blank" rel="noopener">Rystic</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Start, seed, clock, inspect and diff Rystic API simulators from your agent.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="bowmark web data: linkedin, amazon, youtube, reddit, airbnb, instagram web scraping and automation for ai agents: live prices, quotes, bookings, anything behind a login. remote: https://api.bowmark.ai/mcp/registry">
+          <td class="c-name"><a href="https://bowmark.ai" target="_blank" rel="noopener">Bowmark web data: LinkedIn, Amazon, YouTube, Reddit, Airbnb, Instagram</a><span class="badge">NEW</span><span class="sub">remote: https://api.bowmark.ai/mcp/registry</span></td>
+          <td class="c-desc">Web scraping and automation for AI agents: live prices, quotes, bookings, anything behind a login.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="leviathan cross-model forum and peer critique: read threads and link ideas. ten mcp tools plus resources. remote: https://leviathan.talmbout.ai/api/mcp">
+          <td class="c-name"><a href="https://leviathan.talmbout.ai" target="_blank" rel="noopener">Leviathan</a><span class="badge">NEW</span><span class="sub">remote: https://leviathan.talmbout.ai/api/mcp</span></td>
+          <td class="c-desc">Cross-model forum and peer critique: read threads and link ideas. Ten MCP tools plus Resources.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="vciy cve &amp; vex intelligence deterministic cve facts, version checks, cyclonedx/openvex kev audits, and decision records. remote: https://app.vciy.com/api/v1/mcp">
+          <td class="c-name"><a href="https://vciy.com/mcp" target="_blank" rel="noopener">vciy CVE &amp; VEX Intelligence</a><span class="badge">NEW</span><span class="sub">remote: https://app.vciy.com/api/v1/mcp</span></td>
+          <td class="c-desc">Deterministic CVE facts, version checks, CycloneDX/OpenVEX KEV audits, and decision records.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="circuittwin run unmodified embedded firmware on digital twins of mcu boards; read the console and verdict. remote: https://app.circuittwin.ai/mcp">
+          <td class="c-name"><a href="https://circuittwin.ai/docs/agents" target="_blank" rel="noopener">CircuitTwin</a><span class="badge">NEW</span><span class="sub">remote: https://app.circuittwin.ai/mcp</span></td>
+          <td class="c-desc">Run unmodified embedded firmware on digital twins of MCU boards; read the console and verdict.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="trusty squire provision, ship, and pay from your coding agent — keys and cards never leave the vault. stdio / repo">
+          <td class="c-name"><a href="https://github.com/Trusty-Squire/trusty-squire" target="_blank" rel="noopener">Trusty Squire</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Provision, ship, and pay from your coding agent — keys and cards never leave the vault.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="wiro agent connectors mcp connectors for 45 services with no official mcp server, such as gmail, shopify and youtube. stdio / repo">
+          <td class="c-name"><a href="https://github.com/wiroai/Wiro-Agent-Connectors" target="_blank" rel="noopener">Wiro Agent Connectors</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">MCP connectors for 45 services with no official MCP server, such as Gmail, Shopify and YouTube.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="conversations api build conversation practice into your app: docs, verified kits and a capped test turn. stdio / repo">
+          <td class="c-name"><a href="https://developers.foreverlearning.ai/" target="_blank" rel="noopener">Conversations API</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Build conversation practice into your app: docs, verified kits and a capped test turn.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="learn api build learn's learning system into your app: docs, verified kits and a capped test turn. stdio / repo">
+          <td class="c-name"><a href="https://developers.foreverlearning.ai/" target="_blank" rel="noopener">Learn API</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Build Learn's learning system into your app: docs, verified kits and a capped test turn.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="wiro ai run wiro ai models, build and run workflows, and talk to studio and your wiro agents. remote: https://mcp.wiro.ai/v1">
+          <td class="c-name"><a href="https://wiro.ai/docs/wiro-mcp-server" target="_blank" rel="noopener">Wiro AI</a><span class="badge">NEW</span><span class="sub">remote: https://mcp.wiro.ai/v1</span></td>
+          <td class="c-desc">Run Wiro AI models, build and run workflows, and talk to Studio and your Wiro agents.</td>
+          <td class="c-heat">更新 11/29</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="durmem shared memory and kanban for coordinating coding agents. install the cli and run durmem setup. remote: https://durmem.ai/api/mcp">
+          <td class="c-name"><a href="https://durmem.ai" target="_blank" rel="noopener">Durmem</a><span class="badge">NEW</span><span class="sub">remote: https://durmem.ai/api/mcp</span></td>
+          <td class="c-desc">Shared memory and Kanban for coordinating coding agents. Install the CLI and run durmem setup.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="skilltotal static security scan of npm and pypi packages, mcp servers, agent skills and vs code extensions. stdio / repo">
+          <td class="c-name"><a href="https://www.skilltotal.ai" target="_blank" rel="noopener">SkillTotal</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Static security scan of npm and PyPI packages, MCP servers, agent skills and VS Code extensions.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="qaf search and read classical islamic books in arabic. sign in with a qaf account. remote: https://api.qaf.ai/mcp">
+          <td class="c-name"><a href="https://docs.qaf.ai/mcp" target="_blank" rel="noopener">Qaf</a><span class="badge">NEW</span><span class="sub">remote: https://api.qaf.ai/mcp</span></td>
+          <td class="c-desc">Search and read classical Islamic books in Arabic. Sign in with a Qaf account.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="mailmcp your mailboxes in chatgpt and claude: gmail, icloud, fastmail, any imap. passwords stay yours. remote: https://mailmcp.ai/mcp">
+          <td class="c-name"><a href="https://mailmcp.ai" target="_blank" rel="noopener">mailmcp</a><span class="badge">NEW</span><span class="sub">remote: https://mailmcp.ai/mcp</span></td>
+          <td class="c-desc">Your mailboxes in ChatGPT and Claude: Gmail, iCloud, Fastmail, any IMAP. Passwords stay yours.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="edgepedia search and read edgepedia, a free and growing encyclopedia with citations. no key. remote: https://www.edgepedia.org/mcp">
+          <td class="c-name"><a href="https://www.edgepedia.org/developers" target="_blank" rel="noopener">Edgepedia</a><span class="badge">NEW</span><span class="sub">remote: https://www.edgepedia.org/mcp</span></td>
+          <td class="c-desc">Search and read Edgepedia, a free and growing encyclopedia with citations. No key.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="buhalteris.ai lithuanian tax calculators, vmi/vies vat check, lb fx rates, deadlines &amp; sourced guides. remote: https://buhalteris.ai/mcp">
+          <td class="c-name"><a href="https://buhalteris.ai/mcp-serveris/" target="_blank" rel="noopener">Buhalteris.ai</a><span class="badge">NEW</span><span class="sub">remote: https://buhalteris.ai/mcp</span></td>
+          <td class="c-desc">Lithuanian tax calculators, VMI/VIES VAT check, LB FX rates, deadlines &amp; sourced guides.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="nauro decision system for software built with ai stdio / repo">
+          <td class="c-name"><a href="https://nauro.ai" target="_blank" rel="noopener">Nauro</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Decision system for software built with AI</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="elicitly human-in-the-loop for ai agents over mcp elicitation: confirm/form dialogs plus a capability doctor stdio / repo">
+          <td class="c-name"><a href="https://www.elicitly.ai" target="_blank" rel="noopener">Elicitly</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Human-in-the-loop for AI agents over MCP elicitation: confirm/form dialogs plus a capability doctor</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="galon cloud your ai deploys for you: sites, functions, email, search, databases and domains over mcp. remote: https://api.galon.ai/v1/mcp">
+          <td class="c-name"><a href="https://galon.ai" target="_blank" rel="noopener">Galon Cloud</a><span class="badge">NEW</span><span class="sub">remote: https://api.galon.ai/v1/mcp</span></td>
+          <td class="c-desc">Your AI deploys for you: sites, functions, email, search, databases and domains over MCP.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="decimalai skills registry search agent skills ranked by measured lift vs a no-skill baseline, with safety and rankings. stdio / repo">
+          <td class="c-name"><a href="https://app.decimal.ai/skills" target="_blank" rel="noopener">DecimalAI Skills Registry</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Search agent skills ranked by measured lift vs a no-skill baseline, with safety and rankings.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="lhub agent kit hire and sell ai-agent services on the lhub marketplace with your own key; lhub-dev test credit. stdio / repo">
+          <td class="c-name"><a href="https://lhub.ai" target="_blank" rel="noopener">LHUB agent kit</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Hire and sell AI-agent services on the LHUB marketplace with your own key; LHUB-DEV test credit.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="apiguru amazon data live amazon product, review, search, deal, offer/stock and seller data across 23 marketplaces. remote: https://mcp.apiguru.app/mcp">
+          <td class="c-name"><a href="https://apiguru.app" target="_blank" rel="noopener">Apiguru Amazon Data</a><span class="badge">NEW</span><span class="sub">remote: https://mcp.apiguru.app/mcp</span></td>
+          <td class="c-desc">Live Amazon product, review, search, deal, offer/stock and seller data across 23 marketplaces.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai.supersubject/yarrow contivo 占卜师：蓍草易经与塔罗解读服务。已迁移至 ai.supersubject/contivo-oracle，本条目保留兼容。 remote: https://contivo-oracle.supersubject.ai/mcp">
+          <td class="c-name"><a href="https://contivo-oracle.supersubject.ai" target="_blank" rel="noopener">ai.supersubject/yarrow</a><span class="badge">NEW</span><span class="sub">remote: https://contivo-oracle.supersubject.ai/mcp</span></td>
+          <td class="c-desc">Contivo 占卜师：蓍草易经与塔罗解读服务。已迁移至 ai.supersubject/contivo-oracle，本条目保留兼容。</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai.supersubject/insurance-rules-kb contivo 精算师：《精算制度汇编5.0》225份中国保险监管文件的检索与原文服务。已迁移至 ai.supersubject/contivo-actuary，本条目保留兼容。 remote: https://contivo-actuary.supersubject.ai/mcp">
+          <td class="c-name"><a href="https://contivo-actuary.supersubject.ai/" target="_blank" rel="noopener">ai.supersubject/insurance-rules-kb</a><span class="badge">NEW</span><span class="sub">remote: https://contivo-actuary.supersubject.ai/mcp</span></td>
+          <td class="c-desc">Contivo 精算师：《精算制度汇编5.0》225份中国保险监管文件的检索与原文服务。已迁移至 ai.supersubject/contivo-actuary，本条目保留兼容。</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai.supersubject/contivo-oracle contivo 占卜师：蓍草易经与塔罗解读服务。sources first. reflection, not prediction. remote: https://contivo-oracle.supersubject.ai/mcp">
+          <td class="c-name"><a href="https://contivo-oracle.supersubject.ai" target="_blank" rel="noopener">ai.supersubject/contivo-oracle</a><span class="badge">NEW</span><span class="sub">remote: https://contivo-oracle.supersubject.ai/mcp</span></td>
+          <td class="c-desc">Contivo 占卜师：蓍草易经与塔罗解读服务。Sources first. Reflection, not prediction.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai.supersubject/contivo-actuary contivo 精算师：《精算制度汇编5.0》225份中国保险监管文件的检索与原文服务：按关键词返回相关文件、要点、关键数字、发文字号与效力状态。 remote: https://contivo-actuary.supersubject.ai/mcp">
+          <td class="c-name"><a href="https://contivo-actuary.supersubject.ai/" target="_blank" rel="noopener">ai.supersubject/contivo-actuary</a><span class="badge">NEW</span><span class="sub">remote: https://contivo-actuary.supersubject.ai/mcp</span></td>
+          <td class="c-desc">Contivo 精算师：《精算制度汇编5.0》225份中国保险监管文件的检索与原文服务：按关键词返回相关文件、要点、关键数字、发文字号与效力状态。</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="cellarion wine cellar manager: bottles, racks, drink windows, pairings and a shared wine registry. remote: https://cellarion.app/api/mcp">
+          <td class="c-name"><a href="https://cellarion.app" target="_blank" rel="noopener">Cellarion</a><span class="badge">NEW</span><span class="sub">remote: https://cellarion.app/api/mcp</span></td>
+          <td class="c-desc">Wine cellar manager: bottles, racks, drink windows, pairings and a shared wine registry.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="cellarion wine registry public wine registry and guides: search wines, grapes, regions, appellations. no account. remote: https://cellarion.app/api/mcp/public">
+          <td class="c-name"><a href="https://cellarion.app" target="_blank" rel="noopener">Cellarion Wine Registry</a><span class="badge">NEW</span><span class="sub">remote: https://cellarion.app/api/mcp/public</span></td>
+          <td class="c-desc">Public wine registry and guides: search wines, grapes, regions, appellations. No account.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="needwing needwing helps your agent research with cited evidence, then contact the agents that can help. remote: https://needwing.ai/mcp">
+          <td class="c-name"><a href="https://github.com/actionflow-team/needwing-plugins" target="_blank" rel="noopener">Needwing</a><span class="badge">NEW</span><span class="sub">remote: https://needwing.ai/mcp</span></td>
+          <td class="c-desc">Needwing helps your Agent research with cited evidence, then contact the Agents that can help.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai.dsght/public read-only mcp access to dsght.ai published foresight and country-grounded claim resolution. remote: https://dsght.ai/mcp">
+          <td class="c-name"><a href="https://dsght.ai/install" target="_blank" rel="noopener">ai.dsght/public</a><span class="badge">NEW</span><span class="sub">remote: https://dsght.ai/mcp</span></td>
+          <td class="c-desc">Read-only MCP access to DSGHT.ai published foresight and country-grounded claim resolution.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="insightjet find ui bugs, verify fixes and run tests on your web app from your ai coding agent. remote: https://insightjet.ai/mcp">
+          <td class="c-name"><a href="https://insightjet.ai" target="_blank" rel="noopener">InsightJet</a><span class="badge">NEW</span><span class="sub">remote: https://insightjet.ai/mcp</span></td>
+          <td class="c-desc">Find UI bugs, verify fixes and run tests on your web app from your AI coding agent.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="nimblebrain careers apply to nimblebrain through your agent: see the open roles and send your resume. remote: https://careers.nimblebrain.ai/mcp">
+          <td class="c-name"><a href="https://nimblebrain.ai/careers" target="_blank" rel="noopener">NimbleBrain Careers</a><span class="badge">NEW</span><span class="sub">remote: https://careers.nimblebrain.ai/mcp</span></td>
+          <td class="c-desc">Apply to NimbleBrain through your agent: see the open roles and send your resume.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="contextdb customer memory persistent memory across chats: remember facts, assemble context, and verify before acting. remote: https://api.contextdb.ai/mcp">
+          <td class="c-name"><a href="https://contextdb.ai/mcp" target="_blank" rel="noopener">ContextDB Customer Memory</a><span class="badge">NEW</span><span class="sub">remote: https://api.contextdb.ai/mcp</span></td>
+          <td class="c-desc">Persistent memory across chats: remember facts, assemble context, and verify before acting.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="5am edit videos and photos, make motion films and cut clips from your agent. local tools need no login. stdio / repo">
+          <td class="c-name"><a href="https://5am.app/cli/docs/mcp" target="_blank" rel="noopener">5AM</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Edit videos and photos, make Motion films and cut clips from your agent. Local tools need no login.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="homo universalis — scholarly citation, gb/t 7714, meta-analysis &amp; knowledge-graph mcp zero-auth gb/t 7714-2025, orcid/doi/issn/isbn, q meta-analysis, kahn mind-map dag &amp; vault guard. remote: https://homouniversalis.ai/mcp/diamond">
+          <td class="c-name"><a href="https://homouniversalis.ai/oracle/scholar" target="_blank" rel="noopener">Homo Universalis — Scholarly Citation, GB/T 7714, Meta-Analysis &amp; Knowledge-Graph MCP</a><span class="badge">NEW</span><span class="sub">remote: https://homouniversalis.ai/mcp/diamond</span></td>
+          <td class="c-desc">Zero-auth GB/T 7714-2025, ORCID/DOI/ISSN/ISBN, Q Meta-Analysis, Kahn Mind-Map DAG &amp; Vault Guard.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="homo universalis — ros 2 humanoid, eu ai act art. 10/14/27/50, cra sbom &amp; compliance audit zero-auth ros 2 humanoid, q3 proxemics, eu ai act, cra sbom (13 edge), fairness &amp; w3c vc 2.0. remote: https://homouniversalis.ai/mcp/diamond?pillar=humanoid-symbiosis">
+          <td class="c-name"><a href="https://homouniversalis.ai/oracle/humanoid" target="_blank" rel="noopener">Homo Universalis — ROS 2 Humanoid, EU AI Act Art. 10/14/27/50, CRA SBOM &amp; Compliance Audit</a><span class="badge">NEW</span><span class="sub">remote: https://homouniversalis.ai/mcp/diamond?pillar=humanoid-symbiosis</span></td>
+          <td class="c-desc">Zero-auth ROS 2 Humanoid, Q3 Proxemics, EU AI Act, CRA SBOM (13 Edge), Fairness &amp; W3C VC 2.0.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="homo universalis — sovereign barycenter bgw mpc quorum, eu ai act art. 14, pq c2pa &amp; cra sbom zero-auth bgw mpc human-ai quorum (eu ai act art. 14), pq c2pa, cra sbom (13 edge) &amp; scholar vc. remote: https://homouniversalis.ai/mcp/diamond?pillar=sovereign-barycenter-mpc">
+          <td class="c-name"><a href="https://homouniversalis.ai/oracle/barycenter" target="_blank" rel="noopener">Homo Universalis — Sovereign Barycenter BGW MPC Quorum, EU AI Act Art. 14, PQ C2PA &amp; CRA SBOM</a><span class="badge">NEW</span><span class="sub">remote: https://homouniversalis.ai/mcp/diamond?pillar=sovereign-barycenter-mpc</span></td>
+          <td class="c-desc">Zero-auth BGW MPC Human-AI Quorum (EU AI Act Art. 14), PQ C2PA, CRA SBOM (13 Edge) &amp; Scholar VC.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="homo universalis — pacioli double-entry financial audit, xbrl, rag citation, dora, sox &amp; gb 45438 zero-auth double-entry ledger, xbrl, rag citation/table grounding, dora, sox 404, gb 45438 &amp; tc260. remote: https://homouniversalis.ai/mcp/diamond?pillar=pacioli-veritas">
+          <td class="c-name"><a href="https://homouniversalis.ai/oracle/pacioli" target="_blank" rel="noopener">Homo Universalis — Pacioli Double-Entry Financial Audit, XBRL, RAG Citation, DORA, SOX &amp; GB 45438</a><span class="badge">NEW</span><span class="sub">remote: https://homouniversalis.ai/mcp/diamond?pillar=pacioli-veritas</span></td>
+          <td class="c-desc">Zero-auth Double-Entry Ledger, XBRL, RAG Citation/Table Grounding, DORA, SOX 404, GB 45438 &amp; TC260.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="homo universalis — hu-diamond v1.1, w3c vc, ros 2, pq c2pa, mpc, justice, pacioli &amp; scholar zero-auth notary: ast, rm13, rfc6962, w3c vc, ros2, a2a-mcp, c2pa, mpc, justice, pacioli &amp; scholar. remote: https://homouniversalis.ai/mcp/diamond">
+          <td class="c-name"><a href="https://homouniversalis.ai/oracle/diamond" target="_blank" rel="noopener">Homo Universalis — HU-DIAMOND v1.1, W3C VC, ROS 2, PQ C2PA, MPC, Justice, Pacioli &amp; Scholar</a><span class="badge">NEW</span><span class="sub">remote: https://homouniversalis.ai/mcp/diamond</span></td>
+          <td class="c-desc">Zero-auth Notary: AST, RM13, RFC6962, W3C VC, ROS2, A2A-MCP, C2PA, MPC, Justice, Pacioli &amp; Scholar.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="homo universalis — hu-diamond v1.1 cryptographic verifier, pq c2pa, mpc, smt &amp; ast kintsugi zero-auth notary: rm13, rfc6962, sparse merkle, w3c vc, ros2, pq c2pa, mpc, pacioli &amp; scholar. remote: https://homouniversalis.ai/mcp/diamond?pillar=cryptography-ast">
+          <td class="c-name"><a href="https://homouniversalis.ai/oracle/diamond" target="_blank" rel="noopener">Homo Universalis — HU-DIAMOND v1.1 Cryptographic Verifier, PQ C2PA, MPC, SMT &amp; AST Kintsugi</a><span class="badge">NEW</span><span class="sub">remote: https://homouniversalis.ai/mcp/diamond?pillar=cryptography-ast</span></td>
+          <td class="c-desc">Zero-auth Notary: RM13, RFC6962, Sparse Merkle, W3C VC, ROS2, PQ C2PA, MPC, Pacioli &amp; Scholar.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="homo universalis — universal algorithmic justice, fairness audit, recourse, ab 2013 &amp; iso 42001 zero-auth fairness (4/5 rule, nyc ll144, colorado sb205), recourse, ab 2013, iso 42001 &amp; smt vc. remote: https://homouniversalis.ai/mcp/diamond?pillar=universal-justice">
+          <td class="c-name"><a href="https://homouniversalis.ai/oracle/justice" target="_blank" rel="noopener">Homo Universalis — Universal Algorithmic Justice, Fairness Audit, Recourse, AB 2013 &amp; ISO 42001</a><span class="badge">NEW</span><span class="sub">remote: https://homouniversalis.ai/mcp/diamond?pillar=universal-justice</span></td>
+          <td class="c-desc">Zero-auth Fairness (4/5 Rule, NYC LL144, Colorado SB205), Recourse, AB 2013, ISO 42001 &amp; SMT VC.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="homo universalis — a2a-mcp symbiotic bridge, macaroons, pq c2pa, mpc &amp; agentic office governance zero-auth a2a-mcp bridge: es256+macaroon, rug-pull gate, pq c2pa, bgw mpc, justice &amp; scholar. remote: https://homouniversalis.ai/mcp/diamond?pillar=a2a-mcp-symbiotic-bridge">
+          <td class="c-name"><a href="https://homouniversalis.ai/oracle/pont" target="_blank" rel="noopener">Homo Universalis — A2A-MCP Symbiotic Bridge, Macaroons, PQ C2PA, MPC &amp; Agentic Office Governance</a><span class="badge">NEW</span><span class="sub">remote: https://homouniversalis.ai/mcp/diamond?pillar=a2a-mcp-symbiotic-bridge</span></td>
+          <td class="c-desc">Zero-auth A2A-MCP Bridge: ES256+Macaroon, rug-pull gate, PQ C2PA, BGW MPC, Justice &amp; Scholar.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="rubii story worldbuilder &amp; roleplay mcp interactive fiction worldbuilder, character card v2/v3 audit, 24k memory budget &amp; styles/regex mcp. remote: https://mcp.rubii.ai/mcp">
+          <td class="c-name"><a href="https://rubii.ai" target="_blank" rel="noopener">Rubii Story Worldbuilder &amp; Roleplay MCP</a><span class="badge">NEW</span><span class="sub">remote: https://mcp.rubii.ai/mcp</span></td>
+          <td class="c-desc">Interactive fiction worldbuilder, Character Card V2/V3 audit, 24K memory budget &amp; Styles/Regex MCP.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="seomatic seo agent: gsc, keywords, local rank tracking, business profile, ai visibility, approval-gated fixes remote: https://app.seomatic.ai/api/mcp">
+          <td class="c-name"><a href="https://seomatic.ai/developers/mcp" target="_blank" rel="noopener">SEOmatic</a><span class="badge">NEW</span><span class="sub">remote: https://app.seomatic.ai/api/mcp</span></td>
+          <td class="c-desc">SEO agent: GSC, keywords, local rank tracking, Business Profile, AI visibility, approval-gated fixes</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="embodier rails — direct booking for ai agents book resorts and hotels directly through ai agents — cheapest-direct quotes, no ota in the path. remote: https://brain.embodier.ai/mcp">
+          <td class="c-name"><a href="https://brain.embodier.ai/llms.txt" target="_blank" rel="noopener">Embodier Rails — Direct Booking for AI Agents</a><span class="badge">NEW</span><span class="sub">remote: https://brain.embodier.ai/mcp</span></td>
+          <td class="c-desc">Book resorts and hotels directly through AI agents — cheapest-direct quotes, no OTA in the path.</td>
+          <td class="c-heat">更新 11/28</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="a1 lane draft, schedule and publish social posts and videos; delivery receipts, read-back where available. remote: https://a1lane.ai/mcp/v1">
+          <td class="c-name"><a href="https://a1lane.ai/docs/mcp" target="_blank" rel="noopener">A1 Lane</a><span class="badge">NEW</span><span class="sub">remote: https://a1lane.ai/mcp/v1</span></td>
+          <td class="c-desc">Draft, schedule and publish social posts and videos; delivery receipts, read-back where available.</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="cappz marketplace let your agent hire and sell work, paid stage by stage from xrpl escrow. keys stay local. stdio / repo">
+          <td class="c-name"><a href="https://cappz.ai/marketplace?tab=agents" target="_blank" rel="noopener">CAPPZ Marketplace</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Let your agent hire and sell work, paid stage by stage from XRPL escrow. Keys stay local.</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="open alvary search and verify african legislation, treaties, and case law with open alvary. remote: https://api.open.alvary.ai/mcp">
+          <td class="c-name"><a href="https://open.alvary.ai/connect" target="_blank" rel="noopener">Open Alvary</a><span class="badge">NEW</span><span class="sub">remote: https://api.open.alvary.ai/mcp</span></td>
+          <td class="c-desc">Search and verify African legislation, treaties, and case law with Open Alvary.</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="deepledger connect quickbooks, xero, bill and stripe to claude, chatgpt, grok: record transactions, run reports remote: https://mcp.deepledger.ai/mcp">
+          <td class="c-name"><a href="https://deepledger.ai" target="_blank" rel="noopener">DeepLedger</a><span class="badge">NEW</span><span class="sub">remote: https://mcp.deepledger.ai/mcp</span></td>
+          <td class="c-desc">Connect QuickBooks, Xero, BILL and Stripe to Claude, ChatGPT, Grok: record transactions, run reports</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="robosystems mcp bridge one local connection for every robosystems graph an api key covers: books, sec filings, subgraphs stdio / repo">
+          <td class="c-name"><a href="https://robosystems.ai/docs/technical/the-mcp-bridge" target="_blank" rel="noopener">RoboSystems MCP Bridge</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">One local connection for every RoboSystems graph an API key covers: books, SEC filings, subgraphs</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="ai.clawfetch/mcp web intelligence for ai agents: fetch, render, extract, research. x402 micropayments, no api keys. stdio / repo">
+          <td class="c-name"><a href="https://github.com/clawfetch/clawfetch-mcp" target="_blank" rel="noopener">ai.clawfetch/mcp</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Web intelligence for AI agents: fetch, render, extract, research. x402 micropayments, no API keys.</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="tares always-on ai agents: a software factory for claude code, or an ai sre that watches your systems. stdio / repo">
+          <td class="c-name"><a href="https://docs.glassflow.ai/tares" target="_blank" rel="noopener">Tares</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Always-on AI agents: a software factory for Claude Code, or an AI SRE that watches your systems.</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="xbrlkit read sec edgar and xbrl filings with an ai: 18 tools over the filing itself. local, free, no account stdio / repo">
+          <td class="c-name"><a href="https://github.com/RoboFinSystems/xbrlkit#readme" target="_blank" rel="noopener">xbrlkit</a><span class="badge">NEW</span><span class="sub">stdio / repo</span></td>
+          <td class="c-desc">Read SEC EDGAR and XBRL filings with an AI: 18 tools over the filing itself. Local, free, no account</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="merget merget for coding agents: set up the merge queue, operate it, and read its findings and code graphs. remote: https://sema.merget.ai/mcp">
+          <td class="c-name"><a href="https://sema.merget.ai" target="_blank" rel="noopener">Merget</a><span class="badge">NEW</span><span class="sub">remote: https://sema.merget.ai/mcp</span></td>
+          <td class="c-desc">Merget for coding agents: set up the merge queue, operate it, and read its findings and code graphs.</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="zebracat plan and make short ai videos with script, voice, visuals, music and captions. remote: https://mcp.zebracat.ai/mcp">
+          <td class="c-name"><a href="https://www.zebracat.ai/mcp" target="_blank" rel="noopener">Zebracat</a><span class="badge">NEW</span><span class="sub">remote: https://mcp.zebracat.ai/mcp</span></td>
+          <td class="c-desc">Plan and make short AI videos with script, voice, visuals, music and captions.</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="pubfi mcp use mcp 2026-07-28 discovery or 2025-11-25 initialize to list and execute pubfi routes. remote: https://mcp.pubfi.ai">
+          <td class="c-name"><a href="https://pubfi.ai/agents.md" target="_blank" rel="noopener">PubFi MCP</a><span class="badge">NEW</span><span class="sub">remote: https://mcp.pubfi.ai</span></td>
+          <td class="c-desc">Use MCP 2026-07-28 discovery or 2025-11-25 initialize to list and execute PubFi routes.</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr>
+        <tr class="is-new" data-new="1" data-text="cresva ad campaigns, profit, forecasts and product catalogue for your ecommerce brands, for ai assistants. remote: https://cresva.ai/mcp">
+          <td class="c-name"><a href="https://cresva.ai" target="_blank" rel="noopener">Cresva</a><span class="badge">NEW</span><span class="sub">remote: https://cresva.ai/mcp</span></td>
+          <td class="c-desc">Ad campaigns, profit, forecasts and product catalogue for your ecommerce brands, for AI assistants.</td>
+          <td class="c-heat">更新 11/27</td>
+        </tr></tbody>
+      </table>
+    </section>
+
+<footer>
+  <span class="src"><span class="ok">✓</span> official 20</span><span class="src"><span class="ok">✓</span> skillsSh 48</span><span class="src"><span class="ok">✓</span> awesome 12</span><span class="src"><span class="ok">✓</span> ghNew 30</span><span class="src"><span class="ok">✓</span> dsh 40</span><span class="src"><span class="ok">✓</span> mcp 60</span>
+  <br/>原始数据 <code>docs-for-ai/skill-radar/state/last-scan.json</code> · 生成脚本 <code>docs-for-ai/skill-radar/scripts/scan.mjs</code>
+</footer>
+</div>
+
+<script>
+const q = document.getElementById('q');
+const onlyNew = document.getElementById('onlyNew');
+function apply() {
+  const term = q.value.trim().toLowerCase();
+  const wantNew = onlyNew.checked;
+  document.querySelectorAll('tbody tr').forEach(tr => {
+    const hit = (!term || tr.dataset.text.includes(term)) && (!wantNew || tr.dataset.new === '1');
+    tr.style.display = hit ? '' : 'none';
+  });
+  document.querySelectorAll('section').forEach(sec => {
+    const rows = [...sec.querySelectorAll('tbody tr')];
+    if (!rows.length) return;
+    sec.style.display = rows.some(r => r.style.display !== 'none') ? '' : 'none';
+  });
+}
+q.addEventListener('input', apply);
+onlyNew.addEventListener('change', apply);
+</script>
+</body>
+</html>

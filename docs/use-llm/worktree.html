@@ -78,6 +78,43 @@ h1 {
 .tr .n { font-family: var(--sans); font-size: .78rem; color: var(--ink-3); white-space: normal; }
 .tr.sub .p { color: var(--ink-2); }
 
+/* ---------- 目录 ---------- */
+.toc {
+  margin: 1.7rem 0 0;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--rule);
+}
+.toc-title {
+  font-size: .74rem;
+  letter-spacing: .18em;
+  color: var(--ink-3);
+}
+.toc ol {
+  list-style: none;
+  padding: 0;
+  margin: .55rem 0 0;
+}
+.toc li { margin: 0; max-width: none; }
+.toc a {
+  display: flex;
+  gap: .65rem;
+  align-items: baseline;
+  padding: .24rem 0;
+  font-size: .92rem;
+  line-height: 1.6;
+  color: var(--ink);
+}
+.toc a:hover { text-decoration: none; color: var(--seal); }
+.toc .no {
+  flex: none;
+  width: 1.1rem;
+  font-family: var(--mono);
+  font-size: .7rem;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.toc a:hover .no { color: var(--seal); }
+
 /* ---------- 章节 ---------- */
 section { margin-top: 3rem; padding-top: 1.6rem; border-top: 1px solid var(--rule); }
 h2 {
@@ -242,6 +279,21 @@ footer {
 
 <h1>使用 AI 时的 Worktree 实践</h1>
 <p class="claim">标准形态只有一句话：<b>主仓常驻 master，每个任务一个 worktree 目录，全部放在平级的 <code>&lt;repo&gt;-wt/</code> 下。</b></p>
+
+<nav class="toc" aria-label="目录">
+  <div class="toc-title">目录</div>
+  <ol>
+    <li><a href="#layout"><span class="no">01</span>主仓里看得见的东西</a></li>
+    <li><a href="#why"><span class="no">02</span>为什么：切分支突然变成成本</a></li>
+    <li><a href="#git"><span class="no">03</span>一个 .git，三个工作区，一份远端</a></li>
+    <li><a href="#sharing"><span class="no">04</span>共享换来了什么</a></li>
+    <li><a href="#writes"><span class="no">05</span>add / commit 写了哪些文件</a></li>
+    <li><a href="#flow"><span class="no">06</span>日常流程</a></li>
+    <li><a href="#ide"><span class="no">07</span>IDE 从哪开</a></li>
+    <li><a href="#cheatsheet"><span class="no">08</span>命令速查</a></li>
+    <li><a href="#caveats"><span class="no">09</span>注意事项</a></li>
+  </ol>
+</nav>
 
 <div class="tree">
   <div class="root"><b>~/workspace/</b></div>
@@ -418,6 +470,47 @@ $ git branch
   </ul>
 </section>
 
+<section id="sharing">
+  <h2>共享换来了什么 <span class="side">省的是同步，不是磁盘</span></h2>
+  <p class="lead">共享区里只有 <code>objects</code> 和 <code>refs</code>（外加 <code>hooks</code>、<code>config</code>）。就这么一点，决定了 worktree 在实际使用中真正省掉的不是空间，而是<strong>同步</strong>。</p>
+
+  <h3>开任务从「克隆」变成「建目录」</h3>
+  <p><code>git worktree add</code> 不复制历史、不走网络、不重新解包。<code>clone</code> 是分钟级、磁盘翻倍；它只做一次 checkout。成本低到可以「每个任务一个目录」，这才是它从可选工具变成基建的前提。</p>
+<pre><span class="d">$ time git worktree add ../hello-wt/xxx -b feat/payment</span>
+<span class="c"># 只检出工作区，不搬运历史；大仓也是秒级</span></pre>
+  <p>还能再省：<code>git worktree add --no-checkout</code> 先搭骨架，再用 <code>git sparse-checkout set</code> 只铺这个任务用得到的目录。</p>
+
+  <h3>提交天然「已经在本地」</h3>
+  <p>refs 和 objects 在同一个 <code>.git</code>，所以 AI 在 <code>hello-wt/xxx</code> 里一提交，主仓不需要 push、不需要等人开 PR、不需要 fetch：</p>
+<pre><span class="d">$ cd ~/workspace/hello</span>
+$ git log --all --graph --oneline
+$ git diff master...feat/payment   <span class="c"># 这次任务的全部改动</span>
+$ git merge feat/payment</pre>
+  <p>审查看的是<strong>本地另一个目录</strong>，不是远端某个分支——这是「改 → 看 → 合」环路里最值得省的一段。merge / rebase 试错了，reflog 也还在共享区里。</p>
+
+  <h3>历史只存一份，工作区不省</h3>
+  <div class="tablewrap">
+  <table>
+    <caption>开 10 个 worktree 时，谁在涨</caption>
+    <thead><tr><th>位置</th><th>占用</th></tr></thead>
+    <tbody>
+      <tr><th><code>.git/objects</code></th><td>全机一份，不随 worktree 数量增长</td></tr>
+      <tr><th>每个 worktree 的工作区文件</th><td>各一份实体文件——git 必须把它铺成普通文件</td></tr>
+      <tr><th>每个 worktree 的 IDE 索引 / 构建产物</th><td>也各一份</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>体感：500MB 历史 + 50MB 工作区，开 10 个 worktree 大约是 1GB，不是 5GB。<strong>别指望它省工作区</strong>；想省那块要靠 sparse-checkout 或 partial clone。</p>
+
+  <h3>内容指纹跨目录一致</h3>
+  <p>同一份源码在哪个 worktree 里，blob oid 都一样。这层语义可以一路传到构建缓存：</p>
+<pre><span class="d">$ git rev-parse HEAD:src/foo.ts</span>      <span class="c"># 跨 worktree 稳定的 cache key</span>
+$ git diff --quiet master...feat/x   <span class="c"># 树没变就跳过构建</span></pre>
+  <p>边界也很清楚：<strong>共享的是输入指纹，不是产物</strong>。<code>target/</code>、<code>dist/</code>、<code>venv/</code>、<code>node_modules/</code> 仍然各一份——里面有绝对路径、并发写，还有和工具链版本绑定的指纹。</p>
+
+  <div class="note"><b>顺带一个坑：</b><code>refs/stash</code> 也在共享区。在 A 目录 <code>git stash</code>，到 B 目录能 <code>git stash pop</code>——救急好用，多任务并行时很容易搞混是谁的。要么加 <code>-m</code> 带上标签，要么别跨目录用。</div>
+</section>
+
 <section id="writes">
   <h2>add 和 commit 到底写了哪些文件</h2>
   <p class="lead">一次 commit 的落点分在两处：对象和分支指针进了共享区，<code>HEAD</code> 与 <code>index</code> 留在这个 worktree 自己的区。</p>
@@ -525,6 +618,7 @@ git branch -d feat/payment</pre>
     <li><b>worktree 里的 <code>.git</code> 是一个文本文件。</b>里面写着指向主仓 <code>.git/worktrees/&lt;name&gt;</code> 的路径。它不是一个独立仓库，别删、别拷走。</li>
     <li><b>主仓占着 master，AI 拿不到主干。</b>要改主干就在 <code>hello</code> 里做——这正是主仓存在的意义。</li>
     <li><b>从 worktree 目录直接启动 AI 工具。</b>让它看到的 <code>pwd</code> 就是真实位置；用 <code>--work-tree</code> 之类的参数把位置和目录拆开，会让 AI 对文件在哪产生困惑。</li>
+    <li><b>共享区是同一把锁、同一个生命周期。</b>两个 worktree 同时 <code>fetch</code> / <code>gc</code> 会在 refs 上排队；在别人正用的仓库上跑 <code>git gc --prune=now</code>，还可能回收掉对方 reflog 已过期的对象。</li>
     <li><b>worktree 只隔离代码和 git 状态。</b>数据库、端口、容器名、本地配置不隔离。几个 worktree 同时跑服务，要自己改端口和库名，否则互相打架。</li>
     <li><b>在 <code>AGENTS.md</code> / <code>CLAUDE.md</code> 里写明位置。</b>一句"你在 worktree 中工作，主仓是 <code>~/workspace/hello</code>"，AI 就不会跑回主仓改代码。</li>
   </ul>

@@ -1,0 +1,6 @@
+- [**dshmarket**](https://www.npmjs.com/package/dshmarket) — 在 DSH 里直接逛插件市场，点一下就装（246k/周，DSH 生态里安装量最高的社区插件）。
+- [**find-skills**](https://www.skills.sh/vercel-labs/skills/find-skills) — vercel-labs 的"元技能"：让 agent 自己去找该装哪个 skill，装上后不用再手动翻榜单（4.6M 安装）。
+- [**skill-creator**](https://github.com/anthropics/skills/blob/HEAD/skills/skill-creator/SKILL.md) — Anthropic 官方的造技能工具：写 SKILL.md、跑 eval、测性能一条龙。看到榜单里有意思的 skill，可以拿它改成自己的版本。
+- [**dsh-free-search**](https://www.npmjs.com/package/dsh-free-search) — 给 DSH 补上联网：42 个搜索引擎免 key 轮询，周下载 39k。
+- [**archify**](https://github.com/tt-a1i/archify) — 把想法、计划或代码库变成可交互的架构图 / 一页说明（10 种图型），写设计文档时先出图。
+- [**agent-browser**](https://www.skills.sh/vercel-labs/agent-browser/agent-browser) — 浏览器自动化 CLI，安装量 1.7M；比 playwright skill 轻，适合"帮我看下这个页面"这类活儿。

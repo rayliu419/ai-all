@@ -71,6 +71,15 @@ $ git branch
 - GitHub 上那份同样是 `.git`，只是 bare。`push` = 把缺的对象传上去 + 挪远端 `refs/heads/main`，所以没有"正本"，只有大家约定的 `origin`。
 - 笔记页 `worktree.html` 有这张图的完整版。
 
+### 共享换来了什么
+
+- 共享区只有 `objects` + `refs`（外加 hooks/config）。它省的不是磁盘，是**同步**。
+- 开任务从"克隆"变成"建目录"：`git worktree add` 不复制历史、不走网络，只做一次 checkout；`clone` 则是分钟级 + 磁盘翻倍。想更省可以 `--no-checkout` + `git sparse-checkout set`。
+- 提交天然"已经在本地"：refs 和 objects 同在一个 `.git`，AI 在 worktree 里 commit 完，主仓直接 `git diff master...feat/payment`，不用 push、不用开 PR、不用 fetch。review 看的是本地另一个目录——这是"改 → 看 → 合"环路里最值得省的一段。
+- 历史只存一份，工作区不省：`objects` 全机一份；每个 worktree 的工作区文件、IDE 索引、构建产物各一份。500MB 历史 + 50MB 工作区 × 10 个 worktree ≈ 1GB，不是 5GB。想省工作区要靠 sparse-checkout / partial clone。
+- 内容指纹跨目录一致：`git rev-parse HEAD:src/foo.ts` 拿到的 oid 在任何 worktree 都相同，可以直接当构建缓存 key；`git diff --quiet master...feat/x` 没变就跳过构建。但共享的是输入指纹，不是产物（`target/`、`dist/`、`venv/`、`node_modules/` 各自一份）。
+- 坑：`refs/stash` 也共享。在 A 目录 stash、到 B 目录 pop 很容易搞混是谁的，加 `-m` 标签或者别跨目录用。
+
 ### add 和 commit 到底写了哪些文件
 
 | 命令 | 写进共享区 `hello/.git/` | 写进本 worktree |
@@ -154,6 +163,7 @@ git branch -d feat/payment
 
 ### 注意事项
 
+- 共享区是同一把锁、同一个生命周期：两个 worktree 同时 `fetch` / `gc` 会在 refs 上排队；在别人正用的仓库上跑 `git gc --prune=now`，可能回收掉对方 reflog 已过期的对象。
 - 同一个分支不能被两个 worktree 同时 checkout，`git worktree add` 会直接报 `already checked out at`。要并行跑同一份代码，用 `--detach` 或另开分支。
 - `git worktree remove` 拒绝删除有未提交改动的目录；确定要丢才加 `--force`，别把没合的东西一起删了。
 - worktree 里的 `.git` 是一个文本文件，指向主仓的 `.git/worktrees/<name>`。它不是一个独立仓库，不要删、不要拷走。

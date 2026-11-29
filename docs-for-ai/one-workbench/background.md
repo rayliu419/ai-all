@@ -101,3 +101,12 @@
   - 图 8 配置与审批：`settings.section` + `settings.section.icon` / 数据源绑定属 profile patch / `Config`+`role('secret')` / `ctx.jobs` / `conversation.approval.detail`。
 - **画法决定（修正旧约定）**：此前记录"UI 示意统一走 drawio"。这次改用手写矢量 SVG，理由：mockup 需要精确的编号标注 + 可读小字 + 不依赖 GUI，且 SVG 可直接导入 draw.io / Figma 编辑。**旧约定继续约束架构图（page1–5 仍由 one-workbench.drawio 导出），UI mockup 走手写 SVG。**
 - 校验方式（可复用）：`xml.etree` 验 XML → Chrome headless `--screenshot --window-size=<w>,<h>` 出图 → 人眼查溢出/遮挡。已修三类问题：文字超出卡片、编号压住文字、编号落在卡片边上。
+
+### 2026-11-29（本机 dsh 环境：升级到 0.2.2-rc.5 并跑通）
+
+- 事实：本机早有 dsh——启动器是自制 wrapper `~/.local/bin/dsh`（v1.4.0），内核走 `npx @deepseek-ai/dsh web --no-open`，`DSH_HOME=~/.dsh`。
+- 升级做法（已执行）：`npx -y @deepseek-ai/dsh@0.2.2-rc.5 --version` 预热（≈1.4G，几分钟）→ `dsh start`。之后不用 pin 版本：未指定的 `npx @deepseek-ai/dsh` 会重新解析到 latest 并就地更新同一 npx 缓存目录（`~/.npm/_npx/1e7f6d9597241db0`）。
+- **关键机制（对「锁上游」很重要）**：`~/.dsh/profiles/node_modules/**` 是从 npx 缓存目录**软链**过去的（不是 profile 自带副本），所以 npm 就地升级内核后，profile 里的 171 个 `@deepseek-ai/dsh-*` 一起变成新版本，不需要单独 `dsh plugin update`。代价：**npx 缓存被清 → profile 直接失效**，不能把 npx 缓存当可有可无的垃圾。
+- bundle 解析顺序（`dsh-app-boot` 的 `resolveBundleDir`）：先 installation anchor（dsh 包自己的 node_modules），再 `profileDir/package.json`。所以「内核版本」由发起启动的那份 dsh 决定，profile 只贡献 patch 图层（`web/cordis.patch.yml`：ui-settings-general / agent-default-model=`deepseek-official/deepseek-v4-pro` / ui-theme）。
+- web 鉴权：`/?token=...` 先 303 + `set-cookie: dsh-auth-*`，之后带 cookie 才 200（裸 `curl /` 返 401 属正常，不是故障）。
+- 官方两条安装路径（README master）：`npx @deepseek-ai/dsh web`；或 clone 后 `pnpm install && pnpm run build && pnpm dsh web`（写插件/改内核才需要）。升级前备份：`~/.dsh/backup-<ts>/config.tgz`（只含 yml/json，不含 node_modules）。

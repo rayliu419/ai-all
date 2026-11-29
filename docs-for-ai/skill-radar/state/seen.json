@@ -1,0 +1,842 @@
+{
+  "official:academy-guide": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:algorithmic-art": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:brand-guidelines": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:canvas-design": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:claude-api": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:discernment-nudge": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:doc-coauthoring": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:docx": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:frontend-design": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:internal-comms": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:mcp-builder": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:pdf": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:pptx": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:skill-creator": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:slack-gif-creator": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:theme-factory": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:web-artifacts-builder": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:webapp-testing": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:xlsx": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "official:template-skill": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:vercel-labs/skills/find-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:heygen-com/hyperframes/hyperframes": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:designed-by-ai/skills/design-mobile-apps": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:vercel-labs/agent-browser/agent-browser": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/grill-me": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:heygen-com/hyperframes/media-use": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:flowkit-labs/skills/reddit-automation": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:heygen-com/hyperframes/hyperframes-registry": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/grill-with-docs": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/improve-codebase-architecture": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/tdd": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/setup-matt-pocock-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/handoff": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/grilling": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:anthropics/skills/frontend-design": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:uizze.sh/ui-taste": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/prototype": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/triage": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:101-skills/superpowers/ai-video-generation": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:101-skills/superpowers/ai-image-generation": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:101-skills/superpowers/twitter-automation": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:101-skills/superpowers/ai-avatar-video": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/domain-modeling": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/codebase-design": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:heygen-com/hyperframes/hyperframes-animation": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/teach": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/diagnosing-bugs": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:magentosh/superpowers/ai-image-generation": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:magentosh/superpowers/ai-video-generation": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:magentosh/superpowers/ai-avatar-video": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:magentosh/superpowers/twitter-automation": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-doc": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-drive": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:mattpocock/skills/code-review": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-base": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-sheets": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-wiki": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-calendar": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-contact": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-slides": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:remotion-dev/skills/remotion-best-practices": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-mail": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-event": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-openapi-explorer": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-skill-maker": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:open.feishu.cn/lark-workflow-standup-report": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:vercel-labs/agent-skills/vercel-react-best-practices": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "skills.sh:heygen-com/hyperframes/hyperframes-core": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/conorluddy/ios-simulator-skill": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/jthack/ffuf_claude_skill": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/lackeyjb/playwright-skill": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/chrisvoncsefalvay/claude-d3js-skill": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/K-Dense-AI/claude-scientific-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/alonw0/web-asset-generator": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/asklokesh/claudeskill-loki-mode": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/trailofbits/skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/zarazhangrui/frontend-slides": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/expo/skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://ui.shadcn.com/docs/skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "awesome:https://github.com/gsd-build/get-shit-done": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:thedotmack/claude-mem": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:paperclipai/paperclip": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:tt-a1i/archify": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:Egonex-AI/Understand-Anything": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:code-yeongyu/oh-my-openagent": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:shanraisshan/claude-code-best-practice": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:coreyhaines31/marketingskills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:ayghri/i-have-adhd": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:K-Dense-AI/scientific-agent-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:obsidianmd/obsidian-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:sickn33/agentic-awesome-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:wshobson/agents": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:alchaincyf/nuwa-skill": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:VoltAgent/awesome-agent-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:alchaincyf/huashu-design": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:nanocoai/nanoclaw": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:alirezarezvani/claude-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:OthmanAdi/planning-with-files": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:JimLiu/baoyu-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:elementalsouls/Claude-BugHunter": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:google/elephant-goldfish-model": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:Vincentwei1021/video-shotcraft": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:latent-spaces/brag": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:teng-lin/notebooklm-py": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:wanshuiyin/Auto-claude-code-research-in-sleep": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:yusufkaraaslan/Skill_Seekers": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:NevaMind-AI/memU": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:Jeffallan/claude-skills": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:SnailSploit/Claude-Red": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "gh:anbeime/skill": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-mobile-plugin": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dshmarket": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-remote": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-agent-compare": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-context": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-plugin-catalog": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-prime-memory": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-youtulh-workbench": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-pet": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:cc-safety-net": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-cost-meter": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-perm-gate": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-free-search": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:ds-harness-remote": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-connect-workbuddy": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-mnemon": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-ops": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-whale-widget": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-session-guard": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-tidy-display": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:@michengai/dsh-skills-manager": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-brief-sidebar": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-image-gen": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-plugin-wallpaper-engine": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:deep-view": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-univer-office": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-union-search": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:@xmanrui/dsh-im": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:@michengai/dsh-archive-manager": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:@liustack/modsearch": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-manage-session": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-windows-mcp": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:@marsken/dsh-studio": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:ds-bot": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-bottom-info-bar": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-agy-link": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-patch-edit-plus": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-bash-terminal-ts": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-tokenbank": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "npm:dsh-ppt": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:app.beankeeper/desktop@1.2.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:app.allagents/directory@1.1.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.sendinel/mcp-server@1.0.356": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.rystic/rystic@0.0.104": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.bowmark/bowmark@8.238.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.talmbout.leviathan/community@1.0.4": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.voxell/vciy@0.1.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.circuittwin/circuittwin@0.0.1": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.trustysquire/trusty-squire@1.3.0-rc.1": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.wiro/agent-connectors@0.2.3": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.foreverlearning/conversations@0.1.5": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.foreverlearning/learn@0.1.5": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.wiro/mcp@2.3.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.durmem/durmem@0.807.3": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.skilltotal/skilltotal@1.18.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.qaf/qaf@1.0.1": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.mailmcp/mailmcp@0.16.2": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.edgechat/edgepedia@1.2.3": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.buhalteris/mcp@2.0.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.nauro/nauro@1.23.2": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.elicitly/elicitly@0.8.7": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.galon/galon@1.0.9": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.decimal/registry@0.2.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.lhub/lhub-kit@0.3.5": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:app.apiguru/amazon-data@1.1.72": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.supersubject/yarrow@1.0.1": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.supersubject/insurance-rules-kb@1.0.2": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.supersubject/contivo-oracle@1.0.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.supersubject/contivo-actuary@1.0.2": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:app.cellarion/cellarion@1.314.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:app.cellarion/wine-registry@1.314.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.needwing/needwing@2.5.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.dsght/public@1.3.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.insightjet/insightjet@1.20.1": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.nimblebrain/careers@0.1.3": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.contextdb/memory@0.3.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:app.5am/cli@1.8.100": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.homouniversalis/academic-scholar-bibliography-gbt-7714-orcid-doi-issn-isbn-retraction-meta-analysis-literature-review-knowledge-graph-mind-map-research-integrity-credit-cangzhou-pacioli@1.13.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.homouniversalis/robotics-ros2-humanoid-embodied-ai-safety-proxemics-eu-ai-act-ieee-7001-w3c-vc-verifiable-credentials-human-dignity-guardrails-compliance-audit@1.13.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.homouniversalis/mpc-multiparty-computation-quorum-secret-sharing-bgw-human-oversight-human-in-the-loop-article-14-post-quantum-pqc-dilithium-c2pa-sbom-cyclonedx-cyber-resilience-act-byzantine@1.13.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.homouniversalis/double-entry-accounting-financial-audit-reconciliation-xbrl-dora-compliance-sox-404-rag-citation-verification-hallucination-spreadsheet-gb-45438-tc260-pipl-veritas@1.13.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.homouniversalis/diamond-verifier@1.13.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.homouniversalis/cryptography-merkle-tree-rfc6962-jws-ed25519-es256-zero-knowledge-python-ast-code-audit-formal-verification-mutation-testing-reed-muller-multi-agent-deep-think-crucible-barycenter@1.13.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.homouniversalis/algorithmic-fairness-disparate-impact-bias-audit-nyc-local-law-144-counterfactual-recourse-iso-42001-nist-ai-rmf-california-ab-2013-sparse-merkle-revocation-ai-governance@1.13.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.homouniversalis/a2a-agent2agent-mcp-symbiotic-bridge-macaroons-capability-attenuation-tool-poisoning-rug-pull-schema-drift-merkle-dag-provenance-confused-deputy-swarm-security@1.13.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.rubii/rubii-roleplay-mcp@1.0.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.seomatic/seomatic@1.34.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.embodier/embodier-rails@1.0.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.a1lane/a1lane@1.15.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.cappz/cappz-market@16.5.4": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.alvary.open/open-alvary@1.0.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.deepledger/mcp@1.0.11": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.robosystems/mcp-bridge@1.1.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.clawfetch/mcp@0.4.2": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.glassflow/tares@1.61.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.robosystems/xbrlkit@0.26.0": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.merget/merget@0.9.1": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.zebracat/zebracat@2026.11.27": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.pubfi/mcp@0.3.23": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  },
+  "mcp:ai.cresva/cresva@2.5.1": {
+    "first": "2026-11-29",
+    "last": "2026-11-29"
+  }
+}
