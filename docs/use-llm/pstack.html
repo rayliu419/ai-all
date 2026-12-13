@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>pstack：把「不写 slop」做成一套可执行流程</title>
+<style>
+/* 纸墨体系：paper / wash / ink / rule / seal。
+   seal 只用于「pstack 这个名字出现的地方」——kicker、编号、命令、关键判断，
+   和正文里代表「可执行」的绿色区分开。 */
+:root {
+  --paper: #F7FAF7;
+  --wash:  #EFF3EF;
+  --ink:   #17251C;
+  --ink-2: #4A5C50;
+  --ink-3: #63756A;
+  --rule:  #C9D6CC;
+  --seal:  #A83E1E;
+  --seal-wash: #FBF1EC;
+  --green: #2F6B4F;
+  --green-wash: #E8F5EC;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  --serif: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", monospace;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.85;
+  padding: 3.5rem 2rem 6rem;
+  -webkit-font-smoothing: antialiased;
+}
+.page { max-width: 58rem; margin: 0 auto; }
+.prose { max-width: 44rem; margin: 0 auto; }
+
+a { color: var(--ink); text-decoration: none; }
+a:hover { text-decoration: underline; text-decoration-color: var(--seal); text-underline-offset: 3px; }
+a:focus-visible { outline: 2px solid var(--seal); outline-offset: 3px; }
+.back { display: inline-block; font-size: .78rem; color: var(--ink-3); margin-bottom: 2.4rem; letter-spacing: .02em; }
+.back:hover { color: var(--ink); }
+
+/* ---------- 卷首 ---------- */
+.hero { border-bottom: 1px solid var(--rule); padding-bottom: 2rem; }
+.kicker {
+  font-size: .7rem; letter-spacing: .18em; color: var(--seal);
+  text-transform: uppercase; font-weight: 600;
+}
+h1 {
+  font-family: var(--serif); font-size: clamp(1.95rem, 4.4vw, 2.7rem);
+  font-weight: 600; line-height: 1.22; letter-spacing: .015em;
+  margin-top: .8rem; text-wrap: balance;
+}
+.dek {
+  font-family: var(--serif); font-size: 1.12rem; line-height: 1.8;
+  color: var(--ink-2); margin-top: 1rem; max-width: 37rem;
+  text-wrap: pretty;
+}
+.byline {
+  margin-top: 1.5rem; padding-top: .9rem; border-top: 1px solid var(--rule);
+  display: flex; flex-wrap: wrap; gap: .35rem .9rem;
+  font-size: .76rem; color: var(--ink-3);
+}
+.byline b { color: var(--ink-2); font-weight: 500; }
+
+/* ---------- 结论卡 ---------- */
+.tldr {
+  margin: 1.8rem 0 0; padding: 1.4rem 1.5rem 1.5rem;
+  background: var(--wash); border: 1px solid var(--rule);
+}
+.tldr h2 {
+  font-family: var(--sans); font-size: .72rem; letter-spacing: .16em;
+  color: var(--seal); font-weight: 600;
+  margin: 0 0 .9rem; padding: 0; border: 0;
+}
+.tldr ol { list-style: none; counter-reset: tl; }
+.tldr li {
+  counter-increment: tl; position: relative; padding-left: 2.3rem;
+  font-size: .93rem; line-height: 1.7; margin: .55rem 0;
+}
+.tldr li::before {
+  content: counter(tl, decimal-leading-zero); position: absolute;
+  left: 0; top: .18rem; font-family: var(--mono);
+  font-size: .72rem; color: var(--seal);
+}
+.tldr b { color: var(--ink); }
+
+/* ---------- 数字条 ---------- */
+.stats {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+  background: var(--rule); border: 1px solid var(--rule);
+  margin: 2rem 0 0;
+}
+.stat { background: var(--paper); padding: 1rem 1.1rem 1.1rem; }
+.stat b {
+  display: block; font-family: var(--serif); font-size: 1.85rem;
+  line-height: 1.1; font-weight: 600; letter-spacing: -.01em;
+}
+.stat span { display: block; margin-top: .35rem; font-size: .72rem; color: var(--ink-3); line-height: 1.5; }
+
+/* ---------- 目录 ---------- */
+.toc { margin: 2.6rem 0 0; border-top: 2px solid var(--ink); padding-top: 1rem; }
+.toc-title { font-size: .7rem; letter-spacing: .18em; color: var(--ink-3); margin-bottom: .6rem; }
+.toc ol { list-style: none; display: grid; grid-template-columns: 1fr 1fr; column-gap: 2.5rem; }
+.toc li { border-bottom: 1px dotted var(--rule); }
+.toc a { display: flex; gap: .75rem; padding: .3rem 0; font-size: .86rem; color: var(--ink-2); }
+.toc a:hover { color: var(--ink); }
+.toc .n { font-family: var(--mono); font-size: .7rem; color: var(--seal); padding-top: .2rem; }
+
+/* ---------- 正文 ---------- */
+main { margin-top: 1rem; }
+h2 {
+  font-family: var(--serif); font-size: clamp(1.45rem, 3vw, 1.75rem);
+  font-weight: 600; line-height: 1.35; margin: 3.4rem 0 1rem;
+  padding-top: 1.1rem; border-top: 1px solid var(--rule);
+}
+h2 .num {
+  display: inline-block; font-family: var(--mono); font-size: .78rem;
+  color: var(--seal); letter-spacing: .08em; margin-right: .8rem;
+  vertical-align: .32em;
+}
+h3 { font-size: 1.02rem; line-height: 1.6; margin: 1.9rem 0 .5rem; color: var(--green); }
+p { margin: .9rem 0; }
+strong { font-weight: 600; color: var(--ink); }
+em { color: var(--ink-2); }
+code {
+  font-family: var(--mono); font-size: .86em; background: var(--wash);
+  border: 1px solid var(--rule); border-radius: 3px; padding: .05em .35em;
+  color: var(--green);
+}
+pre {
+  margin: 1.2rem 0; padding: 1rem 1.2rem; background: #F1F6F2;
+  border: 1px solid var(--rule); overflow-x: auto;
+  font-family: var(--mono); font-size: .8rem; line-height: 1.85;
+}
+pre code { background: none; border: none; padding: 0; color: var(--ink); }
+pre .c { color: var(--ink-3); }
+pre .h { color: var(--seal); }
+hr { border: none; border-top: 1px solid var(--rule); margin: 2.2rem 0; }
+
+blockquote {
+  margin: 1.8rem 0; padding: .1rem 0 .1rem 1.4rem;
+  border-left: 2px solid var(--seal);
+  font-family: var(--serif); font-size: 1.12rem; line-height: 1.8;
+}
+blockquote p { margin: .4rem 0; }
+blockquote cite {
+  display: block; margin-top: .55rem; font-family: var(--sans);
+  font-size: .74rem; color: var(--ink-3); font-style: normal;
+}
+
+/* ---------- 提示框 ---------- */
+.callout {
+  margin: 1.7rem 0; padding: 1rem 1.2rem 1.05rem;
+  background: var(--seal-wash); border-left: 3px solid var(--seal);
+}
+.callout .label {
+  display: block; font-size: .66rem; letter-spacing: .16em;
+  color: var(--seal); font-weight: 600; margin-bottom: .4rem;
+}
+.callout p { margin: .3rem 0; font-size: .95rem; }
+.callout.idea { background: var(--green-wash); border-left-color: var(--green); }
+.callout.idea .label { color: var(--green); }
+.callout.note { background: var(--wash); border-left-color: var(--ink-3); }
+.callout.note .label { color: var(--ink-3); }
+
+/* ---------- 表 ---------- */
+.table-wrap { margin: 1.4rem 0; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .86rem; line-height: 1.65; }
+th, td { text-align: left; padding: .55rem .7rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th:first-child, td:first-child { white-space: nowrap; }
+th {
+  font-weight: 600; color: var(--ink); background: var(--wash);
+  border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink);
+  white-space: nowrap;
+}
+tr:last-child td { border-bottom: 1px solid var(--ink); }
+td code { white-space: nowrap; }
+
+/* ---------- 四步流程 ---------- */
+.steps { list-style: none; counter-reset: st; margin: 1.5rem 0 1.8rem; }
+.steps li {
+  counter-increment: st; position: relative;
+  padding: .55rem 0 .6rem 2.6rem; border-bottom: 1px dotted var(--rule);
+  font-size: .93rem; line-height: 1.75;
+}
+.steps li:last-child { border-bottom: 0; }
+.steps li::before {
+  content: counter(st); position: absolute; left: 0; top: .55rem;
+  width: 1.55rem; height: 1.55rem; line-height: 1.55rem;
+  text-align: center; font-family: var(--mono); font-size: .72rem;
+  color: var(--paper); background: var(--seal);
+}
+.steps b { display: block; }
+.steps span { color: var(--ink-2); }
+
+/* ---------- 两组卡片（技能 / 边界） ---------- */
+.grid2 {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+  background: var(--rule); border: 1px solid var(--rule);
+  margin: 1.6rem 0 1.8rem;
+}
+.cell { background: var(--paper); padding: .85rem 1rem .95rem; }
+.cell .head { display: flex; align-items: baseline; gap: .55rem; }
+.cell .n2 { font-family: var(--mono); font-size: .72rem; color: var(--seal); letter-spacing: .06em; }
+.cell b { display: block; font-size: .93rem; line-height: 1.5; margin: .2rem 0 .3rem; }
+.cell p { margin: 0; font-size: .84rem; line-height: 1.7; color: var(--ink-2); }
+
+/* ---------- 原则清单 ---------- */
+.principles { margin: 1.5rem 0 1.8rem; border-top: 1px solid var(--ink); }
+.pr {
+  display: grid; grid-template-columns: 8.5rem minmax(0, 1fr);
+  column-gap: 1.7rem; padding: .95rem 0 1.05rem;
+  border-bottom: 1px solid var(--rule);
+}
+.pr .g { font-family: var(--mono); font-size: .74rem; color: var(--seal); padding-top: .18rem; letter-spacing: .02em; }
+.pr .g em { display: block; font-style: normal; color: var(--ink-3); font-size: .68rem; margin-top: .2rem; }
+.pr .names { font-family: var(--mono); font-size: .78rem; line-height: 1.95; color: var(--ink); }
+.pr .names span { hyphens: none; }
+.pr .names span + span::before {
+  content: "·"; color: var(--ink-3); margin: 0 .42rem 0 .12rem;
+}
+.pr p { margin: .5rem 0 0; font-size: .87rem; line-height: 1.75; color: var(--ink-2); }
+
+.small-note { font-size: .82rem; color: var(--ink-3); line-height: 1.7; }
+
+/* ---------- 关系列表 ---------- */
+.rel { list-style: none; margin: 1.2rem 0; }
+.rel li { padding: .7rem 0; border-bottom: 1px dotted var(--rule); font-size: .93rem; line-height: 1.75; }
+.rel b { color: var(--ink); }
+.rel span { color: var(--ink-2); }
+
+/* ---------- 页脚 ---------- */
+footer { margin-top: 4rem; padding-top: 1.4rem; border-top: 2px solid var(--ink); font-size: .8rem; line-height: 1.8; color: var(--ink-3); }
+footer b { color: var(--ink-2); }
+footer ul { list-style: none; margin-top: .5rem; }
+footer li { margin: .3rem 0; }
+footer a { color: var(--ink-2); border-bottom: 1px solid var(--rule); }
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 52rem) {
+  body { padding: 2.4rem 1.15rem 4rem; }
+  .toc ol { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: 1fr 1fr; }
+  .grid2 { grid-template-columns: 1fr; }
+  .pr { grid-template-columns: 1fr; row-gap: .4rem; }
+}
+@media (max-width: 30rem) {
+  .stats { grid-template-columns: 1fr; }
+  h1 { font-size: 2rem; }
+  .byline { display: block; }
+  .byline span { display: block; margin-top: .2rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  * { transition: none !important; }
+}
+@media print {
+  body { padding: 0; font-size: 11pt; background: #fff; }
+  .back, .toc { display: none; }
+  h2 { break-after: avoid; }
+  table { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+<a class="back" href="../index.html">← 学习笔记</a>
+
+<header class="hero">
+  <div class="kicker">仓库笔记 · Lauren Tan（poteto）</div>
+  <h1>pstack：把「不写 slop」做成一套可执行流程</h1>
+  <p class="dek">读 Lauren Tan（poteto）的 pstack：60 个技能、22 套流程、24 条原则，以及它背后那个判断——想快，先深。</p>
+  <div class="byline">
+    <span>作者：<b>Lauren Tan（poteto）</b></span>
+    <span>仓库：<b>cursor/plugins/pstack</b> · MIT</span>
+    <span>2026-12-13 读</span>
+    <span>约 9 分钟</span>
+  </div>
+</header>
+
+<section class="tldr" aria-label="结论">
+  <h2>先看结论</h2>
+  <ol>
+    <li><b>它不是框架，是流程资产。</b> 一堆 <code>SKILL.md</code> 装进宿主后，你只记一个 <code>/poteto-mode</code>，它替你挑流程、调技能、要证据。</li>
+    <li><b>它的赌注是「少写、写对」。</b> 每个流程的收尾都是一份可看的证据（复现、trace、截图、前后对比），而不是一句「已修复」。</li>
+    <li><b>它是信任金字塔第 ④ 层的产品化。</b> 同一个人讲的「为什么」，落成了「怎么做」——同时也暴露了纯 prose 分发的天花板：规则全靠模型自觉。</li>
+  </ol>
+</section>
+
+<div class="stats" aria-label="仓库规模">
+  <div class="stat"><b>60</b><span>个 skill 目录<br>（35 技能 + 24 原则 + 1 入口）</span></div>
+  <div class="stat"><b>22</b><span>个 playbook<br>挂在主入口下</span></div>
+  <div class="stat"><b>24</b><span>条 principle<br>分五组，可被引用</span></div>
+  <div class="stat"><b>2</b><span>个 subagent<br>poteto-agent / Comment Sicko</span></div>
+</div>
+
+<nav class="toc" aria-label="目录">
+  <div class="toc-title">目 录</div>
+  <ol>
+    <li><a href="#s1"><span class="n">01</span>一句话：它是什么</a></li>
+    <li><a href="#s2"><span class="n">02</span>它想解决的那个问题</a></li>
+    <li><a href="#s3"><span class="n">03</span>仓库里到底有什么</a></li>
+    <li><a href="#s4"><span class="n">04</span>主入口怎么跑</a></li>
+    <li><a href="#s5"><span class="n">05</span>22 个 playbook：工程任务分类学</a></li>
+    <li><a href="#s6"><span class="n">06</span>值得单独记的 10 个技能</a></li>
+    <li><a href="#s7"><span class="n">07</span>24 条原则：整套的地基</a></li>
+    <li><a href="#s8"><span class="n">08</span>设计取向：六个不妥协</a></li>
+    <li><a href="#s9"><span class="n">09</span>怎么用，以及什么时候别用</a></li>
+    <li><a href="#s10"><span class="n">10</span>生态：它已经外溢成一组移植</a></li>
+    <li><a href="#s11"><span class="n">11</span>与其他笔记的关系</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<section class="prose" id="s1">
+  <h2><span class="num">01</span>一句话：它是什么</h2>
+
+  <p>pstack 是<strong>一套给编程 Agent 用的工程工作流资产</strong>。不是框架、不是代码库、不是提示词合集——是 60 个 <code>SKILL.md</code>、22 套 playbook、24 条原则组成的目录树，装进 Cursor 或 Claude Code 之后生效。</p>
+
+  <p>先澄清一个常见误传：它<strong>不在她的个人账号下</strong>。`github.com/poteto/pstack` 是 404，真正的地址是 Cursor 官方插件仓库 <code>cursor/plugins</code> 里的 <code>pstack/</code> 子目录，随插件市场分发，MIT 许可。</p>
+
+  <p>作者 Lauren Tan 在 Meta、Netflix、Cursor 都工作过，也在 React 核心团队维护 React Compiler；现在在 SpaceXSI 带 Grok Bot——这一层身份背景在<a href="agent-trust-pyramid.html">《Agent 时代的信任工程》</a>里讲过，那篇是她同主题的演讲，这篇是她开源的实现。</p>
+
+  <blockquote>
+    <p>if you want to go fast, go deep first.</p>
+    <cite>— pstack README 开头</cite>
+  </blockquote>
+
+  <p>README 里紧跟的一句更说明目标：pstack 不是为了让代码变多，「in fact it's the opposite」——它帮你<strong>写得更少，但质量更高</strong>。</p>
+</section>
+
+<section class="prose" id="s2">
+  <h2><span class="num">02</span>它想解决的那个问题</h2>
+
+  <p>现在的默认循环是：给 Agent 一段需求 → 它写 → 人读 diff → 指出问题 → 它改。这个循环里，<strong>生成已经免费，审查还是原价</strong>。规模一上来，人是瓶颈；而且每次纠正只活在对话里，下一个会话从零开始。</p>
+
+  <p>pstack 的回答不是「换个更强的模型」，而是把资深工程师的工作习惯固化成流程：让 Agent 在流程里自己走完<strong>复现 → 定位 → 改 → 验证 → 交付证据</strong>，人只看证据。</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>判断</th><th>在仓库里对应什么</th></tr></thead>
+      <tbody>
+        <tr><td>写得多 ≠ 交付多</td><td><code>laziness-protocol</code>、<code>subtract-before-you-add</code>；干脆没有 planning 技能</td></tr>
+        <tr><td>没被验证的「我修好了」等于没说</td><td><code>prove-it-works</code>、<code>explain-the-number</code>；每个 playbook 都以证据收尾</td></tr>
+        <tr><td>一个 Agent 深做完，才敢开多个并行</td><td>playbook 单线程跑完才 <code>/swarm</code>、<code>/arena</code>；<code>guard-the-context-window</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>这三条其实是同一件事的三个面：<strong>深度是可并行的前提</strong>。pstack 自己给这个能力起的名字是 fearless parallelism——不是「敢开一堆 Agent」，而是「开一堆也知道它们会按严谨工程来」。</p>
+</section>
+
+<section class="prose" id="s3">
+  <h2><span class="num">03</span>仓库里到底有什么</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>目录</th><th>内容</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td><code>plugin.json</code>、<code>.cursor-plugin/</code></td><td>插件清单</td><td>声明 skills / agents / 规则，决定装进来是什么</td></tr>
+        <tr><td><code>skills/</code></td><td>60 个目录，各一个 <code>SKILL.md</code></td><td>1 个入口 + 35 个技能 + 24 条原则</td></tr>
+        <tr><td><code>skills/poteto-mode/playbooks/</code></td><td>22 个流程</td><td>挂在入口下，不是独立技能</td></tr>
+        <tr><td><code>agents/</code></td><td><code>poteto-agent</code>、<code>comment-sicko</code></td><td>跑活时的标准包装、只读注释审查</td></tr>
+        <tr><td><code>docs/guide/</code></td><td>教程</td><td>从第一次任务到 overnight run</td></tr>
+        <tr><td><code>automations/benny/</code></td><td>休眠的流水线</td><td>Slack 报障 → 分诊 → 复现 → 修，带 UI 证据；仅 Cursor</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="small-note">数量关系值得记一下：60 = 1 个入口 + 35 个技能 + 24 条原则；22 个 playbook 是入口自己的资产。别把「60 个技能」当成 60 个平级命令——真正要记的只有入口。</p>
+</section>
+
+<section class="prose" id="s4">
+  <h2><span class="num">04</span>主入口怎么跑</h2>
+
+  <p><code>/poteto-mode</code> 是唯一「记住就行」的斜杠命令。被调用后做四件事：</p>
+
+  <ol class="steps">
+    <li><b>匹配 playbook</b><span>读任务，从 22 个里挑一个；都不像就退到 <code>figure-it-out</code>，现设计一个可审计的流程。</span></li>
+    <li><b>抄一份 todo list</b><span>把该 playbook 的步骤<strong>逐字</strong>复制成 todo，不重新发明流程——这是它抵抗漂移的办法。</span></li>
+    <li><b>按需路由</b><span>某步需要「这段怎么运作」就 <code>/how</code>，「为什么当初这么写」就 <code>/why</code>，要并行就 <code>/swarm</code>，要挑刺就 <code>/interrogate</code>。</span></li>
+    <li><b>写不 slop 的回复</b><span>面向消费者和维护者组织语言：先说结论和证据，废话和铺垫不留。</span></li>
+  </ol>
+
+  <p>想让它跨轮常驻，从 <code>/</code> 菜单选中后按 <code>option+enter</code>（macOS）/ <code>alt+enter</code>，变成 custom mode；直接回车只对当条消息生效。作者说它和 <code>/loop</code> 搭配最好——能连跑几小时而不掉严谨度。</p>
+</section>
+
+<section class="prose" id="s5">
+  <h2><span class="num">05</span>22 个 playbook：一份工程任务分类学</h2>
+
+  <p>这是整套东西最有信息量的部分。它其实在回答：<strong>「工程工作」到底有哪几种？各自的第一步和最后一步是什么？</strong></p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>playbook</th><th>干什么</th><th>关键动作</th></tr></thead>
+      <tbody>
+        <tr><td>investigation</td><td>只读的问题：怎么运作 / 当初为何如此</td><td>先机制、后历史；报告要列检索过哪些源</td></tr>
+        <tr><td>bug fix</td><td>修缺陷</td><td>先复现，再根因，再用运行时证据证明修好</td></tr>
+        <tr><td>perf</td><td>有度量基线的性能优化</td><td>先抓 trace 定瓶颈，改完跟基线比</td></tr>
+        <tr><td>hillclimb</td><td>对着一个指标做持续科学优化</td><td>一次一个假设；测前测后；每个被采纳的改进一个 commit</td></tr>
+        <tr><td>runtime forensics</td><td>活体症状：泄漏、空转 CPU、抖动</td><td>靠插桩定位，不靠猜</td></tr>
+        <tr><td>trace forensics</td><td>已捕获的 profiling 产物</td><td>cpuprofile / trace / spindump / heap snapshot</td></tr>
+        <tr><td>feature</td><td>新行为或改行为</td><td>从命名的数据结构出发写</td></tr>
+        <tr><td>refactoring</td><td>行为不变的改结构</td><td>先立验证，再动刀</td></tr>
+        <tr><td>prototype</td><td>只为做决定的抛弃式原型</td><td>用最便宜的方式把选项摊开</td></tr>
+        <tr><td>visual parity</td><td>像素级 UI 对齐</td><td>拿正确图当基准，反复比到一致</td></tr>
+        <tr><td>authoring a skill</td><td>写 / 改 <code>SKILL.md</code></td><td>有格式与验收标准</td></tr>
+        <tr><td>eval</td><td>评测 skill 或提示词的改动</td><td>盲评，避免自证</td></tr>
+        <tr><td>babysit</td><td>把 PR / PR 栈推到可合并</td><td>解冲突、回评审、盯 CI</td></tr>
+        <tr><td>shipping</td><td>独立验证后落地</td><td>自底向上合并「连续通过」的那一段</td></tr>
+        <tr><td>autonomous run</td><td>长时间跑到完成</td><td>不停下、不半途汇报</td></tr>
+        <tr><td>autopilot-full</td><td>多个独立 PR 各自跑到合并</td><td>一个 PR 一个 owner；swarm 验证每个 head</td></tr>
+        <tr><td>autopilot-stack</td><td>同上但不合并</td><td>留给操作者审；只在依赖的 PR 上叠</td></tr>
+        <tr><td>session pickup</td><td>接手别人 / 上一轮的活</td><td>从记录恢复状态</td></tr>
+        <tr><td>pause safely</td><td>安全地暂停</td><td>留下可续接的现场</td></tr>
+        <tr><td>multi-phase plan</td><td>跨阶段或跨 PR 栈</td><td>整套里唯一「做计划」的地方</td></tr>
+        <tr><td>worktree cleanup</td><td>回收磁盘</td><td>清已合并 / 废弃的 worktree 和旧模拟器，带安全闸</td></tr>
+        <tr><td>opening a pr</td><td>从有序小 commit 开 PR</td><td>conventional commits 标题 + 简报式正文</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><code>opening a pr</code> 被挂在<strong>其他所有流程的末尾</strong>——这个细节很能说明取向：交付形态是流程的一部分，不是事后补的包装。同理，<code>pause safely</code>、<code>session pickup</code> 这类「交接」流程被当成一等公民，因为长任务真正的成本在中断与恢复。</p>
+
+  <div class="callout idea">
+    <span class="label">值得偷的一点</span>
+    <p>「写一份任务分类学，再给每类配一条固定的第一步与验收标准」——这件事和模型无关，和团队有关。很多团队的 Agent 用不好，不是模型弱，是<strong>从来没有把「什么叫做完」写成可执行的字</strong>。</p>
+  </div>
+</section>
+
+<section class="prose" id="s6">
+  <h2><span class="num">06</span>值得单独记的 10 个技能</h2>
+
+  <p>其余 25 个偏辅助（<code>bro</code>、<code>unslop</code>、<code>ketchup</code>、<code>teach</code>、<code>reframe</code>…），这 10 个是真能改工作方式的：</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>技能</th><th>一句话</th><th>为什么值得单独用</th></tr></thead>
+      <tbody>
+        <tr><td><code>/how</code></td><td>讲清一个子系统怎么运作</td><td>强制「先机制」：读代码与调用链，而不是让模型凭印象解释</td></tr>
+        <tr><td><code>/why</code></td><td>讲清为什么这么设计</td><td><strong>答案来自 commit、PR 讨论与作者原话，不来自代码</strong>；自己的推断要标注</td></tr>
+        <tr><td><code>/architect</code></td><td>动手前先定跨边界的形状</td><td>调用方用法、类型、模块形状先定，避免写完再改接口</td></tr>
+        <tr><td><code>/arena</code></td><td>同一件事做 N 个并行版本</td><td>取各家最好的部分，而不是赌第一个答案</td></tr>
+        <tr><td><code>/swarm</code></td><td>N 个 worker 分片干，汇一份报告</td><td>大批量检查 / 迁移的正确姿势，主线程只留摘要</td></tr>
+        <tr><td><code>/interrogate</code></td><td>让不同厂商的模型来拆你的 diff</td><td>只保留<strong>能被一次运行证明</strong>的发现，滤掉幻觉</td></tr>
+        <tr><td><code>/tdd</code></td><td>先写失败的测试</td><td>有廉价本地测试路径时的默认做法</td></tr>
+        <tr><td><code>/benchmark-checklist</code></td><td>报数字前先审数字</td><td>限流器、调参、误差、重复运行、端到端相关性</td></tr>
+        <tr><td><code>/create-verification-skill</code></td><td>给项目生成「证明 app 真能用」的脚本化技能</td><td>没有验收手段的项目，这是第一步</td></tr>
+        <tr><td><code>/setup-pstack</code></td><td>探测可用模型并按角色分配</td><td>换环境 / 换模型后必须先跑，否则旧 pin 会拖住默认值</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>另外两个「元技能」很能说明性格：<code>/reflect</code>——这次跑太久了，把学到的东西写成 skill 改动；<code>/automate-me</code>——挖你的历史对话，生成 <code>&lt;你的名字&gt;-mode</code>，pstack 只当底座。作者对此的原话是 fork it、make it yours。</p>
+</section>
+
+<section class="prose" id="s7">
+  <h2><span class="num">07</span>24 条原则：整套的地基</h2>
+
+  <p>原则是<strong>可被其他技能按名引用</strong>的短规则，<code>poteto-mode</code> 在任务开始时读一份内联索引。分五组：</p>
+
+  <div class="principles">
+    <div class="pr">
+      <div class="g">core<em>10 条</em></div>
+      <div>
+        <div class="names"><span>laziness-protocol</span><span>foundational-thinking</span><span>redesign-from-first-principles</span><span>attack-the-premise</span><span>subtract-before-you-add</span><span>minimize-reader-load</span><span>outcome-oriented-execution</span><span>experience-first</span><span>exhaust-the-design-space</span><span>build-the-lever</span></div>
+        <p>先删再加；把核心数据结构定对；两个修复共用同一前提且都失败时，去质疑那个前提；造工具而不是手工干大批量活。</p>
+      </div>
+    </div>
+    <div class="pr">
+      <div class="g">architecture<em>6 条</em></div>
+      <div>
+        <div class="names"><span>model-the-domain</span><span>boundary-discipline</span><span>type-system-discipline</span><span>make-operations-idempotent</span><span>migrate-callers-then-delete-legacy-apis</span><span>separate-before-serializing-shared-state</span></div>
+        <p>用结构表达领域；守卫集中在边界；让非法状态不可表示；同一波迁移完调用方就删旧 API。</p>
+      </div>
+    </div>
+    <div class="pr">
+      <div class="g">verification<em>5 条</em></div>
+      <div>
+        <div class="names"><span>prove-it-works</span><span>fix-root-causes</span><span>sequence-verifiable-units</span><span>test-behavior-not-implementation</span><span>explain-the-number</span></div>
+        <p>对着真实产物验证；症状追到第一处出错；把工作切成可验证的小单元；测行为不测实现；报数字前先解释数字。</p>
+      </div>
+    </div>
+    <div class="pr">
+      <div class="g">delegation<em>2 条</em></div>
+      <div>
+        <div class="names"><span>guard-the-context-window</span><span>never-block-on-the-human</span></div>
+        <p>大批量丢给 subagent；别为可逆的事等人确认。</p>
+      </div>
+    </div>
+    <div class="pr">
+      <div class="g">meta<em>1 条</em></div>
+      <div>
+        <div class="names"><span>encode-lessons-in-structure</span></div>
+        <p><strong>把教训写成 lint / 元数据 / 运行时检查 / 脚本，而不是再加一段文字。</strong></p>
+      </div>
+    </div>
+  </div>
+
+  <p>最后这条是理解 pstack 的钥匙：它自己做的，是把工程师的判断编码成流程文本；而它教你的下一步，是把流程文本<strong>再</strong>编码进机器。这也解释了为什么它整个仓库都是 prose，却处处在谈 lint、类型、测试——prose 是它现在的载体，不是它认为的终点。</p>
+
+  <div class="callout note">
+    <span class="label">一个容易踩的坑</span>
+    <p>派生出去的活要用 <code>poteto-agent</code>，它会在干活前<strong>完整读一遍 <code>poteto-mode</code></strong>（含原则索引）。README 明说：换成通用的 <code>generalPurpose</code> 会跳过这次阅读，然后跑偏。反过来也成立——<strong>不要</strong>用 <code>poteto-agent</code> 去跑 poteto-mode 本身。</p>
+  </div>
+</section>
+
+<section class="prose" id="s8">
+  <h2><span class="num">08</span>设计取向：六个不妥协</h2>
+
+  <ol class="steps">
+    <li><b>不信 planning</b><span>README 直说「我不相信 planning，最好的 spec 是 code」。所以仓库里<strong>没有 planning 技能</strong>，plan mode 用宿主自带的；<code>multi-phase-plan</code> 只用在跨阶段 / 跨 PR 栈。</span></li>
+    <li><b>先深后快</b><span>深度是并行度的前提，不是速度的敌人。所以能接受 <code>autopilot-full</code> 这种「多个 PR 各自跑到合并」，但每个 head 都要重新验证。</span></li>
+    <li><b>验证替自述</b><span>每个流程的收尾都是证据：截图、录屏、trace、前后对比。不是「已修复」。</span></li>
+    <li><b>少写</b><span>它甚至有一条 <code>no-prose</code> 专门砍 AI 面文档的膨胀：先盘点，把可强制的论断换成代码 / 类型 / lint / 测试，删死文本，剩下的用盲评消融决定去留。</span></li>
+    <li><b>把规则编码进结构</b><span>能写成检查的，不写成提醒。这是 <code>encode-lessons-in-structure</code>，也是它对自己下一形态的预告。</span></li>
+    <li><b>可 fork</b><span>作者原话：fork it. improve it. make it yours. <code>/automate-me</code> 就是为了让你长出自己的版本，而不是永远穿她的鞋。</span></li>
+  </ol>
+
+  <blockquote>
+    <p>pstack is my answer. these are the same skills i use every day to ship high quality code at Cursor.</p>
+    <cite>— README</cite>
+  </blockquote>
+</section>
+
+<section class="prose" id="s9">
+  <h2><span class="num">09</span>怎么用，以及什么时候别用</h2>
+
+  <pre><code><span class="c"># Cursor</span>
+/add-plugin pstack
+
+<span class="c"># Claude Code</span>
+/plugin marketplace add cursor/plugins
+/plugin install pstack@cursor-plugins
+
+<span class="c"># 然后两步</span>
+/setup-pstack        <span class="c"># 选推理预算、按角色分模型</span>
+/poteto-mode &lt;任务&gt;  <span class="c"># 之后所有需要严谨的活都从这进</span></code></pre>
+
+  <h3>默认配置有多「她」</h3>
+
+  <p>这份默认值是个不错的观察样本，说明她怎么想模型分工：</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>角色</th><th>默认</th><th>怎么读</th></tr></thead>
+      <tbody>
+        <tr><td>代码类委派<br>（feature / 重构 / bug fix / perf / hillclimb）、散文、判断</td><td>opus 5.5 @ xhigh</td><td>单一主力，不按任务再细分</td></tr>
+        <tr><td>任何角色</td><td>不超过 xhigh</td><td>明确给自己设了上限</td></tr>
+        <tr><td>fable 5.2</td><td>评审面板之外，仅当你点名，或同一 brief 被 opus 5.5 连续失败两次</td><td>强模型要有触发条件才上场</td></tr>
+        <tr><td>默认评审面板</td><td>fable 5.2 / opus 5.5 / gemini 4 neon</td><td>故意跨厂商，让不同训练分布的模型互相拆台</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>合起来是一句话：<strong>一个主力 + 跨厂商评审 + 强模型设触发条件</strong>，而不是把每个角色都配成最强。这和「全部上最强模型」的本能相反，也是它值得对照自己配置看的地方。</p>
+
+  <h3>什么时候别用</h3>
+
+  <div class="grid2">
+    <div class="cell">
+      <div class="head"><span class="n2">01</span></div>
+      <b>小改动</b>
+      <p>一句话能改完的事，流程的固定开销比改动本身贵。</p>
+    </div>
+    <div class="cell">
+      <div class="head"><span class="n2">02</span></div>
+      <b>token 预算紧</b>
+      <p>playbook + 原则索引 + 子代理，起步就是几万 token。</p>
+    </div>
+    <div class="cell">
+      <div class="head"><span class="n2">03</span></div>
+      <b>很难自动验证的活</b>
+      <p>它的力气全花在「证明真 work」上。一次性脚本、探索性分析、离线演示，大半机制空转。</p>
+    </div>
+    <div class="cell">
+      <div class="head"><span class="n2">04</span></div>
+      <b>整套照抄</b>
+      <p>她的流程是被几千个 PR 磨出来的形状。先用熟 2–3 个 playbook，再 <code>/automate-me</code> 长自己的。</p>
+    </div>
+  </div>
+</section>
+
+<section class="prose" id="s10">
+  <h2><span class="num">10</span>生态：它已经外溢成一组移植</h2>
+
+  <p>pstack 以 <code>SKILL.md</code> 分发，天然可移植，于是长出一圈「同一方法的其他宿主实现」：</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>宿主</th><th>项目</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>Claude Code</td><td>官方自带 adapter</td><td><code>/poteto-mode</code> 变 <code>/pstack:poteto-mode</code>；<code>/setup-pstack</code> 把模型选择写进 <code>~/.claude/rules/pstack-models.md</code>；Cursor 独有能力（bugbot、automations）跳过并注明</td></tr>
+        <tr><td>Codex</td><td><a href="https://github.com/lengjingxu/pstack-for-codex" target="_blank" rel="noopener">lengjingxu/pstack-for-codex</a></td><td>把 spawn_agent、skills 目录、session log 映射到 Codex 原语</td></tr>
+        <tr><td>Kiro</td><td><a href="https://github.com/gitfool/kiro-dungeon/tree/HEAD/pstack" target="_blank" rel="noopener">Kiro power 版</a></td><td>打包成 power，关键词激活，无需转换</td></tr>
+        <tr><td>Antigravity</td><td><a href="https://github.com/theBenForce/antigravity-potatoes" target="_blank" rel="noopener">theBenForce/antigravity-potatoes</a></td><td>社区移植，明确声明非官方</td></tr>
+        <tr><td>DeepSeek Harness</td><td><a href="https://github.com/qybaihe/dsh-pstack" target="_blank" rel="noopener">qybaihe/dsh-pstack</a>、<a href="https://dpharness.com/plugin/duo2530/pstack-dsh" target="_blank" rel="noopener">duo2530/pstack-dsh</a></td><td>关键差异：<strong>把「运行时能强制的规则」从提示词搬进工具守卫</strong>——否决 <code>git add -A</code>、草稿 PR，强推 / 发布前触发审批</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>最后一行值得多想一层。pstack 原生是纯 prose 分发，所以「只提交你改过的文件」「先写失败测试」「裁判来自另一家厂商」这些规则<strong>全靠模型自觉，上头了就会跳过</strong>。谁能把这些规则下沉到运行时，谁就拿到了这套方法的下一个形态——而这恰好就是 pstack 自己那条 <code>encode-lessons-in-structure</code> 的推论。</p>
+
+  <p class="small-note">除 Claude Code adapter 外均为社区项目，非官方维护；用之前看一眼它锁的 pstack 版本。</p>
+</section>
+
+<section class="prose" id="s11">
+  <h2><span class="num">11</span>与其他笔记的关系</h2>
+
+  <ul class="rel">
+    <li><a href="agent-trust-pyramid.html"><b>《Agent 时代的信任工程》</b></a><br><span>同一个人的另一面。那篇讲<strong>为什么</strong>（信任倒金字塔、纠正该往哪落），这篇讲<strong>怎么做</strong>（把金字塔第 ④ 层 prose 做成一个可安装的产品）。一起读，pstack 每条原则都能在金字塔上找到位置。</span></li>
+    <li><a href="harness.html"><b>《Harness Engineering 经验》</b></a><br><span>怎么让模型稳定输出（模板 / skill / context）。pstack 是这套思路的一个大规模样例，也是「skill 胜过提示词」的论据。</span></li>
+    <li><a href="best-practices.html"><b>《使用 LLM 的 Best Practice》</b></a><br><span>日常技巧。pstack 属于「进新领域的第三步：积累」——把跑通的流程沉淀成资产。</span></li>
+    <li><a href="vibe-coding.html"><b>《Vibe Coding 六步骨架》</b></a><br><span>造系统前先把六个形状定死。对照 pstack 的 <code>architect</code> 与「不信 planning」看很有意思：<strong>形状可以先定，计划不必先写。</strong></span></li>
+    <li><a href="worktree.html"><b>《使用 AI 时的 Worktree 实践》</b></a><br><span>并行 Agent 的隔离原语。pstack 的 <code>autopilot-full</code> / <code>swarm</code> 靠它才不会互相踩。</span></li>
+  </ul>
+</section>
+
+</main>
+
+<footer>
+  <p><b>来源</b>：<a href="https://github.com/cursor/plugins/tree/main/pstack" target="_blank" rel="noopener">cursor/plugins · pstack</a>（MIT），2026-12-13 读。规模数字按仓库目录实际清点；默认模型配置是作者当时的默认值，会随版本变，以 <code>/setup-pstack</code> 为准。</p>
+  <ul>
+    <li><a href="https://github.com/cursor/plugins/blob/main/pstack/docs/guide/README.md" target="_blank" rel="noopener">pstack guide</a></li>
+    <li><a href="https://hustlecoding.github.io/pstack-explained/" target="_blank" rel="noopener">中文讲解版（第三方）</a></li>
+    <li><a href="https://podscan.fm/podcasts/ai-lan-ren-bao/episodes/ep435-cursor-gong-cheng-shi-yi-ge-yue-2000-ge-pr-ta-ping-shen-me-gan-rang-ai-zi-ji-mergepstack" target="_blank" rel="noopener">Lauren Tan 访谈：一个月 2,000 个 PR 是怎么合的</a></li>
+  </ul>
+</footer>
+
+</div>
+</body>
+</html>
