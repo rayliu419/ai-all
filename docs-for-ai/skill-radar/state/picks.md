@@ -1,6 +1,6 @@
-- [**dshmarket**](https://www.npmjs.com/package/dshmarket) — 在 DSH 里直接逛插件市场，点一下就装（246k/周，DSH 生态里安装量最高的社区插件）。
-- [**find-skills**](https://www.skills.sh/vercel-labs/skills/find-skills) — vercel-labs 的"元技能"：让 agent 自己去找该装哪个 skill，装上后不用再手动翻榜单（4.6M 安装）。
-- [**skill-creator**](https://github.com/anthropics/skills/blob/HEAD/skills/skill-creator/SKILL.md) — Anthropic 官方的造技能工具：写 SKILL.md、跑 eval、测性能一条龙。看到榜单里有意思的 skill，可以拿它改成自己的版本。
-- [**dsh-free-search**](https://www.npmjs.com/package/dsh-free-search) — 给 DSH 补上联网：42 个搜索引擎免 key 轮询，周下载 39k。
-- [**archify**](https://github.com/tt-a1i/archify) — 把想法、计划或代码库变成可交互的架构图 / 一页说明（10 种图型），写设计文档时先出图。
-- [**agent-browser**](https://www.skills.sh/vercel-labs/agent-browser/agent-browser) — 浏览器自动化 CLI，安装量 1.7M；比 playwright skill 轻，适合"帮我看下这个页面"这类活儿。
+- [**dsh-reading-inbox**](https://www.npmjs.com/package/dsh-reading-inbox) — 本周新增：网页一键剪藏成 Markdown 存本机，带全文检索、划线批注、RSS 和 AI 摘要，正好当雷达的"资料仓"（周下载 26k）。
+- [**dsh-session-superagent**](https://www.npmjs.com/package/dsh-session-superagent) — 本周新增：会话级 superagent，盯一个 GitHub 仓库，有动静就把会话叫醒干活（周下载 19k，适合订阅上游更新）。
+- [**dsh-paste-dock**](https://www.npmjs.com/package/dsh-paste-dock) — 本周新增：大段粘贴自动落盘成 `pastes/*.txt`，输入框只留一个徽标，贴长日志不再糊满草稿（周下载 25k）。
+- [**Talira**](https://talira.ai/connect) — 本周新增 MCP：软件搜索引擎，先查"这事有没有现成工具"再动手，写选型/市场笔记时省一轮搜索。
+- [**Sessionist**](https://sessionist.ai) — 本周新增 MCP：吃本地 OpenTelemetry trace，把每轮 prompt、回复和工具结果摆出来，调 agent 时不用自己加日志。
+- [**SkillTotal**](https://www.skilltotal.ai) — 上周域名解析失败、本周恢复 200：装 npm 包 / MCP server / skill 之前先静态扫一遍安全问题。

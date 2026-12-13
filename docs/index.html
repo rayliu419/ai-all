@@ -107,7 +107,7 @@ footer {
     <h1>学习笔记</h1>
     <p class="scope">AI · Agent · LLM · 数学 · 系统设计
       <span class="dash">—</span>
-      <b>49</b> 篇 · <b>9</b> 章 · 共 <b>565</b> 分钟</p>
+      <b>50</b> 篇 · <b>9</b> 章 · 共 <b>568</b> 分钟</p>
   </div>
   <svg class="seal" viewBox="0 0 64 64" role="img" aria-label="记">
     <rect width="64" height="64" fill="#A83E1E"/>
@@ -119,15 +119,14 @@ footer {
 
 <nav class="toc" aria-label="目录">
   <section class="chapter" id="使用-llm-实践">
-    <h2 class="chapter-title">使用 LLM 实践<span class="meta">11 篇</span></h2>
+    <h2 class="chapter-title">使用 LLM 实践<span class="meta">10 篇</span></h2>
     <ul class="notes">
       <li><a href="use-llm/basis.html"><span class="t">LLM 使用基础</span><span class="m">5 分钟</span><span class="d">MCP / skills / tools / RAG 等能力面逐个拆，讲怎么让模型接上外部数据源。</span></a></li>
       <li><a href="use-llm/harness.html"><span class="t">Harness Engineering 经验</span><span class="m">21 分钟</span><span class="d">把概率模型做成稳定工程：任务支架、单 Agent vs 多 Agent、防错误传播。</span></a></li>
       <li><a href="use-llm/agent-trust-pyramid.html"><span class="t">Agent 时代的信任工程</span><span class="m">19 分钟</span><span class="d">Lauren Tan 的信任倒金字塔：把每次纠正沉淀成代码、检查与验证，而不是更多 AGENTS.md 规则；附 15 条心法的分层归位。</span></a></li>
       <li><a href="use-llm/pstack.html"><span class="t">pstack：把「不写 slop」做成一套可执行流程</span><span class="m">9 分钟</span><span class="d">土豆姐开源的 Agent 工程工作流：60 个技能、22 套 playbook、24 条原则，每个流程都以可看的证据收尾。</span></a></li>
       <li><a href="use-llm/worktree.html"><span class="t">使用 AI 时的 Worktree 实践</span><span class="m">5 分钟</span><span class="d">主仓常驻 master，每个任务一个 worktree 目录：并行开发时不让 AI 的上下文被换分支打碎。</span></a></li>
-      <li><a href="use-llm/context-recording.html"><span class="t">在 Repo 里记录上下文</span><span class="m">5 分钟</span><span class="d">global / general / per-task 三层记录，让 AI 可预测地读和更新 repo 背景。</span></a></li>
-      <li><a href="use-llm/best-practices.html"><span class="t">使用 LLM 的 Best Practice</span><span class="m">6 分钟</span><span class="d">skill 质量比提示词更影响输出；进新领域三步：打通 → 说明 → 积累。</span></a></li>
+      <li><a href="use-llm/best-practices.html"><span class="t">使用 LLM 的 Best Practice</span><span class="m">6 分钟</span><span class="d">skill 比提示词更影响输出；memory 交给 docs-for-ai；能确定性判定的约束写成代码。</span></a></li>
       <li><a href="use-llm/rebuild-workstyle-with-llm.html"><span class="t">用 LLM 重造工作方式</span><span class="m">1 分钟</span><span class="d">让 AI 大批量造 CLI 工具，再把它们聚合成一个日常入口。</span></a></li>
       <li><a href="use-llm/one-workbench.html"><span class="t">OneWorkbench：桌面总入口 + 一键 AI</span><span class="m">21 分钟</span><span class="d">把随手一点变成一段上下文齐备、按 skill 执行、且留下记录的对话。</span></a></li>
       <li><a href="use-llm/vibe-coding.html"><span class="t">Vibe Coding：用 AI 造系统的六步骨架</span><span class="m">5 分钟</span><span class="d">写实现前先把 mockup / schema / 流程 / 命名 / 目录 / 分层六个形状迭代定死。</span></a></li>
@@ -146,11 +145,12 @@ footer {
     </ul>
   </section>
   <section class="chapter" id="数学">
-    <h2 class="chapter-title">数学<span class="meta">7 篇</span></h2>
+    <h2 class="chapter-title">数学<span class="meta">8 篇</span></h2>
     <ul class="notes">
       <li><a href="math/linear-algebra.html"><span class="t">线性代数（几何视角）</span><span class="m">25 分钟</span><span class="d">从「为什么发明它」讲到行列式、秩、对偶性，走 3B1B 的几何直觉路线。</span></a></li>
       <li><a href="math/linear-ml.html"><span class="t">线性代数与机器学习</span><span class="m">5 分钟</span><span class="d">权重矩阵 = 空间变换，激活函数 = 折空间，用几何解释深度网络为什么能分开数据。</span></a></li>
       <li><a href="math/calculus.html"><span class="t">微积分基础</span><span class="m">5 分钟</span><span class="d">只取导数与梯度：导数是最佳恒定近似，链式法则与方向导数的直观解释。</span></a></li>
+      <li><a href="math/mit-linear-algebra/vector-space.html"><span class="t">向量空间与子空间（MIT 18.06）</span><span class="m">2 分钟</span><span class="d">封闭性是唯一的门槛：R² / R³ 的全部子空间，以及为什么必须过原点。</span></a></li>
       <li><a href="math/mit-linear-algebra/four-subspace.html"><span class="t">四个基本子空间（MIT 18.06）</span><span class="m">2 分钟</span><span class="d">MIT 18.06 该重点看哪几章，以及四个子空间在 ML 里对应什么。</span></a></li>
       <li><a href="math/mit-linear-algebra/matrix-multiply.html"><span class="t">矩阵乘法（MIT 18.06）</span><span class="m">4 分钟</span><span class="d">C = AB 的四种视角：看元素、按列、按行、列乘行。</span></a></li>
       <li><a href="math/mit-linear-algebra/matrix-decomposition.html"><span class="t">A 的 LU 分解（MIT 18.06）</span><span class="m">2 分钟</span><span class="d">为什么光会消元不够：同一个 A 反复解不同 b 时，分解一次就一劳永逸。</span></a></li>
@@ -158,12 +158,11 @@ footer {
     </ul>
   </section>
   <section class="chapter" id="general-agent">
-    <h2 class="chapter-title">General Agent<span class="meta">8 篇</span></h2>
+    <h2 class="chapter-title">General Agent<span class="meta">7 篇</span></h2>
     <ul class="notes">
       <li><a href="general-agent/agent-overview.html"><span class="t">Agent 全景概览</span><span class="m">11 分钟</span><span class="d">按类型（Coding / 工作流 / OS 级）、框架、工程师素养三个维度梳理全景。</span></a></li>
       <li><a href="llm-basis/basemodel-to-agent.html"><span class="t">Base Model → Agent</span><span class="m">5 分钟</span><span class="d">预训练 → SFT → 对齐 → 工具 → 记忆规划的完整链路，回答「为何 post-training 能造出 Agent」。</span></a></li>
       <li><a href="general-agent/interview.html"><span class="t">Agent 核心技术面试题</span><span class="m">19 分钟</span><span class="d">ReAct 的局限、CoT 与 Planning 之别、鲁棒多步规划、ToT / LATS 等面试硬题。</span></a></li>
-      <li><a href="general-agent/mcp.html"><span class="t">MCP Tool 开发笔记</span><span class="m">1 分钟</span><span class="d">从零写一个 MCP tool，并接到 OpenCode 上跑通的最小流程。</span></a></li>
       <li><a href="general-agent/memory-compare.html"><span class="t">Agent Memory 方案对比</span><span class="m">10 分钟</span><span class="d">为什么需要 memory、主流设计模式横评，以及动态 memory 与 KV cache 的冲突。</span></a></li>
       <li><a href="general-agent/rag.html"><span class="t">RAG 检索增强生成</span><span class="m">8 分钟</span><span class="d">召回 → 排序 → 注入的流程，以及 RAG 用的 embedding 与 LLM 的 embedding 差在哪。</span></a></li>
       <li><a href="general-agent/use-case.html"><span class="t">Agent 应用场景实践</span><span class="m">4 分钟</span><span class="d">从「告警」到「分析 Agent」的转变、Prompt vs Program，Q&amp;A 与 code-review 两类实战经验。</span></a></li>
@@ -187,7 +186,7 @@ footer {
     </ul>
   </section>
   <section class="chapter" id="系统设计">
-    <h2 class="chapter-title">系统设计<span class="meta">11 篇</span></h2>
+    <h2 class="chapter-title">系统设计<span class="meta">13 篇</span></h2>
     <ul class="notes">
       <li><a href="system-design/design-pattern.html"><span class="t">常用设计模式</span><span class="m">12 分钟</span><span class="d">AWS 组件与经典模式的对应表：Streams→Outbox、SQS+DLQ、SNS fan-out、Saga、CAS。</span></a></li>
       <li><a href="system-design/high-availability.html"><span class="t">高可用设计模式</span><span class="m">14 分钟</span><span class="d">多 AZ、选主、健康检查、熔断、舱壁、退避重试、限流、优雅降级的一整套模式。</span></a></li>
@@ -196,10 +195,12 @@ footer {
       <li><a href="system-design/geo-replication.html"><span class="t">Geo Replication</span><span class="m">31 分钟</span><span class="d">单向 / 双向 / P2P 三种复制模式，附复制回环控制、冲突解决与 CRDT。</span></a></li>
       <li><a href="system-design/DB-switch.html"><span class="t">DB 切换</span><span class="m">18 分钟</span><span class="d">MySQL / Redis / ES 的 switchover 与 failover，GTID、写冲突与复制方式的取舍。</span></a></li>
       <li><a href="system-design/microservices-read-query.html"><span class="t">微服务 Read Query 处理</span><span class="m">12 分钟</span><span class="d">跨服务 join 的三种解法：API Composer、CQRS、物化视图，各自代价。</span></a></li>
+      <li><a href="system-design/idempotency.html"><span class="t">微服务中的幂等性</span><span class="m">5 分钟</span><span class="d">Exactly-Once 拆成「上游不丢、下游不重」，三种实现与四个常见陷阱。</span></a></li>
       <li><a href="system-design/production-readiness-review.html"><span class="t">Production Readiness Review</span><span class="m">33 分钟</span><span class="d">上线前检查清单：SLI/SLO、冗余、容灾、过载控制、故障与变更管理、可运维性。</span></a></li>
       <li><a href="system-design/caching-and-messaging.html"><span class="t">缓存与消息队列选型</span><span class="m">13 分钟</span><span class="d">缓存四层位置与读写模式、Redis vs Memcached、队列投递语义与容量估算。</span></a></li>
       <li><a href="system-design/data-store-selection.html"><span class="t">数据存储选型</span><span class="m">23 分钟</span><span class="d">从 access pattern 反推该选什么库，关系 / NoSQL / NewSQL / OLAP / 向量库对比。</span></a></li>
       <li><a href="system-design/data-processing-and-olap.html"><span class="t">数据处理与 OLAP</span><span class="m">12 分钟</span><span class="d">批流与 Lambda/Kappa、OLTP vs OLAP、数仓与列存、ETL 的定位。</span></a></li>
+      <li><a href="system-design/guideline.html"><span class="t">系统设计面试的推进流程</span><span class="m">2 分钟</span><span class="d">范围 → 高层设计 → 深挖取舍 → 收尾，每一步必须落一个具体产出。</span></a></li>
     </ul>
   </section>
   <section class="chapter" id="系统经验">

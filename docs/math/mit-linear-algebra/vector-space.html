@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>向量空间与子空间 — MIT 18.06</title>
+<style>
+/* 纸墨体系：paper / wash / ink / rule / seal。seal 只标「判断与门槛」，
+   绿色标「可执行的定义」。 */
+:root {
+  --paper: #F7FAF7; --wash: #EFF3EF;
+  --ink: #17251C; --ink-2: #4A5C50; --ink-3: #63756A;
+  --rule: #C9D6CC; --seal: #A83E1E; --seal-wash: #FBF1EC;
+  --green: #2F6B4F; --green-wash: #E8F5EC;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  --serif: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", monospace;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--paper); color: var(--ink);
+  font-family: var(--sans); font-size: 15px; line-height: 1.85;
+  padding: 3.5rem 2rem 6rem; -webkit-font-smoothing: antialiased;
+}
+.page { max-width: 44rem; margin: 0 auto; }
+a { color: var(--ink); text-decoration: none; }
+a:hover { text-decoration: underline; text-decoration-color: var(--seal); text-underline-offset: 3px; }
+.back { display: inline-block; font-size: .78rem; color: var(--ink-3); margin-bottom: 2.2rem; letter-spacing: .02em; }
+.back:hover { color: var(--ink); }
+
+.kicker { font-size: .7rem; letter-spacing: .18em; color: var(--seal); text-transform: uppercase; font-weight: 600; }
+h1 {
+  font-family: var(--serif); font-size: clamp(1.7rem, 4vw, 2.25rem);
+  font-weight: 600; line-height: 1.25; margin-top: .7rem; letter-spacing: .01em;
+}
+.dek {
+  font-family: var(--serif); font-size: 1.05rem; line-height: 1.8;
+  color: var(--ink-2); margin-top: .85rem; text-wrap: pretty;
+}
+.meta {
+  margin-top: 1.3rem; padding: .8rem 0 0; border-top: 1px solid var(--rule);
+  font-size: .76rem; color: var(--ink-3);
+}
+.meta b { color: var(--ink-2); font-weight: 500; }
+
+main { margin-top: .6rem; }
+h2 {
+  font-family: var(--serif); font-size: 1.4rem; font-weight: 600;
+  line-height: 1.4; margin: 2.8rem 0 .8rem; padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+}
+h2 .num { font-family: var(--mono); font-size: .74rem; color: var(--seal); margin-right: .7rem; vertical-align: .28em; }
+h3 { font-size: 1rem; margin: 1.6rem 0 .4rem; color: var(--green); }
+p { margin: .85rem 0; }
+strong { font-weight: 600; color: var(--ink); }
+code {
+  font-family: var(--mono); font-size: .86em; background: var(--wash);
+  border: 1px solid var(--rule); border-radius: 3px; padding: .05em .35em; color: var(--green);
+}
+pre {
+  margin: 1.2rem 0; padding: .95rem 1.15rem; background: #F1F6F2;
+  border: 1px solid var(--rule); overflow-x: auto;
+  font-family: var(--mono); font-size: .8rem; line-height: 1.8;
+}
+pre code { background: none; border: none; padding: 0; color: var(--ink); }
+blockquote {
+  margin: 1.6rem 0; padding: .1rem 0 .1rem 1.3rem; border-left: 2px solid var(--seal);
+  font-family: var(--serif); font-size: 1.05rem; line-height: 1.8;
+}
+.callout { margin: 1.6rem 0; padding: .95rem 1.15rem 1rem; background: var(--seal-wash); border-left: 3px solid var(--seal); }
+.callout .label { display: block; font-size: .66rem; letter-spacing: .16em; color: var(--seal); font-weight: 600; margin-bottom: .35rem; }
+.callout p { margin: .3rem 0; font-size: .94rem; }
+.callout.idea { background: var(--green-wash); border-left-color: var(--green); }
+.callout.idea .label { color: var(--green); }
+.table-wrap { margin: 1.3rem 0; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .88rem; line-height: 1.7; }
+th, td { text-align: left; padding: .5rem .65rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { background: var(--wash); font-weight: 600; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
+tr:last-child td { border-bottom: 1px solid var(--ink); }
+ul, ol { margin: .7rem 0 .9rem; padding-left: 1.35rem; }
+li { margin: .3rem 0; }
+
+footer {
+  margin-top: 3.2rem; padding-top: 1.2rem; border-top: 2px solid var(--ink);
+  font-size: .8rem; line-height: 1.8; color: var(--ink-3);
+}
+footer a { color: var(--ink-2); border-bottom: 1px solid var(--rule); white-space: nowrap; }
+@media (max-width: 40rem) {
+  body { padding: 2.4rem 1.15rem 4rem; font-size: 14px; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+<a class="back" href="../../index.html">← 学习笔记</a>
+
+<div class="kicker">数学 · MIT 18.06</div>
+<h1>向量空间与子空间</h1>
+<p class="dek">空间不是「一堆向量」这么松散：它对加法和数乘必须封闭。子空间就是从这个空间里挑出来的、仍然「跑不出去」的子集——而原点是最低那道门槛。</p>
+<div class="meta">主题：<b>向量空间 / 子空间 / 列空间</b> · 约 2 分钟</div>
+
+<main>
+<section>
+<h2><span class="num">01</span>向量能做两件事，于是有一个空间</h2>
+<p>向量只有两种基本操作：<strong>相加</strong>和<strong>数乘</strong>。把这两件事反复做，你就得到了「线性组合」。</p>
+<p>所以向量空间的定义不是描述它长什么样，而是描述它<strong>对这些操作封闭</strong>：任取空间里的向量相加、数乘、做线性组合，结果必须还在这个空间里。</p>
+
+<div class="callout idea">
+<span class="label">判据</span>
+<p>封闭性就是唯一的门槛。检验一个集合是不是向量空间，只需要拿其中的向量做加法与数乘，看结果有没有掉出去。</p>
+</div>
+</section>
+
+<section>
+<h2><span class="num">02</span>子空间：从里面抽出来的、仍然封闭的子集</h2>
+<p><code>R^n</code> 本身当然都是向量空间。有意思的问题是：能不能从 <code>R^n</code> 里<strong>抽一部分出来</strong>，它自己也是一个向量空间？能，这样的子集叫<strong>子空间</strong>。</p>
+<p>直觉上，对「数乘封闭」意味着它得是一条<strong>直线</strong>；但光封闭还不够——这条直线必须<strong>经过原点</strong>。正因如此，只有一部分子集能当子空间。</p>
+
+<div class="callout">
+<span class="label">为什么必须过原点</span>
+<p>取数乘系数 0：对任意向量 <code>v</code>，<code>0·v = 0</code> 必须仍然落在集合里。所以原点不是「顺便经过」，而是封闭性的直接后果。一条不过原点的直线，乘以 0 就掉出去了。</p>
+</div>
+</section>
+
+<section>
+<h2><span class="num">03</span>R² 与 R³ 的全部子空间</h2>
+<p>因为封闭性这么强，低维空间里能当子空间的集合其实很少，可以穷举：</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>空间</th><th>全部子空间</th><th>备注</th></tr></thead>
+<tbody>
+<tr><td><code>R²</code></td><td>R² 自己；过原点的直线；只含零向量的空间</td><td>三类，没有第四种</td></tr>
+<tr><td><code>R³</code></td><td>R³ 自己；<strong>过原点的平面</strong>；过原点的直线；只含零向量的空间</td><td>平面是 R³ 独有的那一类</td></tr>
+</tbody>
+</table>
+</div>
+<p>注意「只含零向量」也算一个：它对加法数乘封闭，是维度最低的子空间。而<strong>不过原点的平面</strong>不是子空间——同样是乘 0 就掉出去。</p>
+</section>
+
+<section>
+<h2><span class="num">04</span>从矩阵造子空间：列空间</h2>
+<p>拿一个 <code>3 × 2</code> 的矩阵 <code>A</code>，把它的两列取出来，当作两个列向量。这两个向量对加法、数乘、线性组合封闭，于是它们张成的集合构成一个子空间，记作 <code>C(A)</code>，叫<strong>列空间</strong>。</p>
+<p>这个 <code>3 × 2</code> 矩阵的列空间是什么？——<strong>一个过原点的平面</strong>。两个列向量给出两个方向，所有线性组合铺满由它们张成的那张平面，而原点由「系数全取 0」自动保证。</p>
+<p>这就是后面四个基本子空间的起点：矩阵不只是「数的方阵」，它是<strong>造子空间的机器</strong>。</p>
+</section>
+
+<section>
+<h2><span class="num">05</span>一句话收束</h2>
+<blockquote>
+<p>子空间 = 被线性组合「锁住」的集合；原点是最低那道门槛。</p>
+</blockquote>
+<p>记住这条，后面看列空间、零空间、行空间，都只是在问同一件事：<strong>哪些向量的组合跑不出去？</strong></p>
+</section>
+</main>
+
+<footer>
+<p>系列：<a href="../../index.html#数学">MIT 18.06 线性代数笔记</a>　·　姊妹篇：<a href="four-subspace.html">四个基本子空间</a>、<a href="system-of-equations.html">方程组的几何解释</a></p>
+</footer>
+</div>
+</body>
+</html>

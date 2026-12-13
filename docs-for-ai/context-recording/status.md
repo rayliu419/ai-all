@@ -4,7 +4,7 @@
 
 - 设计已收敛（2 轮 grilling 完成）。
 - 已产出：
-  - `docs/use-llm/context-recording.md` + `.html`
+  - `docs/use-llm/context-recording.md` + `.html`（2026-12-13 删除）
   - `AGENTS.md`、`CONTEXT.md`
   - `docs-for-ai/context-recording/`（本目录，原 tasks/）
   - `docs/index.html` 已更新（use-llm 第 4 条）

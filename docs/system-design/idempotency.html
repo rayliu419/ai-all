@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>微服务中的幂等性</title>
+<style>
+/* 纸墨体系：paper / wash / ink / rule / seal。seal 标「陷阱与不可逆后果」，
+   绿色标「可执行的做法」。 */
+:root {
+  --paper: #F7FAF7; --wash: #EFF3EF;
+  --ink: #17251C; --ink-2: #4A5C50; --ink-3: #63756A;
+  --rule: #C9D6CC; --seal: #A83E1E; --seal-wash: #FBF1EC;
+  --green: #2F6B4F; --green-wash: #E8F5EC;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  --serif: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", monospace;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--paper); color: var(--ink);
+  font-family: var(--sans); font-size: 15px; line-height: 1.85;
+  padding: 3.5rem 2rem 6rem; -webkit-font-smoothing: antialiased;
+}
+.page { max-width: 44rem; margin: 0 auto; }
+a { color: var(--ink); text-decoration: none; }
+a:hover { text-decoration: underline; text-decoration-color: var(--seal); text-underline-offset: 3px; }
+.back { display: inline-block; font-size: .78rem; color: var(--ink-3); margin-bottom: 2.2rem; letter-spacing: .02em; }
+.back:hover { color: var(--ink); }
+
+.kicker { font-size: .7rem; letter-spacing: .18em; color: var(--seal); text-transform: uppercase; font-weight: 600; }
+h1 {
+  font-family: var(--serif); font-size: clamp(1.7rem, 4vw, 2.25rem);
+  font-weight: 600; line-height: 1.25; margin-top: .7rem; letter-spacing: .01em;
+}
+.dek {
+  font-family: var(--serif); font-size: 1.05rem; line-height: 1.8;
+  color: var(--ink-2); margin-top: .85rem; text-wrap: pretty;
+}
+.meta {
+  margin-top: 1.3rem; padding: .8rem 0 0; border-top: 1px solid var(--rule);
+  font-size: .76rem; color: var(--ink-3);
+}
+.meta b { color: var(--ink-2); font-weight: 500; }
+
+main { margin-top: .6rem; }
+h2 {
+  font-family: var(--serif); font-size: 1.4rem; font-weight: 600;
+  line-height: 1.4; margin: 2.8rem 0 .8rem; padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+}
+h2 .num { font-family: var(--mono); font-size: .74rem; color: var(--seal); margin-right: .7rem; vertical-align: .28em; }
+h3 { font-size: 1rem; margin: 1.7rem 0 .4rem; color: var(--green); }
+p { margin: .85rem 0; }
+strong { font-weight: 600; color: var(--ink); }
+code {
+  font-family: var(--mono); font-size: .86em; background: var(--wash);
+  border: 1px solid var(--rule); border-radius: 3px; padding: .05em .35em; color: var(--green);
+}
+pre {
+  margin: 1.1rem 0; padding: .95rem 1.15rem; background: #F1F6F2;
+  border: 1px solid var(--rule); overflow-x: auto;
+  font-family: var(--mono); font-size: .78rem; line-height: 1.8;
+}
+pre code { background: none; border: none; padding: 0; color: var(--ink); }
+pre .c { color: var(--ink-3); }
+pre .bad { color: var(--seal); }
+blockquote {
+  margin: 1.6rem 0; padding: .1rem 0 .1rem 1.3rem; border-left: 2px solid var(--seal);
+  font-family: var(--serif); font-size: 1.05rem; line-height: 1.8;
+}
+.callout { margin: 1.6rem 0; padding: .95rem 1.15rem 1rem; background: var(--seal-wash); border-left: 3px solid var(--seal); }
+.callout .label { display: block; font-size: .66rem; letter-spacing: .16em; color: var(--seal); font-weight: 600; margin-bottom: .35rem; }
+.callout p { margin: .3rem 0; font-size: .94rem; }
+.callout.idea { background: var(--green-wash); border-left-color: var(--green); }
+.callout.idea .label { color: var(--green); }
+.table-wrap { margin: 1.3rem 0; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .88rem; line-height: 1.7; }
+th, td { text-align: left; padding: .5rem .65rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th:first-child, td:first-child { white-space: nowrap; }
+th { background: var(--wash); font-weight: 600; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
+tr:last-child td { border-bottom: 1px solid var(--ink); }
+ul, ol { margin: .7rem 0 .9rem; padding-left: 1.35rem; }
+li { margin: .3rem 0; }
+
+footer {
+  margin-top: 3.2rem; padding-top: 1.2rem; border-top: 2px solid var(--ink);
+  font-size: .8rem; line-height: 1.8; color: var(--ink-3);
+}
+footer a { color: var(--ink-2); border-bottom: 1px solid var(--rule); white-space: nowrap; }
+@media (max-width: 40rem) {
+  body { padding: 2.4rem 1.15rem 4rem; font-size: 14px; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+<a class="back" href="../index.html">← 学习笔记</a>
+
+<div class="kicker">系统设计 · 微服务可靠性</div>
+<h1>微服务中的幂等性</h1>
+<p class="dek">网络不可靠，重试是常态。幂等不是「代码写得干净」，而是让重复请求在副作用上等于没发生——而且第二次调用还得返回和第一次一样的结果。</p>
+<div class="meta">主题：<b>幂等 / Exactly-Once / 去重 / CAS</b> · 约 5 分钟</div>
+
+<main>
+<section>
+<h2><span class="num">01</span>定义：多次执行，效果等于一次</h2>
+<p><strong>幂等</strong>——对同一个操作执行一次和执行多次，产生的效果（副作用）一样。</p>
+<p>为什么在分布式系统里它不是可选项：</p>
+<ul>
+<li>请求发出去了，响应超时了——<strong>请求到底执行了没有，不知道</strong>；</li>
+<li>消息队列重复投递（Kafka rebalance 导致 offset 回退）；</li>
+<li>用户手抖双击了「支付」；</li>
+<li>负载均衡器自动重试。</li>
+</ul>
+<p>下游不幂等，重试就变成<strong>重复扣款、重复下单、重复发货</strong>。这不是 bug，是灾难。</p>
+</section>
+
+<section>
+<h2><span class="num">02</span>Exactly-Once 的真相：拆给两端做</h2>
+<p><strong>Exactly-Once 语义在分布式系统中不可能直接实现</strong>（FLP 不可能性推论）。工程上的做法是把它拆开：<strong>上游负责「不丢」，下游负责「不重」</strong>，两者合起来达到 Exactly-Once 的<em>效果</em>。</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>层</th><th>职责</th><th>实现</th></tr></thead>
+<tbody>
+<tr><td><strong>上游（发送方）</strong></td><td><strong>At-Least-Once</strong>：至少发一次，允许重复</td><td>超时重试、持久化消息（WAL、Outbox）、ACK 确认</td></tr>
+<tr><td><strong>下游（接收方）</strong></td><td><strong>At-Most-Once Processing</strong>：同一业务操作最多执行一次</td><td>幂等键去重、条件写入、绝对值写入</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout idea">
+<span class="label">这句话值得背下来</span>
+<p>「上游不丢，下游不重」——所以幂等设计从来不是接收方一个人的事，它依赖上游把重试做得可控，也依赖下游把状态收敛。</p>
+</div>
+</section>
+
+<section>
+<h2><span class="num">03</span>策略一：用绝对值，而不是增量</h2>
+<p>写操作不用「加」而用「设」：<code>balance += 100</code> 换成 <code>balance = 1100</code>。执行多少次，结果都一样，天然幂等。</p>
+<p><strong>适用</strong>：状态机更新（<code>SET status = 'SHIPPED'</code>）、用户信息覆盖写、ES 的 <code>upsert</code>（以 <code>_id</code> 为主键天然覆盖）、DynamoDB 的 <code>PutItem</code>。</p>
+<p><strong>局限</strong>：很多业务本质是增量（扣库存、累积分）；而且「读—算—写」之间有并发竞争，必须配乐观锁才能安全。</p>
+</section>
+
+<section>
+<h2><span class="num">04</span>策略二：幂等键去重</h2>
+<p>每个请求带一个全局唯一的 <code>idempotency_key</code>（或 <code>message_id</code>、<code>request_id</code>）。下游处理前先查这个 key 是否处理过；处理过就直接返回上次的结果。</p>
+<div class="callout">
+<span class="label">关键</span>
+<p><strong>检查和业务逻辑必须在同一个事务里。</strong> 先查后写但不在同一事务，就是 check-then-act 竞态——两个并发请求会同时通过检查，然后都执行。</p>
+</div>
+
+<h3>变体 A：数据库唯一约束（最常用）</h3>
+<pre><code><span class="c"># 在同一个事务里：先插幂等记录，再执行业务</span>
+try:
+    with db.transaction():
+        db.execute("INSERT INTO processed_messages (message_id) VALUES (%s)", [msg_id])
+        <span class="c"># message_id 已存在 → 唯一约束异常 → 事务回滚 → 跳过处理</span>
+        process_business_logic(message)
+except UniqueViolationError:
+    log.info(f"Message {msg_id} already processed, skipping")
+    return_previous_result(msg_id)</code></pre>
+
+<h3>变体 B：条件写入 + TTL（以 DynamoDB 为例）</h3>
+<pre><code>table.put_item(
+    Item={
+        'idempotency_key': f'pay-{order_id}',
+        'result': json.dumps(result),
+        'ttl': int(time.time()) + 86400,   <span class="c"># 24h 后自动清理</span>
+    },
+    ConditionExpression='attribute_not_exists(idempotency_key)'
+)
+<span class="c"># key 已存在 → ConditionCheckFailedException → 跳过</span></code></pre>
+</section>
+
+<section>
+<h2><span class="num">05</span>策略三：乐观锁 / 版本号</h2>
+<p>每次写入都附带前置条件：版本号没变才允许改。改不到就说明被人抢先了，交由上层重试。</p>
+<pre><code>UPDATE orders
+SET status = 'PAID', version = version + 1
+WHERE order_id = 'order-123' AND version = 5;
+<span class="c">-- version 已不是 5 → 影响行数 = 0 → 本次更新失败</span></code></pre>
+<p>它不防止重复执行，但防止<strong>并发覆盖</strong>；和幂等键配合，一个管「重复」，一个管「并发」。</p>
+</section>
+
+<section>
+<h2><span class="num">06</span>四个常见陷阱</h2>
+
+<h3>① 幂等键过早失效</h3>
+<p>TTL 设 5 分钟，而上游重试间隔可能长达几小时。TTL 必须覆盖上游<strong>最大重试窗口</strong>，通常 24–72 小时。</p>
+
+<h3>② 幂等键选错</h3>
+<pre><code><span class="bad">❌</span> 用 UUID 做幂等键：每次重试都生成新的，等于没去重
+idempotency_key = str(uuid.uuid4())
+
+<span class="c">✅</span> 用业务标识：同一笔订单的支付请求永远同一个 key
+idempotency_key = f"pay-{order_id}"</code></pre>
+
+<h3>③ 只考虑成功路径</h3>
+<p>第一次执行失败（比如 DB 超时）时，幂等记录是否已经被写入？如果写了，后续所有重试都会被跳过，请求就永久丢失了。<strong>只在业务成功后才标记已处理，或与业务在同一事务提交。</strong></p>
+
+<h3>④ 返回值不一致</h3>
+<p>幂等不只是「不重复执行」，还包括「返回一样的结果」。第一次返回 <code>{"status":"success","transaction_id":"txn-456"}</code>，第二次也该返回它，而不是 <code>{"status":"duplicate"}</code>——否则调用方会以为自己扑空了。</p>
+</section>
+
+<section>
+<h2><span class="num">07</span>收束</h2>
+<blockquote>
+<p>幂等 = 副作用不重复 ＋ 返回结果一致。</p>
+</blockquote>
+<p>落地顺序建议：先判断能不能用<strong>绝对值写</strong>（最便宜），不行再上<strong>幂等键 + 唯一约束</strong>（最通用），并发敏感的再叠<strong>乐观锁</strong>。写完别忘了问一句：<strong>幂等记录和业务状态，是不是同一个事务？</strong></p>
+</section>
+</main>
+
+<footer>
+<p>相关：<a href="design-pattern.html">常用设计模式</a>（DynamoDB Conditional Write、Outbox）· <a href="geo-replication.html">Geo Replication</a>（Debezium 的覆盖写幂等案例）· <a href="../index.html">返回索引</a></p>
+</footer>
+</div>
+</body>
+</html>

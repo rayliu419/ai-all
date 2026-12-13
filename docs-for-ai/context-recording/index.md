@@ -10,7 +10,7 @@
 
 ## 关联产出
 
-- `docs/use-llm/context-recording.md` / `.html` — 方法论笔记
+- `docs/use-llm/context-recording.md` / `.html` — 方法论笔记（2026-12-13 已删除）
 - `AGENTS.md` — 本 repo 落地协议（特化部分；通用协议在全局 `~/.pi/agent/AGENTS.md`）
 - `CONTEXT.md` — 本 repo 背景（5 节）
 - `.claude/skills/recall-memory/` — recall skill（自动触发回忆）

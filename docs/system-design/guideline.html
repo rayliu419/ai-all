@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>系统设计面试的推进流程</title>
+<style>
+/* 纸墨体系：paper / wash / ink / rule / seal。seal 标「这一步必须产出什么」。 */
+:root {
+  --paper: #F7FAF7; --wash: #EFF3EF;
+  --ink: #17251C; --ink-2: #4A5C50; --ink-3: #63756A;
+  --rule: #C9D6CC; --seal: #A83E1E; --seal-wash: #FBF1EC;
+  --green: #2F6B4F; --green-wash: #E8F5EC;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  --serif: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", monospace;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--paper); color: var(--ink);
+  font-family: var(--sans); font-size: 15px; line-height: 1.85;
+  padding: 3.5rem 2rem 6rem; -webkit-font-smoothing: antialiased;
+}
+.page { max-width: 44rem; margin: 0 auto; }
+a { color: var(--ink); text-decoration: none; }
+a:hover { text-decoration: underline; text-decoration-color: var(--seal); text-underline-offset: 3px; }
+.back { display: inline-block; font-size: .78rem; color: var(--ink-3); margin-bottom: 2.2rem; letter-spacing: .02em; }
+.back:hover { color: var(--ink); }
+
+.kicker { font-size: .7rem; letter-spacing: .18em; color: var(--seal); text-transform: uppercase; font-weight: 600; }
+h1 {
+  font-family: var(--serif); font-size: clamp(1.7rem, 4vw, 2.25rem);
+  font-weight: 600; line-height: 1.25; margin-top: .7rem; letter-spacing: .01em;
+}
+.dek {
+  font-family: var(--serif); font-size: 1.05rem; line-height: 1.8;
+  color: var(--ink-2); margin-top: .85rem; text-wrap: pretty;
+}
+.meta {
+  margin-top: 1.3rem; padding: .8rem 0 0; border-top: 1px solid var(--rule);
+  font-size: .76rem; color: var(--ink-3);
+}
+.meta b { color: var(--ink-2); font-weight: 500; }
+
+main { margin-top: .6rem; }
+h2 {
+  font-family: var(--serif); font-size: 1.4rem; font-weight: 600;
+  line-height: 1.4; margin: 2.8rem 0 .8rem; padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+}
+h2 .num { font-family: var(--mono); font-size: .74rem; color: var(--seal); margin-right: .7rem; vertical-align: .28em; }
+h3 { font-size: 1rem; margin: 1.7rem 0 .4rem; color: var(--green); }
+p { margin: .85rem 0; }
+strong { font-weight: 600; color: var(--ink); }
+code {
+  font-family: var(--mono); font-size: .86em; background: var(--wash);
+  border: 1px solid var(--rule); border-radius: 3px; padding: .05em .35em; color: var(--green);
+}
+blockquote {
+  margin: 1.6rem 0; padding: .1rem 0 .1rem 1.3rem; border-left: 2px solid var(--seal);
+  font-family: var(--serif); font-size: 1.05rem; line-height: 1.8;
+}
+.callout { margin: 1.6rem 0; padding: .95rem 1.15rem 1rem; background: var(--seal-wash); border-left: 3px solid var(--seal); }
+.callout .label { display: block; font-size: .66rem; letter-spacing: .16em; color: var(--seal); font-weight: 600; margin-bottom: .35rem; }
+.callout p { margin: .3rem 0; font-size: .94rem; }
+.callout.idea { background: var(--green-wash); border-left-color: var(--green); }
+.callout.idea .label { color: var(--green); }
+.table-wrap { margin: 1.3rem 0; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .88rem; line-height: 1.7; }
+th, td { text-align: left; padding: .5rem .65rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { background: var(--wash); font-weight: 600; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
+tr:last-child td { border-bottom: 1px solid var(--ink); }
+ul, ol { margin: .7rem 0 .9rem; padding-left: 1.35rem; }
+li { margin: .3rem 0; }
+.out { margin: .4rem 0 0; padding: .55rem .8rem; background: var(--green-wash); border-left: 2px solid var(--green); font-size: .86rem; color: var(--ink-2); }
+.out b { color: var(--green); font-weight: 600; }
+
+footer {
+  margin-top: 3.2rem; padding-top: 1.2rem; border-top: 2px solid var(--ink);
+  font-size: .8rem; line-height: 1.8; color: var(--ink-3);
+}
+footer a { color: var(--ink-2); border-bottom: 1px solid var(--rule); white-space: nowrap; }
+@media (max-width: 40rem) {
+  body { padding: 2.4rem 1.15rem 4rem; font-size: 14px; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+<a class="back" href="../index.html">← 学习笔记</a>
+
+<div class="kicker">系统设计 · 方法与流程</div>
+<h1>系统设计面试的推进流程</h1>
+<p class="dek">四步：理解范围 → 高层设计 → 深挖取舍 → 收尾。每一步都得落一个具体产出。</p>
+<div class="meta">主题：<b>范围 / 估算 / API / trade-off</b> · 约 2 分钟</div>
+
+<main>
+<section>
+<h2><span class="num">01</span>理解问题与设计范围</h2>
+<p>先理清：要设计什么、主要功能需求有哪些。把<strong>要讨论的特性列表列出来并达成一致</strong>——时间有限，不先说清楚范围，后面一定跑偏。</p>
+<p>然后讨论非功能性需求，把重点收在<strong>性能</strong>和<strong>规模可扩展性</strong>上。这两项都要做估算：数据规模会直接决定方案。估算很重要，自己设计真实系统时也一样笨办法照做。</p>
+<div class="out"><b>本步产出</b>：feature 列表 · scalability · capacity</div>
+</section>
+
+<section>
+<h2><span class="num">02</span>High level design</h2>
+<p>基于前面的特性分析，基本能抽出需要哪些 API：输入、输出是什么。注意不一定都是 API——也可能是 S3 交互这类接口。</p>
+<p>接着画<strong>微服务拆分与部署图</strong>：几个服务、彼此怎么交互。再定数据模型——包括访问模式、读写比例、一致性要求，以及选什么库、建什么索引。</p>
+<div class="out"><b>本步产出</b>：API design · 高层设计图（实际上就是微服务图）· data model 与 schema</div>
+</section>
+
+<section>
+<h2><span class="num">03</span>Deep dive：把取舍摊开</h2>
+<p>挑最可能出问题的地方深挖。做法是固定的四拍：</p>
+<ol>
+<li><strong>说清问题</strong>：到底是哪个点在痛（热点写、跨服务一致性、冷启动…）。</li>
+<li><strong>至少给两个方案</strong>：一个方案不叫取舍，叫坚持。</li>
+<li><strong>讨论 trade-off</strong>：各自的代价是什么，在什么规模/负载下翻转。</li>
+<li><strong>选一个并讲透</strong>：说明为什么是它，以及什么条件下会换。</li>
+</ol>
+<div class="callout idea">
+<span class="label">这一节真正被评的是</span>
+<p>不是你知道多少组件，而是你能不能<strong>带条件地做决定</strong>——「在这个量级选 A，超过那个量级该换 B」比「A 更好」有说服力得多。</p>
+</div>
+</section>
+
+<section>
+<h2><span class="num">04</span>Wrap：收束</h2>
+<p>用一两句话总结整体方案：核心链路、关键取舍、已知的薄弱点与下一步。把「还没解决什么」说清楚，比假装面面俱到更可信。</p>
+<div class="out"><b>本步产出</b>：一段能被复述的方案摘要 + 遗留风险</div>
+</section>
+
+<section>
+<h2><span class="num">05</span>一句话</h2>
+<blockquote>
+<p>每一步都问一句：这一步的产出是什么？答不上来，说明这步在闲聊。</p>
+</blockquote>
+<p>这套流程不只用于面试。真实系统设计卡住时，多半是跳过了第 01 步的估算，或者第 03 步只有一个方案。</p>
+</section>
+</main>
+
+<footer>
+<p>相关：<a href="production-readiness-review.html">Production Readiness Review</a>（上线前检查）· <a href="data-store-selection.html">数据存储选型</a>· <a href="../index.html">返回索引</a></p>
+</footer>
+</div>
+</body>
+</html>

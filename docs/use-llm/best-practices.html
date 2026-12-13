@@ -5,345 +5,251 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>使用 LLM 的 Best Practice</title>
 <style>
-  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: #f5faf6;
-    color: #2d3a31;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
-    font-size: 13px;
-    line-height: 1.45;
-  }
+/* 纸墨体系：paper / wash / ink / rule / seal。seal 标「判据与取舍」，
+   绿色标「可执行的做法」。 */
+:root {
+  --paper: #F7FAF7; --wash: #EFF3EF;
+  --ink: #17251C; --ink-2: #4A5C50; --ink-3: #63756A;
+  --rule: #C9D6CC; --seal: #A83E1E; --seal-wash: #FBF1EC;
+  --green: #2F6B4F; --green-wash: #E8F5EC;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  --serif: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", monospace;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--paper); color: var(--ink);
+  font-family: var(--sans); font-size: 15px; line-height: 1.85;
+  padding: 3.5rem 2rem 6rem; -webkit-font-smoothing: antialiased;
+}
+.page { max-width: 44rem; margin: 0 auto; }
+a { color: var(--ink); text-decoration: none; }
+a:hover { text-decoration: underline; text-decoration-color: var(--seal); text-underline-offset: 3px; }
+.back { display: inline-block; font-size: .78rem; color: var(--ink-3); margin-bottom: 2.2rem; letter-spacing: .02em; }
+.back:hover { color: var(--ink); }
 
-  /* layout */
-  .page-layout {
-    margin: 0 auto;
-    padding: 28px 20px;
-    max-width: 880px;
-  }
-  .content { min-width: 0; }
+.kicker { font-size: .7rem; letter-spacing: .18em; color: var(--seal); text-transform: uppercase; font-weight: 600; }
+h1 {
+  font-family: var(--serif); font-size: clamp(1.7rem, 4vw, 2.25rem);
+  font-weight: 600; line-height: 1.25; margin-top: .7rem; letter-spacing: .01em;
+}
+.dek {
+  font-family: var(--serif); font-size: 1.05rem; line-height: 1.8;
+  color: var(--ink-2); margin-top: .85rem; text-wrap: pretty;
+}
+.meta {
+  margin-top: 1.3rem; padding: .8rem 0 0; border-top: 1px solid var(--rule);
+  font-size: .76rem; color: var(--ink-3);
+}
+.meta b { color: var(--ink-2); font-weight: 500; }
 
-  /* typography */
-  h1 { font-size: 1.35em; margin: 0 0 10px; color: #1a3a24; border-bottom: 2px solid #c3dbcc; padding-bottom: 5px; }
-  h2 { font-size: 1.2em; margin: 16px 0 8px; color: #1f4a2e; }
-  h3 { font-size: 1.02em; margin: 12px 0 6px; color: #245a36; }
-  h4 { font-size: 0.95em; margin: 10px 0 5px; color: #2a6a3e; }
-  p { margin: 6px 0; }
-  ul, ol { padding-left: 20px; margin: 4px 0; }
-  li { margin: 2px 0; }
-  li > ul { margin: 2px 0; }
+main { margin-top: .6rem; }
+h2 {
+  font-family: var(--serif); font-size: 1.4rem; font-weight: 600;
+  line-height: 1.4; margin: 2.8rem 0 .8rem; padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+}
+h2 .num { font-family: var(--mono); font-size: .74rem; color: var(--seal); margin-right: .7rem; vertical-align: .28em; }
+h3 { font-size: 1rem; margin: 1.7rem 0 .4rem; color: var(--green); }
+p { margin: .85rem 0; }
+strong { font-weight: 600; color: var(--ink); }
+code {
+  font-family: var(--mono); font-size: .86em; background: var(--wash);
+  border: 1px solid var(--rule); border-radius: 3px; padding: .05em .35em; color: var(--green);
+}
+pre {
+  margin: 1.1rem 0; padding: .95rem 1.15rem; background: #F1F6F2;
+  border: 1px solid var(--rule); overflow-x: auto;
+  font-family: var(--mono); font-size: .78rem; line-height: 1.8;
+}
+pre code { background: none; border: none; padding: 0; color: var(--ink); }
+blockquote {
+  margin: 1.6rem 0; padding: .1rem 0 .1rem 1.3rem; border-left: 2px solid var(--seal);
+  font-family: var(--serif); font-size: 1.05rem; line-height: 1.8;
+}
+.callout { margin: 1.6rem 0; padding: .95rem 1.15rem 1rem; background: var(--seal-wash); border-left: 3px solid var(--seal); }
+.callout .label { display: block; font-size: .66rem; letter-spacing: .16em; color: var(--seal); font-weight: 600; margin-bottom: .35rem; }
+.callout p { margin: .3rem 0; font-size: .94rem; }
+.callout.idea { background: var(--green-wash); border-left-color: var(--green); }
+.callout.idea .label { color: var(--green); }
+.table-wrap { margin: 1.3rem 0; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .88rem; line-height: 1.7; }
+th, td { text-align: left; padding: .5rem .65rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { background: var(--wash); font-weight: 600; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
+tr:last-child td { border-bottom: 1px solid var(--ink); }
+th:first-child, td:first-child { white-space: nowrap; }
+ul, ol { margin: .7rem 0 .9rem; padding-left: 1.35rem; }
+li { margin: .3rem 0; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--rule); border: 1px solid var(--rule); margin: 1.4rem 0; }
+.two > div { background: var(--paper); padding: .9rem 1rem 1rem; }
+.two h4 { font-size: .8rem; letter-spacing: .12em; margin-bottom: .45rem; }
+.two h4.bad { color: var(--seal); }
+.two h4.good { color: var(--green); }
+.two p { margin: .3rem 0; font-size: .85rem; line-height: 1.75; color: var(--ink-2); }
+.two code { font-size: .82em; }
 
-  /* cards */
-  .card {
-    background: #e8f5ec;
-    border: 1px solid #c3dbcc;
-    border-radius: 8px;
-    padding: 12px 16px;
-    margin: 10px 0;
-  }
-  .card.warm {
-    background: #fdf6ec;
-    border-color: #e6d5b8;
-  }
-
-  /* toc */
-  .toc {
-    background: #e8f5ec;
-    border: 1px solid #c3dbcc;
-    border-radius: 8px;
-    padding: 12px 16px;
-  }
-  .toc-title { font-weight: 600; color: #1a3a24; font-size: 1em; margin-bottom: 6px; }
-  .toc > ol { margin: 8px 0 0 22px; list-style: none; counter-reset: toc; padding: 0; }
-  .toc > ol > li { counter-increment: toc; margin: 4px 0; }
-  .toc > ol > li::before { content: counter(toc) ". "; font-weight: 600; color: #1a4a2e; }
-  .toc a { color: #236b3e; text-decoration: none; font-size: 0.92em; }
-  .toc a:hover { text-decoration: underline; color: #1a4a2e; }
-
-  strong { color: #1a4a2a; }
-  em { color: #3d6a4f; }
-  code {
-    font-size: 0.88em;
-    background: #e2efe5;
-    padding: 1px 5px;
-    border-radius: 3px;
-    color: #1a4a2a;
-  }
-  pre {
-    font-size: 0.8em;
-    background: #e2efe5;
-    border: 1px solid #c3dbcc;
-    border-radius: 6px;
-    padding: 10px 14px;
-    overflow-x: auto;
-    margin: 8px 0;
-  }
-  hr { border: none; border-top: 1px solid #c3dbcc; margin: 18px 0; }
-  a { color: #1f4a2e; text-decoration: none; }
-  a:hover { text-decoration: underline; color: #2a8f4f; }
-  blockquote {
-    border-left: 3px solid #2d8f5a;
-    background: #e8f5ec;
-    padding: 6px 12px;
-    margin: 8px 0;
-    border-radius: 0 4px 4px 0;
-    color: #1a4a2e;
-    font-size: 0.95em;
-  }
-  .highlight {
-    background: #e8f5ec;
-    border-left: 4px solid #2a8f4f;
-    padding: 8px 12px;
-    margin: 10px 0;
-    font-weight: 600;
-    color: #1a4a2a;
-  }
-  .highlight.accent {
-    border-left-color: #d97706;
-    background: #fef7e6;
-    color: #7c5200;
-  }
-  table { border-collapse: collapse; width: 100%; font-size: 0.9em; margin: 8px 0; }
-  th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid #c3dbcc; vertical-align: top; }
-  th { background: #d4e8db; border-bottom: 2px solid #2a8f4f; }
-
-  /* narrow screen: collapse sidebar */
-  @media (max-width: 800px) {
-    .page-layout { padding: 16px 12px; }
-    ul, ol { padding-left: 16px; }
-  }
+footer {
+  margin-top: 3.2rem; padding-top: 1.2rem; border-top: 2px solid var(--ink);
+  font-size: .8rem; line-height: 1.8; color: var(--ink-3);
+}
+footer a { color: var(--ink-2); border-bottom: 1px solid var(--rule); white-space: nowrap; }
+@media (max-width: 40rem) {
+  body { padding: 2.4rem 1.15rem 4rem; font-size: 14px; }
+  .two { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
+<div class="page">
+<a class="back" href="../index.html">← 学习笔记</a>
 
-<div class="page-layout">
-
-<main class="content">
-<a class="back-link" href="../index.html" style="display:inline-block;margin:0 0 12px;color:#2d8a4e;text-decoration:none;font-size:0.9em;">&larr; 返回索引</a>
+<div class="kicker">使用 LLM · 实践清单</div>
 <h1>使用 LLM 的 Best Practice</h1>
+<p class="dek">提示词没有过时，但真正改变输出质量的是 skill 和工具描述；memory 别指望自动生成；能被确定性判定的约束，不要写在提示词里。</p>
+<div class="meta">主题：<b>skill / memory / ACI / 模型路由 / 硬约束</b> · 约 6 分钟</div>
 
-<div class="toc">
-  <div class="toc-title">目录</div>
-  <ol>
-    <li><a href="#goal">目标</a></li>
-    <li><a href="#prompt">重新审视 Prompt Engineering</a></li>
-    <li><a href="#memory">Memory：自动化生成与触发效果不好</a></li>
-    <li><a href="#domain">积累 Domain 工具和知识库</a></li>
-    <li><a href="#script">脚本自动化降 cost</a></li>
-    <li><a href="#onboard">进入新领域三步：打通 → 说明 → 积累</a></li>
-    <li><a href="#routing">按任务强度路由模型</a></li>
-    <li><a href="#hardrule">Hard rule：用代码而不是 prompt 约束</a></li>
-  </ol>
-</div>
-
-<div class="card" style="text-align:center; border:2px solid #d97706;">
-  <p><strong>记录用 LLM 的 best practice。</strong></p>
-</div>
-
-<hr>
-
-<!-- ============ GOAL ============ -->
-<h2 id="goal">目标</h2>
-<p>记录用 LLM 的 best practice。</p>
-
-<hr>
-
-<!-- ============ PROMPT ENGINEERING ============ -->
-<h2 id="prompt">重新审视 Prompt Engineering</h2>
-
-<div class="highlight">
-  <p>提示词的表达依然还是很有用。</p>
-</div>
-
+<main>
+<section>
+<h2><span class="num">01</span>提示词工程仍然有用，但重心在 skill</h2>
+<p>先说结论：<strong>提示词的表达依然很有用</strong>。两个具体证据——</p>
 <ul>
-  <li><strong>grill skill</strong>：很短的提示词，效果很好（似乎在某些场景下尤其有效）。</li>
-  <li><strong>AGENTS.md 里的 incident 标准模版</strong>，大幅提高了回答的层次性和合理性：
-    <ul>
-      <li>summary</li>
-      <li>root cause</li>
-      <li>chain</li>
-      <li>actions</li>
-    </ul>
-  </li>
-  <li>从这点来看，<strong>一些比较常见的任务，还是应该寻找好的 skills</strong>，这些 skills 会很大程度地改变 LLM 的回答质量。
-    <ul>
-      <li>可以认为改变了 LLM 的思维方法和习惯。</li>
-    </ul>
-  </li>
-  <li>需要一个「阅读仓库」的 skill；自己随意写的还是效果不好。
-    <ul>
-      <li>类似 GPT6，会给出很多无关细节的内容。</li>
-      <li>好的阅读 skill 应能给出：
-        <ul>
-          <li>high level</li>
-          <li>concrete workflow</li>
-        </ul>
-      </li>
-    </ul>
-  </li>
+<li><strong>grill 这类 skill</strong>：提示词很短，效果却很好；</li>
+<li><strong><code>AGENTS.md</code> 里的 incident 标准模板</strong>：规定输出必须按 summary → root cause → chain → actions 写，回答的层次性和合理性明显提升。</li>
 </ul>
+<p>真正起作用的是「<strong>固定了回答的结构</strong>」，不是篇幅。所以更划算的投入是：常见任务去找现成的、质量好的 skill——<strong>skill 改的是模型的思维方法和习惯</strong>，比每次手写提示词稳定得多。</p>
+<p>反过来也有教训：需要一个「阅读仓库」的 skill，自己随手写的效果不好——模型会给出大量无关细节，也不分会标出 high level 的骨架和 concrete workflow 的步骤。</p>
+</section>
 
-<hr>
-
-<!-- ============ MEMORY ============ -->
-<h2 id="memory">Memory：自动化生成与触发效果不好</h2>
-
-<div class="card warm">
-  <p><strong>自动化的 memory 生成和触发效果不好。</strong></p>
-</div>
-
+<section>
+<h2><span class="num">02</span>Memory：别指望自动生成和自动触发</h2>
+<p>实测下来，<strong>自动化的 memory 生成与触发效果不好</strong>。替代方案是老实开一个 <code>docs-for-ai/</code> 文件夹：对一个可能偏长程的任务，把相关资料、背景、进展记进去。</p>
 <ul>
-  <li>替代方式：使用一个 <code>docs-for-ai</code> 文件夹，对某个可能偏长程的任务记录相关资料。</li>
-  <li>目录结构暂时还不是很完美，需要迭代演进。</li>
-  <li>在继续任务时，<strong>手动触发</strong> LLM 阅读相关的文件夹资料。</li>
+<li>目录结构还不完美，需要迭代演进；</li>
+<li>继续任务时<strong>手动触发</strong> LLM 去读对应文件夹——自动触发不可靠，手动虽然笨但确定。</li>
 </ul>
+</section>
 
-<hr>
-
-<!-- ============ DOMAIN ============ -->
-<h2 id="domain">积累 Domain 工具和知识库</h2>
-
-<ul>
-  <li>example：<code>couwatch</code> = checkout 服务的 skill：查 log 用什么 label 过滤、查 metrics 用什么 label 查什么内容、不同故障的 SOP。</li>
-  <li>skill 结构：<code>SKILL.md</code>（工作流 + 导航）+ <code>reference/</code>（label 含义、SOP，按域拆分）+ <code>scripts/</code>（确定性脚本）。</li>
-</ul>
-
-<pre>
-couwatch/
-├── SKILL.md        # 工作流 + 导航
-├── reference/      # label 含义、SOP（按域拆分）
-└── scripts/        # 确定性脚本（LLM 调用，只有输出进上下文）
-</pre>
-
-<hr>
-
-<!-- ============ SCRIPT ============ -->
-<h2 id="script">脚本自动化降 cost</h2>
-
-<ul>
-  <li><strong>原理</strong>：确定性操作用脚本，LLM 只调用 + 看输出，不重新生成代码。</li>
-  <li><strong>落地</strong>：手工重复 &gt;1 次的操作 → 写成确定性脚本；脚本被多 task 复用 → 提升为 skill。</li>
-  <li><strong>约定</strong>：单文件、stdlib、CLI 长选项、TTY / 管道友好（见 CLI 工具约定）。</li>
-</ul>
-
-<hr>
-
-<!-- ============ ONBOARD ============ -->
-<h2 id="onboard">进入新领域三步：打通 → 说明 → 积累</h2>
-
-<h3 id="connect">打通（connect）</h3>
-<ul>
-  <li>用 MCP 把数据源 / tool 接进来；MCP = AI 的「USB-C 口」。</li>
-  <li>三个 primitive：
-    <ul>
-      <li><code>tools</code> —— 执行动作</li>
-      <li><code>resources</code> —— 提供上下文数据</li>
-      <li><code>prompts</code> —— 交互模板</li>
-    </ul>
-  </li>
-  <li>落地：本地优先 stdio server，远程用 streamable HTTP；接完只算「连得上」。</li>
-</ul>
-
-<h3 id="explain">说明（explain）</h3>
-<ul>
-  <li>打通解决连通，还要告诉 AI「怎么用、何时用哪个」= <strong>ACI（agent-computer interface）</strong>。</li>
-  <li>像写 docstring 一样写 tool：参数名 / 描述清晰、写明与其他 tool 的边界、给 example usage。</li>
-  <li>衡量：人若无法判断该用哪个 tool，AI 更做不到 → 精简工具集、消除歧义。</li>
-</ul>
-
-<p>ACI：好 / 坏 tool 描述对比（enrich）：</p>
+<section>
+<h2><span class="num">03</span>积累 domain 工具与知识库</h2>
+<p>例子：<code>couwatch</code> —— 一个针对 checkout 服务的 skill。它记的是这个领域的操作知识：查 log 用哪个 label 过滤、查 metrics 用什么 label 看什么内容、不同故障对应哪套 SOP。</p>
+<p>这类 skill 的结构很固定：</p>
+<div class="table-wrap">
 <table>
-  <thead>
-    <tr>
-      <th style="width:14%;"></th>
-      <th>坏（模糊）</th>
-      <th>好（清晰）</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>描述</strong></td><td>「获取数据」</td><td>「按 label 查 metrics；当需要看 checkout 的 QPS / 延迟 / 错误率时用」</td></tr>
-    <tr><td><strong>参数</strong></td><td><code>data</code></td><td><code>metric</code>（指标名）、<code>labels</code>（过滤）、<code>time_range</code>（时间窗）</td></tr>
-    <tr><td><strong>边界</strong></td><td>没写</td><td>「查日志用 <code>query_logs</code>，别用这个」</td></tr>
-  </tbody>
+<thead><tr><th>层</th><th>放什么</th></tr></thead>
+<tbody>
+<tr><td><code>SKILL.md</code></td><td>工作流 + 导航：先做什么、按什么顺序、遇到分支去哪找</td></tr>
+<tr><td><code>reference/</code></td><td>领域知识：label 含义、SOP，按域拆分，按需检索</td></tr>
+<tr><td><code>scripts/</code></td><td>确定性脚本：查日志、拉指标、生成报告</td></tr>
+</tbody>
 </table>
+</div>
+<p>三层各司其职：导航告诉 AI「怎么走」，reference 告诉它「这是什么意思」，scripts 让它「别现场写代码」。</p>
+</section>
 
-<h3 id="accumulate">积累（accumulate）</h3>
+<section>
+<h2><span class="num">04</span>用脚本自动化降 cost</h2>
+<p><strong>原理</strong>：确定性操作交给脚本，LLM 只负责调用和看输出，不重新生成代码。</p>
+<p><strong>落地</strong>：手工重复超过 1 次的操作 → 写成确定性脚本；脚本被多个 task 复用 → 提升为 skill。</p>
+<p><strong>约定</strong>：单文件、只用 stdlib、CLI 长选项、对 TTY 与管道都友好。这几条决定了脚本能不能被 agent 无脑调用。</p>
+<div class="callout idea">
+<span class="label">判据</span>
+<p>一件事你做了第二遍，就该有脚本；同一个脚本被第二个任务用到，就该升成 skill。</p>
+</div>
+</section>
+
+<section>
+<h2><span class="num">05</span>进入新领域三步：打通 → 说明 → 积累</h2>
+
+<h3>打通（connect）</h3>
+<p>用 MCP 把数据源和 tool 接进来。MCP 相当于 <strong>AI 的「USB-C 口」</strong>，三个 primitive 分工明确：</p>
 <ul>
-  <li>逐步积累 skill / 知识库 + example 经验；触发以<strong>手动为主</strong>。</li>
-  <li>用少数 canonical example（few-shot）而非穷举规则；edge case 用 "old patterns" 折叠，不塞主路径。</li>
-  <li>反馈闭环：<code>validator → 改 → 再验</code>，写进 skill 的 workflow。</li>
+<li><code>tools</code>：执行动作；</li>
+<li><code>resources</code>：提供上下文数据；</li>
+<li><code>prompts</code>：交互模板。</li>
 </ul>
+<p>落地：本地优先 stdio server，远程用 streamable HTTP。但接完只算「连得上」，不等于能用。</p>
 
-<hr>
+<h3>说明（explain）</h3>
+<p>连通之后要告诉 AI <strong>怎么用、何时用哪个</strong>，这就是 ACI（agent-computer interface）。写法上<strong>像写 docstring 一样写 tool</strong>：参数名与描述清晰、写明与其他 tool 的边界、给 example usage。</p>
 
-<!-- ============ ROUTING ============ -->
-<h2 id="routing">按任务强度路由模型</h2>
+<h3>一个判据</h3>
+<p>衡量标准很朴素：<strong>人如果判断不出该用哪个 tool，AI 更做不到。</strong> 所以工具集的正确动作通常是精简和消歧，而不是继续加。</p>
 
-<p>模型已分化：贵的模型慢且贵，不适合 incident 或要求响应快的需求。所以要<strong>人为判断任务强度，综合使用</strong>（而非一个模型打天下）：</p>
-
-<ul>
-  <li><strong>强模型</strong>（gpt6 / opus5.5 max 等，极贵）→ 复杂问题分析、设计。</li>
-  <li><strong>flash 类模型</strong> → 执行（直接写代码），快且便宜。</li>
-</ul>
-
-<p>一个任务可以<strong>组合</strong>：强模型出方案 / 设计 → flash 执行。</p>
-
-<p>模型路由决策表（enrich）：</p>
-<table>
-  <thead>
-    <tr>
-      <th>任务强度</th>
-      <th>用什么模型</th>
-      <th>典型场景</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>复杂分析 / 设计</strong></td><td>gpt6 / opus5.5 max 等（极贵、慢）</td><td>架构设计、复杂问题分析</td></tr>
-    <tr><td><strong>执行</strong></td><td>flash 类（快、便宜）</td><td>直接写代码、incident 快速响应</td></tr>
-  </tbody>
-</table>
-
-<hr>
-
-<!-- ============ HARD RULE ============ -->
-<h2 id="hardrule">Hard rule：用代码而不是 prompt 约束</h2>
-
-<div class="highlight accent">
-  <p>能被确定性判定的约束，就不该写在 prompt 里 —— 写成代码。</p>
+<div class="two">
+<div>
+<h4 class="bad">坏的工具描述</h4>
+<p><code>search(query)</code></p>
+<p>不说搜什么数据集、返回什么字段、和 <code>list</code> 有什么区别，也不知道 query 是自然语言还是过滤表达式——AI 只能靠猜。</p>
+</div>
+<div>
+<h4 class="good">好的工具描述</h4>
+<p><code>search_orders(customer_id, status, since, limit)</code></p>
+<p>按客户 + 状态 + 时间过滤；返回 <code>{id, amount, status}</code>；不返回明细行，明细用 <code>get_order_lines</code>。参数名自解释，边界写在描述里。</p>
+</div>
 </div>
 
+<h3>积累（accumulate）</h3>
+<p>逐步积累 skill、知识库和 example 经验，触发以手动为主（理由见第 02 节）。</p>
 <ul>
-  <li><strong>软约束（prompt）</strong>：靠模型每次自觉遵守，会漂移、会被上下文稀释。</li>
-  <li><strong>硬约束（代码）</strong>：执行路径唯一、可验证、可回归。</li>
+<li>用<strong>少量 canonical example</strong>（few-shot）而不是穷举规则；</li>
+<li>edge case 折叠成「old patterns」，不要塞进主路径；</li>
+<li>反馈闭环：validator → 改 → 再验，这套循环要写进 skill 的 workflow。</li>
 </ul>
+</section>
 
-<p>对照表：</p>
+<section>
+<h2><span class="num">06</span>按任务强度路由模型</h2>
+<p>模型已经分化：贵的模型又慢又贵，不适合 incident 或要求响应快的需求。所以要<strong>人为判断任务强度，综合使用</strong>，而不是一个模型打天下。</p>
+<div class="table-wrap">
 <table>
-  <thead>
-    <tr>
-      <th style="width:42%;">写在 prompt 里的“约束”</th>
-      <th>应该落到代码</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr><td>“提交信息要符合 conventional commits”</td><td><code>commit-msg</code> hook / commitlint</td></tr>
-    <tr><td>“命名和风格要统一”</td><td>lint rule（不写进 AGENTS.md）</td></tr>
-    <tr><td>“不要改 public API 签名”</td><td>测试 + CI 直接卡住</td></tr>
-    <tr><td>“每次改完记得跑测试”</td><td>stop hook / 脚本自动跑</td></tr>
-    <tr><td>“输出必须是合法 JSON”</td><td>function / tool schema + validator</td></tr>
-  </tbody>
+<thead><tr><th>任务</th><th>用谁</th><th>理由</th></tr></thead>
+<tbody>
+<tr><td>复杂问题分析、设计</td><td>强模型（gpt6 / opus5.5 max）</td><td>推理与细节；<strong>gpt6 极其注意细节</strong></td></tr>
+<tr><td>brainstorm</td><td>grok4.7</td><td>发散便宜；<strong>别用 SOTA 做 brainstorm</strong>——贵模型容易被正确答案的框架锁住</td></tr>
+<tr><td>评审</td><td>opus5.5 + gpt6</td><td>两个强模型互补，比单评审更能挑出问题</td></tr>
+<tr><td>执行（直接写代码）</td><td>flash 模型</td><td>快且便宜，把方案落成代码</td></tr>
+<tr><td>incident 响应</td><td>先 flash，必要时再升级</td><td>贵模型太慢，现场等不起</td></tr>
+</tbody>
 </table>
-
-<div class="card">
-  <p><strong>分工</strong>：prompt 管<strong>意图、取舍、上下文</strong>；代码管<strong>必须成立的事实</strong>。</p>
 </div>
+<p>一句话：<strong>强模型出方案与设计，flash 执行</strong>。另有两条经验：不要用 SOTA 模型做 brainstorm，但也不能用太差的模型——发散需要的是有见识的「够用」，不是最强。</p>
+</section>
 
-<ul>
-  <li><strong>收益</strong>：省 token、减少来回纠正、约束不随上下文增长而衰减。</li>
-  <li><strong>例外</strong>：不可判定的（风格偏好、权衡取舍）只能留在 prompt / skill，别硬编码。</li>
-</ul>
+<section>
+<h2><span class="num">07</span>Hard rule：用代码而不是 prompt 约束</h2>
+<p>软约束（prompt）靠模型每次自觉，会漂移、会被上下文稀释；硬约束（代码）执行路径唯一、可验证、可回归。</p>
+<div class="callout">
+<span class="label">判据</span>
+<p><strong>能被确定性判定的约束，就不该写在 prompt 里。</strong> 能写成 lint / CI / hook / 测试 / schema 的，都写成代码。</p>
+</div>
+<div class="table-wrap">
+<table>
+<thead><tr><th>要求</th><th>该落在哪</th></tr></thead>
+<tbody>
+<tr><td>提交信息符合 conventional commits</td><td>commit-msg hook / commitlint</td></tr>
+<tr><td>命名与风格统一</td><td>lint rule，不写进 <code>AGENTS.md</code></td></tr>
+<tr><td>不要改 public API 签名</td><td>测试 + CI 卡住</td></tr>
+<tr><td>每次改完跑测试</td><td>stop hook / 脚本自动跑，不靠模型记得</td></tr>
+<tr><td>输出必须是合法 JSON</td><td>function / tool schema + validator</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>分工</strong>：prompt 管意图、取舍、上下文；代码管必须成立的事实。收益是省 token、减少来回纠正，且约束不随上下文增长而衰减。</p>
+<p><strong>例外</strong>：不可判定的东西（风格偏好、权衡取舍）只能留在 prompt / skill 里，别硬编码成检查。</p>
+</section>
 
+<section>
+<h2><span class="num">08</span>从零造一个系统时的顺序</h2>
+<p>单独成篇：<a href="vibe-coding.html">《Vibe Coding：用 AI 造系统的六步骨架》</a>——mockup → DB → 流程图 → 命名 → 目录 → 分层。</p>
+<blockquote>
+<p>先把六个形状钉死，再让 AI 高速填充；形状必须落盘成可 diff 的文件。</p>
+</blockquote>
+</section>
 </main>
-</div>
 
+<footer>
+<p>相关：<a href="agent-trust-pyramid.html">Agent 时代的信任工程</a>（同一判据的规模化版本：把纠正编码进结构）· <a href="pstack.html">pstack</a>（把流程固化成 skill 的一整套实现）· <a href="../index.html">返回索引</a></p>
+</footer>
+</div>
 </body>
 </html>
