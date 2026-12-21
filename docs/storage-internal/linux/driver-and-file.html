@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>驱动与文件：设备文件如何接入 VFS — 存储内核</title>
+<style>
+:root{
+  --paper:#EDF0E9;
+  --panel:#E3E8DE;
+  --ink:#171D18;
+  --ink-2:#48544B;
+  --ink-3:#76837A;
+  --rule:#C3CCC1;
+  --accent:#A65A12;
+  --accent-soft:#EEDCC2;
+  --serif:"Songti SC","Noto Serif SC","Source Han Serif SC",Georgia,serif;
+  --sans:"PingFang SC","Hiragino Sans GB","Noto Sans SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --mono:"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.8}
+a{color:inherit}
+.page{max-width:1000px;margin:0 auto;padding:2rem 1.5rem 5rem}
+
+.topnav{display:flex;gap:.55rem;align-items:baseline;font-size:.82rem;color:var(--ink-3)}
+.topnav a{text-decoration:none;color:var(--ink-2);border-bottom:1px solid var(--rule)}
+.topnav a:hover{color:var(--ink);border-color:var(--accent)}
+.topnav .sep{color:var(--rule)}
+
+.doc-head{padding:1.1rem 0 1.5rem;border-bottom:1px solid var(--ink)}
+.doc-head h1{font-family:var(--serif);font-weight:600;font-size:clamp(2.4rem,6vw,3.6rem);line-height:1.05;letter-spacing:.02em;margin:.9rem 0 .8rem}
+.lede{max-width:42em;margin:0;color:var(--ink-2)}
+.refs{display:flex;gap:1rem;align-items:baseline;margin-top:1.2rem;font-size:.83rem}
+.refs-label{flex:none;font-family:var(--mono);color:var(--ink-3)}
+.refs ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.3rem 1.3rem}
+.refs li{min-width:0}
+.ref{text-decoration:none;color:var(--ink)}
+.ref-title{border-bottom:1px solid var(--rule)}
+.ref:hover .ref-title{border-color:var(--accent)}
+.ref-meta{margin-left:.5rem;font-family:var(--mono);font-size:.7rem;color:var(--ink-3)}
+
+.diagram{margin:1.6rem 0 2rem}
+.diagram-scroll{overflow-x:auto}
+.diagram svg{display:block;width:100%;min-width:760px;height:auto;border:1px solid var(--rule)}
+.diagram figcaption{margin-top:.55rem;font-size:.76rem;line-height:1.65;color:var(--ink-3)}
+.diagram svg .canvas{fill:var(--panel)}
+.diagram svg .userband{fill:#E9EDE4}
+.diagram svg .node{fill:#F7F9F4;stroke:#B6C0B5;stroke-width:1}
+.diagram svg .node-key{fill:#F7F9F4;stroke:#3B463D;stroke-width:1.1}
+.diagram svg .node-dash{fill:none;stroke:#8E9A90;stroke-width:1;stroke-dasharray:5 4}
+.diagram svg text{dominant-baseline:central}
+.diagram svg .t{font-family:var(--mono);font-size:12.5px;fill:var(--ink);text-anchor:middle}
+.diagram svg .t-cn{font-family:var(--sans);font-size:12.5px;fill:var(--ink);text-anchor:middle}
+.diagram svg .t-small{font-family:var(--sans);font-size:11px;fill:var(--ink-2);text-anchor:middle}
+.diagram svg .t-l{font-family:var(--mono);font-size:11.5px;fill:var(--ink);text-anchor:start}
+.diagram svg .t-ls{font-family:var(--sans);font-size:11px;fill:var(--ink-2);text-anchor:start}
+.diagram svg .lbl{font-family:var(--mono);font-size:11px;fill:var(--ink-3);letter-spacing:.05em}
+.diagram svg .dnote{font-family:var(--sans);font-size:11px;fill:var(--ink-3)}
+.diagram svg .arrow{stroke:#58645a;stroke-width:1.3;fill:none}
+.diagram svg .boundary{stroke:#76837A;stroke-width:1;stroke-dasharray:5 5;fill:none}
+
+.tabs{display:flex;flex-wrap:wrap;gap:0 1.7rem;border-bottom:1px solid var(--rule)}
+.tab{appearance:none;background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:.7rem 0 .55rem;font:inherit;font-size:.95rem;color:var(--ink-3);cursor:pointer}
+.tab:hover{color:var(--ink)}
+.tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+.tab:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+
+.panel{padding:1.5rem 0 0;max-width:780px;animation:panelIn .18s ease-out}
+.panel[hidden]{display:none}
+.panel:focus-visible{outline:2px solid var(--accent);outline-offset:6px}
+@keyframes panelIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.panel{animation:none}}
+
+.panel h2{font-family:var(--serif);font-size:1.35rem;font-weight:600;line-height:1.4;margin:1.4rem 0 .6rem}
+.panel h3{font-size:1rem;font-weight:600;line-height:1.5;margin:1rem 0 .2rem}
+.panel p{margin:.7rem 0}
+.panel ul.plain{margin:.7rem 0;padding-left:1.2rem}
+.panel ul.plain li{margin:.4rem 0}
+.panel ul.plain li ul{margin:.25rem 0 .35rem;padding-left:1.1rem;color:var(--ink-2)}
+code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05em .35em}
+
+.steps{list-style:none;counter-reset:step;margin:1rem 0;padding:0}
+.steps>li{counter-increment:step;position:relative;padding:0 0 0 2.3rem;margin:0 0 .85rem}
+.steps>li::before{content:counter(step,decimal-leading-zero);position:absolute;left:0;top:.1rem;font-family:var(--mono);font-size:.74rem;color:var(--accent)}
+.steps strong{color:var(--ink)}
+
+.chain{white-space:pre;overflow-x:auto;background:var(--panel);border-left:2px solid var(--accent);padding:.85rem 1rem;margin:.9rem 0;font-family:var(--mono);font-size:.74rem;line-height:1.7;color:var(--ink)}
+.chain code{background:none;padding:0;font-size:inherit}
+
+.fig{margin:0 0 1.3rem}
+.fig img{display:block;width:100%;height:auto;border:1px solid var(--rule);background:#fff}
+.fig.narrow img{max-width:760px}
+.fig figcaption{margin-top:.5rem;font-size:.78rem;color:var(--ink-3)}
+
+table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.88rem}
+th{text-align:left;font-weight:600;border-bottom:1px solid var(--ink);padding:.45rem .9rem .45rem 0}
+td{border-bottom:1px solid var(--rule);padding:.55rem .9rem .55rem 0;vertical-align:top;color:var(--ink-2)}
+td:first-child{color:var(--ink);white-space:nowrap}
+td code{white-space:normal;overflow-wrap:anywhere}
+.panel table.tight{table-layout:fixed;font-size:.8rem}
+.panel table.tight th,.panel table.tight td{padding-right:.45rem;overflow-wrap:anywhere}
+.panel table.tight td:first-child{white-space:normal}
+.panel table.tight th:nth-child(1){width:16%}
+.panel table.tight th:nth-child(2){width:20%}
+.panel table.tight th:nth-child(3){width:36%}
+.panel table.tight th:nth-child(4){width:28%}
+
+blockquote{margin:1.2rem 0;padding:.55rem .9rem;background:var(--accent-soft);border-left:2px solid var(--accent);font-size:.86rem;color:var(--ink-2)}
+blockquote p{margin:0}
+
+.note{margin:1rem 0;padding:.65rem .9rem;border-left:2px solid var(--ink-3);background:var(--panel);font-size:.86rem;color:var(--ink-2)}
+.note p{margin:0}
+.note p + p{margin-top:.35rem}
+.note strong{color:var(--ink)}
+.cite{margin:.6rem 0 0;font-size:.76rem;color:var(--ink-3);overflow-wrap:anywhere}
+.cite a{color:var(--ink-2);text-decoration-color:var(--accent)}
+
+.doc-foot{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--rule);font-size:.78rem;color:var(--ink-3)}
+.doc-foot p{margin:.2rem 0}
+
+@media (max-width:640px){
+  .page{padding:1.4rem 1.1rem 3.5rem}
+  .refs{flex-direction:column;gap:.35rem}
+  table{font-size:.82rem}
+}
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../index.html">存储内核</a><span class="sep">/</span><span>第 1 层 · Linux 底层</span>
+    </nav>
+    <h1>驱动与文件</h1>
+    <p class="lede">设备文件也是文件：VFS 用 inode 和 file 把它接进来，再由字符设备驱动的 <code>file_operations</code> 完成实际操作。下面走一遍 <code>/dev/hello</code> 的 open 分发，并说明驱动除了这组函数还要做什么。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/72E42B9BC5D14E4C9313B3E9F2AB1138/note/4D891BD100674F578BCA45C4B5A9E57B/" target="_blank" rel="noopener"><span class="ref-title">linux驱动与文件</span><span class="ref-meta">有道云笔记 · linux内核</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="reader">
+    <nav class="tabs" role="tablist" aria-label="章节">
+      <button type="button" class="tab" id="tab-device" role="tab" aria-controls="panel-device" aria-selected="true" tabindex="0">设备文件</button>
+      <button type="button" class="tab" id="tab-open" role="tab" aria-controls="panel-open" aria-selected="false" tabindex="-1">open 的分发</button>
+      <button type="button" class="tab" id="tab-register" role="tab" aria-controls="panel-register" aria-selected="false" tabindex="-1">驱动注册</button>
+      <button type="button" class="tab" id="tab-scope" role="tab" aria-controls="panel-scope" aria-selected="false" tabindex="-1">驱动不只是一组 fops</button>
+      <button type="button" class="tab" id="tab-history" role="tab" aria-controls="panel-history" aria-selected="false" tabindex="-1">原稿与 7.3</button>
+    </nav>
+
+    <!-- ============================ 设备文件 ============================ -->
+    <section class="panel" id="panel-device" role="tabpanel" aria-labelledby="tab-device" tabindex="0">
+      <h2>设备文件是什么</h2>
+      <p>在 Linux 里，设备通常通过 <code>/dev</code> 下的设备节点访问。设备文件是特殊文件（<code>S_IFCHR</code> / <code>S_IFBLK</code>），本身不保存业务数据；它把路径名和一对设备号 <code>(major, minor)</code> 关联起来：major 标识驱动或设备类别，minor 标识同类设备中的实例。</p>
+      <p>也可以手工执行 <code>mknod /dev/hello c &lt;major&gt; &lt;minor&gt;</code> 创建字符设备节点；更常见的做法是驱动注册设备后由 <code>devtmpfs</code> / <code>udev</code> 根据 <code>device_create()</code> 发出的信息自动创建。设备号的注册和节点创建是两件事。</p>
+
+      <h2>inode 上多出来的字段</h2>
+      <p>VFS 仍然用同一个 <code>struct inode</code> 表示设备文件。文件系统在创建这个特殊 inode 时调用 <code>init_special_inode()</code>，于是：</p>
+      <ul class="plain">
+        <li><strong><code>i_rdev</code></strong>：设备号 <code>(major, minor)</code>。字符设备驱动在 <code>chrdev_open()</code> 里用它到 <code>cdev_map</code> 找 <code>cdev</code>。</li>
+        <li><strong><code>i_cdev</code></strong>：找到的 <code>struct cdev</code> 会缓存在 inode 上；同一个设备文件后续打开就不必再次查找。</li>
+        <li><strong><code>i_fop</code></strong>：初始指向 <code>def_chr_fops</code>，不是驱动自己的 <code>file_operations</code>。驱动那一组函数要等 open 时分发。</li>
+      </ul>
+
+      <p><code>init_special_inode()</code> 按 inode 类型选择初始的 <code>i_fop</code>：</p>
+      <table>
+        <thead>
+          <tr><th>类型</th><th>初始 <code>i_fop</code></th><th>打开时先做什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>字符设备 <code>S_IFCHR</code></td><td><code>def_chr_fops</code></td><td><code>chrdev_open</code>：按设备号找 <code>cdev</code>，换成驱动的 fops</td></tr>
+          <tr><td>块设备 <code>S_IFBLK</code></td><td><code>def_blk_fops</code></td><td><code>blkdev_open</code>：找到块设备，再进入块层</td></tr>
+          <tr><td>FIFO <code>S_IFIFO</code></td><td><code>pipefifo_fops</code></td><td>管道语义</td></tr>
+          <tr><td>socket <code>S_IFSOCK</code></td><td><code>no_open_fops</code></td><td>由 socket 路径处理，不走普通文件 open</td></tr>
+        </tbody>
+      </table>
+
+      <div class="note">
+        <p><strong>一句话</strong>：设备文件给 VFS 的是一个 inode 和一个初始 <code>file_operations</code>；它把「路径」翻译成「设备号」，具体能力由驱动提供。</p>
+      </div>
+
+      <p class="cite">参考：<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/inode.c" target="_blank" rel="noopener">v7.3 · fs/inode.c</a>（<code>init_special_inode</code>）、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/char_dev.c" target="_blank" rel="noopener">fs/char_dev.c</a>（<code>def_chr_fops</code>、<code>chrdev_open</code>）、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/cdev.h" target="_blank" rel="noopener">include/linux/cdev.h</a>。</p>
+    </section>
+
+    <!-- ============================ open 的分发 ============================ -->
+    <section class="panel" id="panel-open" role="tabpanel" aria-labelledby="tab-open" tabindex="0" hidden>
+      <h2>open 的两段式分发</h2>
+      <p>用户执行 <code>open("/dev/hello", O_RDWR)</code> 时，路径查找先找到设备文件的 inode。真正把它们接起来的是 <code>do_dentry_open()</code> 和 <code>chrdev_open()</code>：VFS 先把 <code>file-&gt;f_op</code> 设成 <code>def_chr_fops</code>，调用它的 open；<code>chrdev_open()</code> 再把 <code>file-&gt;f_op</code> 换成驱动注册的 <code>file_operations</code>，并调用驱动的 open。</p>
+
+      <figure class="diagram">
+        <div class="diagram-scroll">
+          <svg viewBox="0 0 1000 660" role="img" aria-labelledby="drv-open-title">
+            <title id="drv-open-title">打开 /dev/hello 的分发路径：VFS 找到字符设备 inode，do_dentry_open 调用 def_chr_fops 的 open（chrdev_open），chrdev_open 按 i_rdev 在 cdev_map 找到 cdev，把 file 的 f_op 换成驱动的 file_operations，再调用驱动的 open；之后的读写直接落到驱动的 fops</title>
+            <defs>
+              <marker id="drv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M0 0 L10 5 L0 10 z" fill="#58645a"/>
+              </marker>
+            </defs>
+
+            <rect class="canvas" x="0" y="0" width="1000" height="660"/>
+            <rect class="userband" x="0" y="0" width="1000" height="110"/>
+            <text class="lbl" x="24" y="28">用户态</text>
+            <text class="lbl" x="24" y="132">内核态</text>
+            <line class="boundary" x1="20" y1="110" x2="980" y2="110"/>
+
+            <rect class="node-key" x="300" y="34" width="400" height="46"/>
+            <text class="t" x="500" y="57">open("/dev/hello", O_RDWR)</text>
+            <path class="arrow" d="M500 80 V150" marker-end="url(#drv-arrow)"/>
+            <text class="dnote" x="510" y="118">syscall</text>
+
+            <rect class="node" x="280" y="150" width="440" height="46"/>
+            <text class="t-cn" x="500" y="173">VFS 路径查找：/dev/hello → 设备文件 inode</text>
+            <path class="arrow" d="M500 196 V220" marker-end="url(#drv-arrow)"/>
+
+            <rect class="node-key" x="280" y="220" width="440" height="78"/>
+            <text class="t-l" x="294" y="238">struct inode（S_IFCHR）</text>
+            <text class="t-ls" x="294" y="258">i_rdev = major / minor</text>
+            <text class="t-ls" x="294" y="276">i_fop = def_chr_fops（init_special_inode 设置）</text>
+
+            <rect class="node-dash" x="40" y="228" width="190" height="62"/>
+            <text class="t-cn" x="135" y="247">/dev/hello</text>
+            <text class="t-small" x="135" y="267">字符设备节点</text>
+            <path class="arrow" d="M230 259 H280" marker-end="url(#drv-arrow)"/>
+
+            <path class="arrow" d="M500 298 V320" marker-end="url(#drv-arrow)"/>
+            <rect class="node" x="280" y="320" width="440" height="46"/>
+            <text class="t-cn" x="500" y="343">do_dentry_open()：f_op = inode-&gt;i_fop</text>
+
+            <path class="arrow" d="M500 366 V390" marker-end="url(#drv-arrow)"/>
+            <rect class="node-key" x="280" y="390" width="440" height="46"/>
+            <text class="t-cn" x="500" y="413">def_chr_fops.open = chrdev_open()</text>
+
+            <path class="arrow" d="M720 413 H760" marker-end="url(#drv-arrow)"/>
+            <text class="dnote" x="742" y="402">i_cdev / i_rdev</text>
+
+            <rect class="node" x="760" y="360" width="210" height="68"/>
+            <text class="t-cn" x="865" y="381">cdev_map</text>
+            <text class="t-small" x="865" y="402">dev_t → struct cdev</text>
+            <path class="arrow" d="M865 428 V450" marker-end="url(#drv-arrow)"/>
+
+            <rect class="node" x="760" y="450" width="210" height="78"/>
+            <text class="t-l" x="774" y="468">struct cdev</text>
+            <text class="t-ls" x="774" y="488">ops / dev / count</text>
+            <text class="t-ls" x="774" y="508">ops → hello_fops</text>
+            <path class="arrow" d="M760 483 H720" marker-end="url(#drv-arrow)"/>
+
+            <path class="arrow" d="M500 436 V460" marker-end="url(#drv-arrow)"/>
+            <rect class="node" x="280" y="460" width="440" height="46"/>
+            <text class="t-cn" x="500" y="483">replace_fops(file, cdev-&gt;ops)</text>
+
+            <path class="arrow" d="M500 506 V540" marker-end="url(#drv-arrow)"/>
+            <rect class="node-key" x="250" y="540" width="500" height="90"/>
+            <text class="t-cn" x="500" y="560">hello_fops：驱动注册的 file_operations</text>
+            <text class="t-small" x="500" y="582">.open / .read / .write / .release / ...</text>
+            <text class="t-small" x="500" y="602">之后的 read / write / ioctl / release 直接调用这里</text>
+
+            <text class="dnote" x="24" y="642">VFS 在 open 里换了两次 f_op：def_chr_fops → 驱动自己的 fops。</text>
+          </svg>
+        </div>
+        <figcaption>字符设备的 open 分发。VFS 先调用通用的 <code>def_chr_fops.open</code>；<code>chrdev_open</code> 按 inode 的设备号找到 <code>cdev</code>，再把 <code>file-&gt;f_op</code> 换成驱动的 <code>file_operations</code>。</figcaption>
+      </figure>
+
+      <h2>跟着调用链看</h2>
+      <pre class="chain">open("/dev/hello", O_RDWR)
+  路径查找 → 设备文件 inode
+  do_dentry_open()
+    file->f_op = inode->i_fop          # 此时是 def_chr_fops
+    def_chr_fops.open = chrdev_open()
+      inode->i_cdev 为空时：
+        kobj_lookup(cdev_map, inode->i_rdev)
+        inode->i_cdev = cdev
+      replace_fops(file, cdev->ops)    # 换成 hello_fops
+      file->f_op->open(inode, file)    # 驱动的 hello_open
+  返回 fd
+read(fd, buf, n) / write() / ioctl() / close()
+  → hello_fops 里对应的函数</pre>
+
+      <ol class="steps">
+        <li><strong>VFS 找到 inode</strong>：/<code>dev/hello</code> 的 inode 已经由文件系统创建，类型是字符设备，<code>i_rdev</code> 是 (major, minor)，<code>i_fop</code> 初始指向 <code>def_chr_fops</code>。</li>
+        <li><strong>VFS 先调用通用 open</strong>：<code>do_dentry_open()</code> 按 <code>inode-&gt;i_fop</code> 调用 <code>def_chr_fops.open</code>，也就是 <code>chrdev_open()</code>。VFS 此时并不知道是哪个驱动。</li>
+        <li><strong>按设备号找 cdev</strong>：<code>chrdev_open()</code> 先查 <code>inode-&gt;i_cdev</code>；没有的话用 <code>i_rdev</code> 查全局 <code>cdev_map</code>，得到驱动用 <code>cdev_add()</code> 注册的 <code>struct cdev</code>，并把指针缓存在 inode 上。</li>
+        <li><strong>换 fops 并调用驱动 open</strong>：<code>replace_fops(file, cdev-&gt;ops)</code> 后，<code>file-&gt;f_op</code> 指向驱动的 <code>file_operations</code>；如果它有 <code>open</code>，就调用它。</li>
+        <li><strong>后续操作直达驱动</strong>：<code>read</code>、<code>write</code>、<code>ioctl</code>、<code>release</code> 都按 <code>file-&gt;f_op</code> 调用，不再经过 <code>chrdev_open</code>；驱动可以把每个打开的状态放在 <code>file-&gt;private_data</code>。</li>
+      </ol>
+
+      <div class="note">
+        <p><strong>为什么是两段</strong>：VFS 只需要知道「设备文件打开后要找 cdev」，不必知道每个驱动的存在。驱动把 <code>file_operations</code> 注册到 <code>cdev</code>，设备号把 inode 和 cdev 连起来；这是「注册 + 查表」的解耦，而不是 VFS 里为每个驱动写分支。</p>
+      </div>
+
+      <p class="cite">参考：<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/char_dev.c" target="_blank" rel="noopener">v7.3 · fs/char_dev.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/inode.c" target="_blank" rel="noopener">fs/inode.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/fs.h" target="_blank" rel="noopener">include/linux/fs.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/cdev.h" target="_blank" rel="noopener">include/linux/cdev.h</a>。</p>
+    </section>
+
+    <!-- ============================ 驱动注册 ============================ -->
+    <section class="panel" id="panel-register" role="tabpanel" aria-labelledby="tab-register" tabindex="0" hidden>
+      <h2>字符设备驱动的最小注册</h2>
+      <p>把上面的链路补齐，驱动需要做三件事：拿到设备号、把 <code>file_operations</code> 绑到 <code>cdev</code> 并注册、创建一个设备节点。下面是一个省略错误处理和销毁路径的骨架：</p>
+
+      <pre class="chain">static const struct file_operations hello_fops = {
+        .owner   = THIS_MODULE,
+        .open    = hello_open,
+        .read    = hello_read,
+        .write   = hello_write,
+        .release = hello_release,
+};
+
+static int __init hello_init(void)
+{
+        alloc_chrdev_region(&amp;hello_devno, 0, 1, "hello");
+        cdev_init(&amp;hello_cdev, &amp;hello_fops);
+        cdev_add(&amp;hello_cdev, hello_devno, 1);
+
+        hello_class = class_create("hello");
+        device_create(hello_class, NULL, hello_devno, NULL, "hello");
+        return 0;
+}</pre>
+
+      <ul class="plain">
+        <li><strong><code>alloc_chrdev_region()</code></strong>：动态申请一个设备号范围；固定设备号用 <code>register_chrdev_region()</code>。major 是驱动/类别，minor 是实例。</li>
+        <li><strong><code>cdev_init()</code> + <code>cdev_add()</code></strong>：把 <code>file_operations</code> 绑到 <code>struct cdev</code>，再让设备号在 <code>cdev_map</code> 里可见；<code>chrdev_open()</code> 就是靠 <code>cdev_add()</code> 注册的信息找到它。</li>
+        <li><strong><code>class_create()</code> + <code>device_create()</code></strong>：把设备加入设备模型；<code>devtmpfs</code> / <code>udev</code> 据此创建 <code>/dev/hello</code>。也可以用 <code>mknod</code> 手工创建（需要知道 major/minor）。</li>
+        <li><strong>退出路径</strong>：按相反顺序 <code>device_destroy</code> / <code>class_destroy</code> / <code>cdev_del</code> / <code>unregister_chrdev_region</code>，并等待正在进行的 I/O 结束。</li>
+        <li><strong>旧式接口</strong>：<code>register_chrdev()</code> 仍然存在，内部会分配 cdev 和连续 minor；新驱动更常见的是显式 <code>cdev</code> 路径，或下面说的 <code>misc_register()</code>。</li>
+      </ul>
+
+      <h2>更简单的单设备驱动：misc</h2>
+      <p>如果驱动只需要一个设备节点，用 misc 子系统能省掉手写 cdev 注册和 class/device 创建：</p>
+      <pre class="chain">static struct miscdevice hello_misc = {
+        .minor = MISC_DYNAMIC_MINOR,
+        .name  = "hello",
+        .fops  = &amp;hello_fops,
+};
+
+misc_register(&amp;hello_misc);</pre>
+      <p><code>misc_register()</code> 内部会注册 cdev、创建设备并让 udev/devtmpfs 生成节点；对用户来说仍然是打开 <code>/dev/hello</code>，最后被调用的仍是 <code>hello_fops</code>。它不是另一种 VFS 接口，只是注册方式的简化。</p>
+
+      <div class="note">
+        <p><strong>现代驱动通常还有 probe</strong>：真正绑定硬件的驱动会注册 <code>platform_driver</code> / <code>pci_driver</code> / <code>usb_driver</code> 等，由总线匹配设备后调用 <code>probe()</code>；设备号、cdev、设备节点往往在 probe 里创建，资源用 <code>devm_*</code> 管理。示例里的 <code>module_init</code> 只是最简单的一类驱动。</p>
+      </div>
+
+      <p class="cite">参考：<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/char_dev.c" target="_blank" rel="noopener">v7.3 · fs/char_dev.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/cdev.h" target="_blank" rel="noopener">include/linux/cdev.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/miscdevice.h" target="_blank" rel="noopener">include/linux/miscdevice.h</a>、<a href="https://docs.kernel.org/driver-api/driver-model/index.html" target="_blank" rel="noopener">Linux kernel docs · Driver Model</a>。</p>
+    </section>
+
+    <!-- ============================ 驱动不只是一组 fops ============================ -->
+    <section class="panel" id="panel-scope" role="tabpanel" aria-labelledby="tab-scope" tabindex="0" hidden>
+      <h2>驱动不只是一组 fops</h2>
+      <p>「驱动就是一组实现 VFS 的函数」这个说法，只对字符设备驱动朝向用户的那一层成立。完整的驱动要同时对接两个方向：一边是用户和子系统，一边是硬件和总线。</p>
+      <ul class="plain">
+        <li><strong>设备模型与总线</strong>：设备如何被发现、和哪个驱动匹配、何时 <code>probe</code> / <code>remove</code>；平台设备、PCI、USB、设备树、ACPI 都在这一侧。</li>
+        <li><strong>硬件资源</strong>：寄存器映射（<code>ioremap</code>）、中断、DMA、时钟、复位、电源管理控制器、GPIO 等。</li>
+        <li><strong>生命周期与并发</strong>：open/release 计数、等待队列、锁、异步完成、设备热插拔和卸载时的清理。</li>
+        <li><strong>用户边界</strong>：<code>copy_to_user</code> / <code>copy_from_user</code>、<code>poll</code> / epoll、<code>mmap</code>、<code>ioctl</code> 的参数校验。</li>
+        <li><strong>子系统协议</strong>：网络、块、tty、input 等各有自己的注册对象和接口；它们不一定把操作表直接交给 VFS。</li>
+      </ul>
+
+      <h2>同样是「驱动」，接入点不同</h2>
+      <table class="tight">
+        <thead>
+          <tr><th>类型</th><th>用户入口</th><th>驱动注册的核心对象</th><th>VFS 直接调 fops？</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>文件系统</td><td>路径与文件</td><td><code>file_system_type</code> + super/inode/dentry/file/address_space ops</td><td>是，多个操作表由 VFS 在不同阶段调用</td></tr>
+          <tr><td>字符设备</td><td><code>/dev/xxx</code></td><td><code>cdev</code>（或 <code>miscdevice</code>）+ <code>file_operations</code></td><td>是，但先经 <code>def_chr_fops</code> → <code>chrdev_open</code> 换一次 fops</td></tr>
+          <tr><td>块设备</td><td>块设备节点及其上的文件系统</td><td><code>gendisk</code> / 块层请求队列</td><td>否；文件系统接 VFS，块驱动接块层</td></tr>
+          <tr><td>网络设备</td><td>socket / 协议栈</td><td><code>net_device</code> + <code>net_device_ops</code></td><td>否；走网络栈</td></tr>
+        </tbody>
+      </table>
+
+      <p>所以，字符设备确实是「实现一组 VFS 的 <code>file_operations</code>，再把它注册到 <code>cdev</code>」；但驱动本身还要完成设备发现、资源管理和硬件交互。文件系统驱动虽然也叫 driver，它接入的是 <code>file_system_type</code> 和文件系统操作表，不是 <code>cdev</code>。</p>
+
+      <p class="cite">参考：<a href="https://docs.kernel.org/driver-api/driver-model/index.html" target="_blank" rel="noopener">Linux kernel docs · Driver Model</a>、<a href="https://docs.kernel.org/driver-api/driver-model/platform.html" target="_blank" rel="noopener">Platform Devices and Drivers</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/fs.h" target="_blank" rel="noopener">v7.3 · include/linux/fs.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/cdev.h" target="_blank" rel="noopener">include/linux/cdev.h</a>。</p>
+    </section>
+
+    <!-- ============================ 原稿与 7.3 ============================ -->
+    <section class="panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden>
+      <h2>原稿的图</h2>
+      <figure class="fig">
+        <img src="../assets/driver-and-file/01.png" alt="原稿 linux驱动与文件 的示意图：应用 open /dev/hello，经系统调用进入 VFS 的 chrdev_open，通过 inode 的设备号和 cdev 找到 hello 的 file_operations，再调用 hello_open/read/write；同时画出 alloc_chrdev_region、cdev_init、cdev_add 和 hello_dev 设备结构" loading="lazy">
+        <figcaption>原稿《linux驱动与文件》的图。它把「设备号 → cdev → file_operations」和「inode → file → 驱动操作」画在一起，主线今天仍然成立。</figcaption>
+      </figure>
+
+      <p>原图里的主线是：用户 <code>open("/dev/hello")</code>，VFS 的 <code>chrdev_open</code> 通过设备号找到驱动注册的 <code>cdev</code>，再用 <code>cdev-&gt;ops</code> 调 <code>hello_open</code>、<code>hello_read</code>、<code>hello_write</code> 等。图中还把 <code>cdev</code> 和驱动的私有结构（<code>struct hello_dev</code>：等待队列、缓冲区、信号量）放在一起，说明驱动除了操作表还需要自己的状态和并发控制。</p>
+
+      <h2>7.3 里变了什么、没变什么</h2>
+      <ul class="plain">
+        <li><strong>没变</strong>：<code>inode</code> 的 <code>i_rdev</code> / <code>i_cdev</code>、<code>struct cdev</code> 的 <code>ops / dev / count</code>、<code>def_chr_fops</code> 和 <code>chrdev_open</code> 的职责仍然如此；驱动仍然提供一组 <code>file_operations</code>。</li>
+        <li><strong>入口名字</strong>：2.6 时代的 <code>sys_open</code> 路径在 7.3 里是 <code>do_sys_openat2()</code> → <code>do_file_open()</code>；<code>chrdev_open()</code> 本身没改名。两段式分发的核心也没有变化。</li>
+        <li><strong>注册方式</strong>：<code>register_chrdev()</code> 仍在，但更常见的是 <code>alloc_chrdev_region</code> + <code>cdev_init</code> + <code>cdev_add</code> + <code>device_create</code>；单设备可以用 <code>misc_register</code>。设备节点通常由 <code>devtmpfs</code> / <code>udev</code> 创建。</li>
+        <li><strong>操作表接口</strong>：<code>file_operations</code> 里的 <code>.read</code> / <code>.write</code> 仍然存在；不少新驱动也会实现 <code>.read_iter</code> / <code>.write_iter</code>。驱动仍以 <code>.open</code>、<code>.release</code>、<code>.unlocked_ioctl</code> 等接入。</li>
+      </ul>
+
+      <div class="note">
+        <p><strong>对原图一句措辞的修正</strong>：inode 是文件对象，目录项（dentry / 硬链接）是名字；多个名字可以指向同一个 inode。设备文件通过设备号而不是路径名找到驱动。</p>
+      </div>
+
+      <p class="cite">参考：<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/char_dev.c" target="_blank" rel="noopener">v7.3 · fs/char_dev.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/inode.c" target="_blank" rel="noopener">fs/inode.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/fs.h" target="_blank" rel="noopener">include/linux/fs.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/miscdevice.h" target="_blank" rel="noopener">include/linux/miscdevice.h</a>。</p>
+    </section>
+
+  </div>
+
+  <footer class="doc-foot">
+    <p>迁移自一篇有道云笔记《linux驱动与文件》；原文是图片，正文按 Linux 7.3 源码重写，原图保留为历史参照。相关：<a href="vfs.html">Linux 文件系统：VFS 与 FUSE</a>。</p>
+    <p>本组迁移只保留 html 阅读版，不生成 md 文件。图片放在 <code>assets/driver-and-file/</code>。</p>
+  </footer>
+
+</main>
+<script>
+(function () {
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+  var panels = tabs.map(function (tab) {
+    return document.getElementById(tab.getAttribute('aria-controls'));
+  });
+
+  function select(tab, moveFocus) {
+    tabs.forEach(function (t, i) {
+      var active = t === tab;
+      t.setAttribute('aria-selected', active ? 'true' : 'false');
+      t.tabIndex = active ? 0 : -1;
+      panels[i].hidden = !active;
+    });
+    if (moveFocus) tab.focus();
+    var id = tab.id.replace(/^tab-/, '');
+    history.replaceState(null, '', '#' + id);
+  }
+
+  tabs.forEach(function (tab, i) {
+    tab.addEventListener('click', function () { select(tab, false); });
+    tab.addEventListener('keydown', function (e) {
+      var next = null;
+      if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      if (next !== null) {
+        e.preventDefault();
+        select(tabs[next], true);
+      }
+    });
+  });
+
+  var wanted = 'tab-' + location.hash.slice(1);
+  var initial = tabs.filter(function (t) { return t.id === wanted; })[0];
+  if (initial) select(initial, false);
+})();
+</script>
+</body>
+</html>

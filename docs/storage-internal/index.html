@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>存储内核 — 目录与组织逻辑</title>
+<style>
+:root{
+  --paper:#EDF0E9;
+  --panel:#E3E8DE;
+  --ink:#171D18;
+  --ink-2:#48544B;
+  --ink-3:#76837A;
+  --rule:#C3CCC1;
+  --accent:#A65A12;
+  --accent-soft:#EEDCC2;
+  --serif:"Songti SC","Noto Serif SC","Source Han Serif SC",Georgia,serif;
+  --sans:"PingFang SC","Hiragino Sans GB","Noto Sans SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --mono:"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.75}
+a{color:inherit}
+.page{max-width:1040px;margin:0 auto;padding:2.2rem 1.5rem 5rem}
+
+.folio{border-bottom:1px solid var(--ink);padding-bottom:1.6rem}
+.kicker{margin:0 0 .8rem;font-family:var(--mono);font-size:.75rem;color:var(--ink-3)}
+.folio h1{font-family:var(--serif);font-weight:600;font-size:clamp(2.8rem,7vw,4.4rem);line-height:1.02;letter-spacing:.03em;margin:0 0 .7rem}
+.lede{max-width:40em;margin:0;color:var(--ink-2)}
+.facts{display:flex;flex-wrap:wrap;gap:.35rem 1.7rem;margin:1.2rem 0 0;padding:0;list-style:none;font-size:.78rem;color:var(--ink-3)}
+.facts b{color:var(--ink);font-weight:500;font-variant-numeric:tabular-nums}
+
+.sec{margin-top:3rem}
+.sec-h{font-family:var(--serif);font-size:1.5rem;font-weight:600;line-height:1.4;margin:0 0 .5rem}
+.sec-intro{max-width:44em;margin:0 0 1.2rem;color:var(--ink-2)}
+
+.strata{list-style:none;margin:1.4rem 0 0;padding:0;border-bottom:1px solid var(--rule)}
+.strata li{display:grid;grid-template-columns:5.5rem 1fr;gap:1.2rem;padding:1.1rem 0;border-top:1px solid var(--rule)}
+.strata-num{font-family:var(--mono);font-size:.78rem;color:var(--accent);padding-top:.35rem}
+.strata h3{font-family:var(--serif);font-size:1.35rem;font-weight:600;line-height:1.35;margin:0 0 .2rem}
+.strata h3 .path{margin-left:.6rem;font-family:var(--mono);font-size:.72rem;font-weight:400;color:var(--ink-3)}
+.strata-q{margin:.15rem 0;color:var(--ink)}
+.strata-d{margin:.15rem 0;max-width:44em;font-size:.92rem;color:var(--ink-2)}
+
+.rulebox{margin-top:1.6rem;padding:1rem 1.2rem;background:var(--panel);font-size:.9rem}
+.rulebox h3{font-size:.95rem;margin:0 0 .4rem}
+.rulebox ol{margin:.2rem 0 .4rem;padding-left:1.3rem}
+.rulebox li{margin:.15rem 0}
+.rulebox p{margin:.4rem 0 0;color:var(--ink-2)}
+code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05em .35em}
+
+.dir-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:1.6rem;align-items:start;margin-top:1rem}
+.tree{margin:0;padding:1rem 1.1rem;background:var(--panel);font-family:var(--mono);font-size:.75rem;line-height:1.75;overflow-x:auto;white-space:pre;color:var(--ink-2)}
+.dir-notes p{margin:0 0 .8rem;max-width:30em;font-size:.88rem;color:var(--ink-2)}
+.no-md{padding:.6rem .8rem;background:var(--panel);border-left:2px solid var(--accent);max-width:none}
+
+.tabs{display:flex;flex-wrap:wrap;gap:0 1.7rem;border-bottom:1px solid var(--rule);margin-top:1.2rem}
+.tab{appearance:none;background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:.7rem 0 .55rem;font:inherit;font-size:.95rem;color:var(--ink-3);cursor:pointer}
+.tab:hover{color:var(--ink)}
+.tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+.tab:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+
+.panel{padding:1.1rem 0 0;animation:panelIn .18s ease-out}
+.panel[hidden]{display:none}
+.panel:focus-visible{outline:2px solid var(--accent);outline-offset:6px}
+@keyframes panelIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.panel{animation:none}}
+
+.cat-h{margin:1.2rem 0 .2rem;font-family:var(--mono);font-size:.8rem;color:var(--ink-3)}
+.groups{display:flex;flex-direction:column;margin:.5rem 0 0}
+.group{display:grid;grid-template-columns:8rem 1fr;gap:1rem;align-items:baseline;padding:.55rem 0;border-bottom:1px solid var(--rule);font-size:.9rem}
+.group:first-child{border-top:1px solid var(--ink)}
+.group-name{font-family:var(--mono);font-size:.74rem;color:var(--ink-3)}
+.group-items{color:var(--ink-2)}
+.group-items a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--rule)}
+.group-items a:hover{border-color:var(--accent)}
+.badge{margin-left:.5rem;padding:.05rem .35rem;border:1px solid var(--accent);font-family:var(--mono);font-size:.66rem;color:var(--accent);white-space:nowrap}
+.from{display:block;font-size:.78rem;color:var(--ink-3)}
+.leftout{margin-top:1.1rem;font-size:.83rem;color:var(--ink-3)}
+
+.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:1rem}
+.map-table{border-collapse:collapse;width:100%;min-width:760px;font-size:.82rem}
+.map-table th{text-align:left;font-weight:600;border-bottom:1px solid var(--ink);padding:.45rem .9rem .45rem 0}
+.map-table td{border-bottom:1px solid var(--rule);padding:.5rem .9rem .5rem 0;vertical-align:top;color:var(--ink-2)}
+.map-table td:first-child{color:var(--ink)}
+.map-table code{white-space:nowrap}
+.map-table .badge{margin-left:0}
+.map-group td{padding-top:1.1rem;border-bottom:1px solid var(--rule);font-family:var(--mono);font-size:.72rem;color:var(--ink-3)}
+.badge.done{border-color:var(--accent);color:var(--accent)}
+.badge.pending{border-color:var(--ink-3);color:var(--ink-3)}
+.badge.skip{border-color:var(--rule);color:var(--ink-3);text-decoration:line-through}
+
+.doc-foot{margin-top:3.5rem;padding-top:1rem;border-top:1px solid var(--rule);font-size:.78rem;color:var(--ink-3)}
+.doc-foot p{margin:.2rem 0}
+
+@media (max-width:760px){
+  .page{padding:1.5rem 1.1rem 3.5rem}
+  .strata li{grid-template-columns:1fr;gap:.2rem}
+  .strata-num{padding-top:0}
+  .dir-grid{grid-template-columns:1fr}
+  .group{grid-template-columns:1fr;gap:.1rem}
+}
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="folio">
+    <p class="kicker">docs/storage-internal</p>
+    <h1>存储内核</h1>
+    <p class="lede">存储系统的内核实现：从 Linux 的 I/O 机制，到跨系统的通用原理，再到具体系统的实现与取舍。内容从有道云笔记迁入，按三层重排。</p>
+    <ul class="facts">
+      <li>数据源 <b>有道云笔记</b>（不读「非技术」目录）</li>
+      <li>来源 <b>4</b> 个目录、<b>56</b> 篇盘点 + <b>1</b> 篇补充（基础架构设计）</li>
+      <li>已出页面 <b>6</b> 个（Linux 3 / 通用原理 3）</li>
+    </ul>
+  </header>
+
+  <section class="sec" id="catalog">
+    <h2 class="sec-h">目录与篇目</h2>
+    <p class="sec-intro">第一个 tab 说明目录怎么组织、目录树和老笔记到新笔记的映射；后面三个 tab 按层列出篇目。</p>
+
+    <div class="reader">
+      <nav class="tabs" role="tablist" aria-label="目录与篇目">
+        <button type="button" class="tab" id="tab-logic" role="tab" aria-controls="panel-logic" aria-selected="true" tabindex="0">这个目录怎么组织</button>
+        <button type="button" class="tab" id="tab-linux" role="tab" aria-controls="panel-linux" aria-selected="false" tabindex="-1">第 1 层 · Linux 底层</button>
+        <button type="button" class="tab" id="tab-fundamentals" role="tab" aria-controls="panel-fundamentals" aria-selected="false" tabindex="-1">第 2 层 · 通用原理</button>
+        <button type="button" class="tab" id="tab-systems" role="tab" aria-controls="panel-systems" aria-selected="false" tabindex="-1">第 3 层 · 系统案例</button>
+      </nav>
+
+      <section class="panel" id="panel-logic" role="tabpanel" aria-labelledby="tab-logic" tabindex="0">
+    <h2 class="sec-h">三层结构</h2>
+    <p class="sec-intro">同一个存储问题隔着三个距离看：一次读写在内核里怎么走、哪些原理跨系统都成立、某个系统具体怎么取舍。三层由下往上抽象，阅读顺序按 第 1 层 → 第 2 层 → 第 3 层。</p>
+
+    <ol class="strata">
+      <li>
+        <span class="strata-num">第 1 层</span>
+        <div>
+          <h3>Linux 底层<span class="path">linux/</span></h3>
+          <p class="strata-q">一次 read() 从用户态到磁盘，中间经过哪些层？</p>
+          <p class="strata-d">VFS、映射层、bio、I/O 调度、块设备驱动，以及内存与文件系统的数据结构。</p>
+        </div>
+      </li>
+      <li>
+        <span class="strata-num">第 2 层</span>
+        <div>
+          <h3>通用原理<span class="path">fundamentals/</span></h3>
+          <p class="strata-q">去掉具体实现后，存储系统要处理哪些不变量？</p>
+          <p class="strata-d">先分清单机问题和分布式新增问题；按问题给方案（routing / 分片、复制、一致性与共识、事务、成员 / 故障、缓存、扩展性、性能），最后回到单机职责。</p>
+        </div>
+      </li>
+      <li>
+        <span class="strata-num">第 3 层</span>
+        <div>
+          <h3>系统案例<span class="path">systems/</span></h3>
+          <p class="strata-q">真实系统各自怎么取舍？</p>
+          <p class="strata-d">按存储类型拆：单机引擎、分布式文件系统、KV/宽表、分布式 SQL、日志/流、搜索、云分析。</p>
+        </div>
+      </li>
+    </ol>
+
+    <div class="rulebox">
+      <h3>归类时只回答三个问题</h3>
+      <ol>
+        <li>讲的是内核内部的 I/O 机制？→ 第 1 层</li>
+        <li>不依赖某个具体系统、多个系统通用的原理？→ 第 2 层</li>
+        <li>某个真实系统的实现与取舍？→ 第 3 层</li>
+      </ol>
+      <p>都不是（nginx、IAC、DNS、负载均衡、Flink、MapReduce 这类通用系统设计、Web 或计算内容）→ 不迁，留在原处。</p>
+    </div>
+  
+
+    <h2 class="sec-h">目录</h2>
+    <div class="dir-grid">
+      <pre class="tree">docs/storage-internal/
+├── index.html            目录 + 组织逻辑（本页）
+├── assets/
+│   ├── io-stack/
+│   ├── vfs/
+│   ├── driver-and-file/
+│   └── storage/
+├── linux/                第 1 层：Linux 存储 I/O（暂停）
+│   ├── io-stack.html
+│   ├── vfs.html
+│   └── driver-and-file.html
+├── fundamentals/         第 2 层：通用原理
+│   ├── index.html        导论：单机 vs 分布式 / 问题—方案 / 系统速览
+│   ├── style.css
+│   ├── reader.js
+│   ├── problems/         分布式问题各篇（待迁）
+│   └── single-node/
+│       ├── storage.html
+│       └── responsibilities.html
+└── systems/              第 3 层：系统案例
+    ├── landscape.html
+    ├── single-node/
+    ├── distributed-fs/
+    ├── kv/
+    ├── sql/
+    ├── log-stream/
+    ├── search/
+    └── cloud-analytics/</pre>
+      <div class="dir-notes">
+        <p class="no-md"><strong>本目录约定</strong>：这组迁移笔记只保留 html 阅读版，不生成 md 文件。每篇一个 html，正文按 tab 分节；文首带来源引用，链接回有道云的原笔记 URL。</p>
+        <p>图片统一放在根 <code>assets/&lt;篇名&gt;/</code> 下，按正文出现顺序编号；html 引用这些图片，保留原分辨率 PNG。</p>
+      </div>
+    </div>
+  
+
+        <h2 class="sec-h">老笔记 → 新笔记</h2>
+        <p class="sec-intro">按来源目录列出老笔记到新笔记的映射；不迁的也保留，便于核对 56 篇盘点。来源清单与 note id 见 <code>docs-for-ai/storage-internal/scripts/notes-manifest.json</code>。</p>
+        <div class="table-wrap">
+          <table class="map-table">
+            <thead>
+              <tr><th>原笔记</th><th>新笔记</th><th>状态</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+          <tr class="map-group"><td colspan="4">链接所在目录（21 篇）</td></tr>
+          <tr>
+            <td>批处理任务</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td>计算/批处理，非存储内核</td>
+          </tr>
+          <tr>
+            <td>基于拦截器实现框架功能</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td>Web/框架</td>
+          </tr>
+          <tr>
+            <td>软件架构风格</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td>通用架构</td>
+          </tr>
+          <tr>
+            <td>分布式存储系统的详细比较</td>
+            <td><code>systems/landscape.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>第 3 层总览</td>
+          </tr>
+          <tr>
+            <td>分布式数据最终一致性实现</td>
+            <td><code>fundamentals/problems/consistency-and-consensus.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>最终一致性 / CRDT</td>
+          </tr>
+          <tr>
+            <td>DSL与代码自动生成</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td>通用工具</td>
+          </tr>
+          <tr>
+            <td>基于单机构建分布式存储的范式</td>
+            <td><code>fundamentals/index.html</code><br><code>fundamentals/single-node/storage.html</code></td>
+            <td><span class="badge done">已出</span></td>
+            <td>导论公式；单机存储末 tab</td>
+          </tr>
+          <tr>
+            <td>scalability专题</td>
+            <td><code>fundamentals/problems/scalability.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>负载均衡专题</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td>通用系统设计</td>
+          </tr>
+          <tr>
+            <td>DNS</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>缓存在系统设计中的作用</td>
+            <td><code>fundamentals/problems/caching.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>内存和存储基础</td>
+            <td><code>fundamentals/single-node/storage.html</code></td>
+            <td><span class="badge done">已出</span></td>
+            <td>介质与层次</td>
+          </tr>
+          <tr>
+            <td>系统设计的重点</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>sharding专题</td>
+            <td><code>fundamentals/problems/routing-and-partitioning.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>关于系统设计的一些思考</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>流式系统</td>
+            <td><code>systems/log-stream/streaming.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>流式计算 / 存储；计算部分可不迁</td>
+          </tr>
+          <tr>
+            <td>replication专题</td>
+            <td><code>fundamentals/problems/replication.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>事务与隔离总结</td>
+            <td><code>fundamentals/problems/transactions.html</code><br><code>fundamentals/single-node/transactions.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>拆成分布式事务与单机事务</td>
+          </tr>
+          <tr>
+            <td>系统性能优化总结</td>
+            <td><code>fundamentals/problems/performance.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>分布式交叉大图</td>
+            <td><code>systems/landscape.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>可选，并入总览</td>
+          </tr>
+          <tr>
+            <td>一致性和共识专题</td>
+            <td><code>fundamentals/problems/consistency-and-consensus.html</code><br><code>fundamentals/problems/replication.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>一致性模型 / 共识；复制延迟与冲突进复制篇</td>
+          </tr>
+          <tr class="map-group"><td colspan="4">开源系统内核单机（7 篇）</td></tr>
+          <tr>
+            <td>MIT simpleDB</td>
+            <td><code>systems/single-node/simpledb.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>MySQL实战笔记</td>
+            <td><code>systems/single-node/mysql.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>与《MySQL实现ACID》合并</td>
+          </tr>
+          <tr>
+            <td>MySQL实现ACID</td>
+            <td><code>systems/single-node/mysql.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>与《MySQL实战笔记》合并</td>
+          </tr>
+          <tr>
+            <td>leveldb</td>
+            <td><code>systems/single-node/leveldb.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>http server 和 web框架</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>IAC</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>nginx</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td></td>
+          </tr>
+          <tr class="map-group"><td colspan="4">开源系统内核分布式（12 篇）</td></tr>
+          <tr>
+            <td>Cassandra</td>
+            <td><code>systems/kv/cassandra.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>Redis Sentinel</td>
+            <td><code>systems/kv/redis-sentinel.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>可选，高可用</td>
+          </tr>
+          <tr>
+            <td>分布式SQS</td>
+            <td><code>systems/log-stream/sqs.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>可选</td>
+          </tr>
+          <tr>
+            <td>MapReduce</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td>计算</td>
+          </tr>
+          <tr>
+            <td>HDFS</td>
+            <td><code>systems/distributed-fs/hdfs.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>Flink</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td>计算</td>
+          </tr>
+          <tr>
+            <td>Kafka</td>
+            <td><code>systems/log-stream/kafka.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>NFS</td>
+            <td><code>systems/distributed-fs/nfs.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>HBase</td>
+            <td><code>systems/kv/hbase.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>NewSQL</td>
+            <td><code>systems/sql/newsql.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>DynamoDB</td>
+            <td><code>systems/kv/dynamodb.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>GFS</td>
+            <td><code>systems/distributed-fs/gfs.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr class="map-group"><td colspan="4">linux 内核（16 篇）</td></tr>
+          <tr>
+            <td>linux 异常和中断</td>
+            <td><code>linux/supplement/</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>辅助，非主线</td>
+          </tr>
+          <tr>
+            <td>中断的堆栈</td>
+            <td><code>linux/supplement/</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>辅助，非主线</td>
+          </tr>
+          <tr>
+            <td>Linux IO</td>
+            <td><code>linux/io-stack.html</code></td>
+            <td><span class="badge done">已出</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>Linux IO图</td>
+            <td><code>linux/io-stack.html</code></td>
+            <td><span class="badge done">已出</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>linux文件系统内核数据关系</td>
+            <td><code>linux/vfs.html</code></td>
+            <td><span class="badge done">已出</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>linux系统内存使用</td>
+            <td><code>linux/memory.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>与内存管理 1 / 2 合并</td>
+          </tr>
+          <tr>
+            <td>linux内核网络实现</td>
+            <td><code>linux/supplement/</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>辅助，非主线</td>
+          </tr>
+          <tr>
+            <td>linux 内存管理1</td>
+            <td><code>linux/memory.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>与 2 / 系统内存使用 合并</td>
+          </tr>
+          <tr>
+            <td>linux系统管理</td>
+            <td>—</td>
+            <td><span class="badge skip">不迁</span></td>
+            <td>偏运维</td>
+          </tr>
+          <tr>
+            <td>linux内核文件系统代码分析(2.6.32.60)</td>
+            <td><code>linux/vfs.html</code></td>
+            <td><span class="badge done">已出</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>ext3文件系统结构图</td>
+            <td><code>linux/vfs.html</code></td>
+            <td><span class="badge done">已出</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>linux 内存管理2</td>
+            <td><code>linux/memory.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>与 1 / 系统内存使用 合并</td>
+          </tr>
+          <tr>
+            <td>linux驱动与文件</td>
+            <td><code>linux/driver-and-file.html</code></td>
+            <td><span class="badge done">已出</span></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td>linux信号处理</td>
+            <td><code>linux/supplement/</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td>辅助，非主线</td>
+          </tr>
+          <tr>
+            <td>linux内核整体图片</td>
+            <td><code>linux/kernel-overview.html</code></td>
+            <td><span class="badge pending">待补</span></td>
+            <td>原笔记打不开，待补</td>
+          </tr>
+          <tr>
+            <td>linux OS文件夹结构</td>
+            <td><code>linux/source-tree.html</code></td>
+            <td><span class="badge pending">待迁</span></td>
+            <td></td>
+          </tr>
+          <tr class="map-group"><td colspan="4">基础架构设计（补充 1 篇）</td></tr>
+          <tr>
+            <td>操作系统底层读写</td>
+            <td><code>linux/io-stack.html</code></td>
+            <td><span class="badge done">已出</span></td>
+            <td>合并为 I/O 模型与零拷贝 tab</td>
+          </tr>
+          <tr class="map-group"><td colspan="4">外部补充（不在 56 篇盘点内）</td></tr>
+          <tr>
+            <td>ES 内核（3 篇）</td>
+            <td><code>systems/search/es.html</code></td>
+            <td><span class="badge pending">待提取</span></td>
+            <td>来自其他技术目录</td>
+          </tr>
+          <tr>
+            <td>lucene索引</td>
+            <td><code>systems/search/lucene.html</code></td>
+            <td><span class="badge pending">待提取</span></td>
+            <td>来自其他技术目录</td>
+          </tr>
+          <tr>
+            <td>Aurora</td>
+            <td><code>systems/cloud-analytics/aurora.html</code></td>
+            <td><span class="badge pending">待提取</span></td>
+            <td>来自其他技术目录</td>
+          </tr>
+          <tr>
+            <td>Amazon Redshift</td>
+            <td><code>systems/cloud-analytics/redshift.html</code></td>
+            <td><span class="badge pending">待提取</span></td>
+            <td>来自其他技术目录</td>
+          </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux" tabindex="0" hidden>
+        <p class="cat-h">已迁入</p>
+        <div class="groups">
+          <div class="group">
+            <span class="group-name">I/O 栈</span>
+            <span class="group-items"><a href="linux/io-stack.html">Linux I/O 栈</a><span class="badge">示例</span><span class="from">合并《Linux IO》《Linux IO图》；另补《操作系统底层读写》</span></span>
+          </div>
+          <div class="group">
+            <span class="group-name">文件系统</span>
+            <span class="group-items"><a href="linux/vfs.html">Linux 文件系统：VFS 与 FUSE</a><span class="from">合并《linux文件系统内核数据关系》《linux内核文件系统代码分析(2.6.32.60)》《ext3文件系统结构图》；按 Linux 7.3 更新</span></span>
+          </div>
+          <div class="group">
+            <span class="group-name">驱动与文件</span>
+            <span class="group-items"><a href="linux/driver-and-file.html">驱动与文件：设备文件如何接入 VFS</a><span class="from">《linux驱动与文件》；按 Linux 7.3 重写，原图为历史参照</span></span>
+          </div>
+        </div>
+        <p class="cat-h">待迁入（2026-12-21 暂停）</p>
+        <div class="groups">
+          <div class="group"><span class="group-name">内存管理</span><span class="group-items">linux 内存管理1 / linux 内存管理2 / linux系统内存使用</span></div>
+          <div class="group"><span class="group-name">内核总览</span><span class="group-items">linux内核整体图片（原笔记打不开，待补） / linux OS文件夹结构</span></div>
+          <div class="group"><span class="group-name">补充</span><span class="group-items">linux 异常和中断 / 中断的堆栈 / linux内核网络实现 / linux信号处理</span></div>
+        </div>
+        <p class="leftout">2026-12-21 暂停：用户判断其余 Linux 笔记与 storage 主线关系不大，先转第 2 层；不迁：linux系统管理（偏运维）。</p>
+      </section>
+
+
+      <section class="panel" id="panel-fundamentals" role="tabpanel" aria-labelledby="tab-fundamentals" tabindex="0" hidden>
+        <div class="rulebox">
+          <h3>第 2 层怎么读</h3>
+          <p>先分清“单机要解决什么、分布式新增什么”；再按问题类别列方案和系统选择；最后回到单机，说明强一致性、事务、持久化里分布式层和单机层各负责什么。</p>
+          <p>分布式问题：routing / 分片、复制、一致性与共识、事务与隔离、成员与故障检测、缓存、扩展性、性能。单机问题：介质 / 文件格式 / 存储引擎 / WAL / 恢复、本地事务与隔离、单机职责。完整导论见 <a href="fundamentals/index.html">通用原理导论</a>。</p>
+        </div>
+        <p class="cat-h">已出</p>
+        <div class="groups">
+          <div class="group">
+            <span class="group-name">导论</span>
+            <span class="group-items"><a href="fundamentals/index.html">分布式存储：单机的问题，分布式的问题</a><span class="from">单机 vs 分布式 / 问题—方案地图 / 系统速览 / 分工 / 篇目</span></span>
+          </div>
+          <div class="group">
+            <span class="group-name">单机问题</span>
+            <span class="group-items">
+              <a href="fundamentals/single-node/storage.html">单机存储：介质、文件格式与引擎</a>
+              <span class="from">介质、文件格式、B-tree / LSM、WAL、单机事务边界、单机到分布式</span>
+              <a href="fundamentals/single-node/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a>
+              <span class="from">强一致写时间线、持久性 / 恢复、事务 / 隔离、分片 / 缓存 / 幂等、边界清单</span>
+            </span>
+          </div>
+        </div>
+        <p class="cat-h">待迁入</p>
+        <div class="groups">
+          <div class="group"><span class="group-name">分布式问题</span><span class="group-items">routing 与分区 / 复制 / 一致性与共识 / 事务与隔离 / 成员与故障检测 / 缓存 / 扩展性 / 性能</span></div>
+          <div class="group"><span class="group-name">单机问题</span><span class="group-items">单机事务与隔离</span></div>
+        </div>
+        <p class="leftout">不迁：负载均衡专题、DNS、批处理任务、系统设计的重点、关于系统设计的一些思考、基于拦截器实现框架功能、DSL与代码自动生成、软件架构风格。</p>
+      </section>
+
+
+      <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
+        <p class="cat-h">待迁入</p>
+        <div class="groups">
+          <div class="group"><span class="group-name">landscape</span><span class="group-items">分布式存储系统的详细比较</span></div>
+          <div class="group"><span class="group-name">single-node</span><span class="group-items">MIT simpleDB / MySQL实战笔记 / MySQL实现ACID / leveldb</span></div>
+          <div class="group"><span class="group-name">distributed-fs</span><span class="group-items">GFS / HDFS / NFS</span></div>
+          <div class="group"><span class="group-name">kv</span><span class="group-items">DynamoDB / Cassandra / HBase</span></div>
+          <div class="group"><span class="group-name">sql</span><span class="group-items">NewSQL</span></div>
+          <div class="group"><span class="group-name">log-stream</span><span class="group-items">Kafka / 流式系统 / 分布式SQS（可选）</span></div>
+          <div class="group"><span class="group-name">search</span><span class="group-items">ES 内核（3 篇） / lucene 索引 — 来自其他技术目录，待提取</span></div>
+          <div class="group"><span class="group-name">cloud-analytics</span><span class="group-items">Aurora / Amazon Redshift — 来自其他技术目录，待提取</span></div>
+          <div class="group"><span class="group-name">高可用（可选）</span><span class="group-items">Redis Sentinel</span></div>
+        </div>
+        <p class="leftout">不迁：MapReduce、Flink（计算）、nginx、http server 和 web框架、IAC。</p>
+      </section>
+
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇；另补《操作系统底层读写》（基础架构设计）；2026-12-21 已出 6 个页面（Linux 3 / 通用原理 3）。</p>
+    <p>图片：assets/&lt;篇名&gt;/，原分辨率 PNG；html 引用同一批文件。迁移稿不生成 md。</p>
+  </footer>
+
+</main>
+<script>
+(function () {
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+  var panels = tabs.map(function (tab) {
+    return document.getElementById(tab.getAttribute('aria-controls'));
+  });
+
+  function select(tab, moveFocus) {
+    tabs.forEach(function (t, i) {
+      var active = t === tab;
+      t.setAttribute('aria-selected', active ? 'true' : 'false');
+      t.tabIndex = active ? 0 : -1;
+      panels[i].hidden = !active;
+    });
+    if (moveFocus) tab.focus();
+    var id = tab.id.replace(/^tab-/, '');
+    history.replaceState(null, '', '#' + id);
+  }
+
+  tabs.forEach(function (tab, i) {
+    tab.addEventListener('click', function () { select(tab, false); });
+    tab.addEventListener('keydown', function (e) {
+      var next = null;
+      if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      if (next !== null) {
+        e.preventDefault();
+        select(tabs[next], true);
+      }
+    });
+  });
+
+  var wanted = 'tab-' + location.hash.slice(1);
+  var initial = tabs.filter(function (t) { return t.id === wanted; })[0];
+  if (initial) select(initial, false);
+})();
+</script>
+</body>
+</html>

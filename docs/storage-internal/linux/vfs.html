@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Linux 文件系统：VFS 与 FUSE — 存储内核</title>
+<style>
+:root{
+  --paper:#EDF0E9;
+  --panel:#E3E8DE;
+  --ink:#171D18;
+  --ink-2:#48544B;
+  --ink-3:#76837A;
+  --rule:#C3CCC1;
+  --accent:#A65A12;
+  --accent-soft:#EEDCC2;
+  --serif:"Songti SC","Noto Serif SC","Source Han Serif SC",Georgia,serif;
+  --sans:"PingFang SC","Hiragino Sans GB","Noto Sans SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --mono:"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.8}
+a{color:inherit}
+.page{max-width:1000px;margin:0 auto;padding:2rem 1.5rem 5rem}
+
+.topnav{display:flex;gap:.55rem;align-items:baseline;font-size:.82rem;color:var(--ink-3)}
+.topnav a{text-decoration:none;color:var(--ink-2);border-bottom:1px solid var(--rule)}
+.topnav a:hover{color:var(--ink);border-color:var(--accent)}
+.topnav .sep{color:var(--rule)}
+
+.doc-head{padding:1.1rem 0 1.5rem;border-bottom:1px solid var(--ink)}
+.doc-head h1{font-family:var(--serif);font-weight:600;font-size:clamp(2.4rem,6vw,3.6rem);line-height:1.05;letter-spacing:.02em;margin:.9rem 0 .8rem}
+.lede{max-width:42em;margin:0;color:var(--ink-2)}
+.refs{display:flex;gap:1rem;align-items:baseline;margin-top:1.2rem;font-size:.83rem}
+.refs-label{flex:none;font-family:var(--mono);color:var(--ink-3)}
+.refs ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.3rem 1.3rem}
+.refs li{min-width:0}
+.ref{text-decoration:none;color:var(--ink)}
+.ref-title{border-bottom:1px solid var(--rule)}
+.ref:hover .ref-title{border-color:var(--accent)}
+.ref-meta{margin-left:.5rem;font-family:var(--mono);font-size:.7rem;color:var(--ink-3)}
+
+.diagram{margin:1.6rem 0 2rem}
+.diagram-scroll{overflow-x:auto}
+.diagram svg{display:block;width:100%;min-width:760px;height:auto;border:1px solid var(--rule)}
+.diagram figcaption{margin-top:.55rem;font-size:.76rem;line-height:1.65;color:var(--ink-3)}
+.diagram svg .canvas{fill:var(--panel)}
+.diagram svg .userband{fill:#E9EDE4}
+.diagram svg .kernelband{fill:#DDE4D9}
+.diagram svg .node{fill:#F7F9F4;stroke:#B6C0B5;stroke-width:1}
+.diagram svg .node-key{fill:#F7F9F4;stroke:#3B463D;stroke-width:1.1}
+.diagram svg .node-dash{fill:none;stroke:#8E9A90;stroke-width:1;stroke-dasharray:5 4}
+.diagram svg text{dominant-baseline:central}
+.diagram svg .t{font-family:var(--mono);font-size:12.5px;fill:var(--ink);text-anchor:middle}
+.diagram svg .t-cn{font-family:var(--sans);font-size:12.5px;fill:var(--ink);text-anchor:middle}
+.diagram svg .t-small{font-family:var(--sans);font-size:11px;fill:var(--ink-2);text-anchor:middle}
+.diagram svg .t-l{font-family:var(--mono);font-size:11.5px;fill:var(--ink);text-anchor:start}
+.diagram svg .t-ls{font-family:var(--sans);font-size:11px;fill:var(--ink-2);text-anchor:start}
+.diagram svg .t-accent{font-family:var(--sans);font-size:11px;fill:var(--accent);text-anchor:middle}
+.diagram svg .lbl{font-family:var(--mono);font-size:11px;fill:var(--ink-3);letter-spacing:.05em}
+.diagram svg .dnote{font-family:var(--sans);font-size:11px;fill:var(--ink-3)}
+.diagram svg .arrow{stroke:#58645a;stroke-width:1.3;fill:none}
+.diagram svg .arrow2{stroke:var(--accent);stroke-width:1.3;fill:none}
+.diagram svg .boundary{stroke:#76837A;stroke-width:1;stroke-dasharray:5 5;fill:none}
+
+.tabs{display:flex;flex-wrap:wrap;gap:0 1.7rem;border-bottom:1px solid var(--rule)}
+.tab{appearance:none;background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:.7rem 0 .55rem;font:inherit;font-size:.95rem;color:var(--ink-3);cursor:pointer}
+.tab:hover{color:var(--ink)}
+.tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+.tab:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+
+.panel{padding:1.5rem 0 0;max-width:780px;animation:panelIn .18s ease-out}
+.panel[hidden]{display:none}
+.panel:focus-visible{outline:2px solid var(--accent);outline-offset:6px}
+@keyframes panelIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.panel{animation:none}}
+
+.panel h2{font-family:var(--serif);font-size:1.35rem;font-weight:600;line-height:1.4;margin:1.4rem 0 .6rem}
+.panel h3{font-size:1rem;font-weight:600;line-height:1.5;margin:1rem 0 .2rem}
+.panel p{margin:.7rem 0}
+.panel ul.plain{margin:.7rem 0;padding-left:1.2rem}
+.panel ul.plain li{margin:.4rem 0}
+.panel ul.plain li ul{margin:.25rem 0 .35rem;padding-left:1.1rem;color:var(--ink-2)}
+code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05em .35em}
+
+.steps{list-style:none;counter-reset:step;margin:1rem 0;padding:0}
+.steps>li{counter-increment:step;position:relative;padding:0 0 0 2.3rem;margin:0 0 .85rem}
+.steps>li::before{content:counter(step,decimal-leading-zero);position:absolute;left:0;top:.1rem;font-family:var(--mono);font-size:.74rem;color:var(--accent)}
+.steps strong{color:var(--ink)}
+
+.chain{white-space:pre;overflow-x:auto;background:var(--panel);border-left:2px solid var(--accent);padding:.85rem 1rem;margin:.9rem 0;font-family:var(--mono);font-size:.74rem;line-height:1.7;color:var(--ink)}
+.chain code{background:none;padding:0;font-size:inherit}
+
+.fig{margin:0 0 1.3rem}
+.fig img{display:block;width:100%;height:auto;border:1px solid var(--rule);background:#fff}
+.fig.narrow img{max-width:560px}
+.fig figcaption{margin-top:.5rem;font-size:.78rem;color:var(--ink-3)}
+
+table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.88rem}
+th{text-align:left;font-weight:600;border-bottom:1px solid var(--ink);padding:.45rem .9rem .45rem 0}
+td{border-bottom:1px solid var(--rule);padding:.55rem .9rem .55rem 0;vertical-align:top;color:var(--ink-2)}
+td:first-child{color:var(--ink);white-space:nowrap}
+td code{white-space:normal;overflow-wrap:anywhere}
+
+blockquote{margin:1.2rem 0;padding:.55rem .9rem;background:var(--accent-soft);border-left:2px solid var(--accent);font-size:.86rem;color:var(--ink-2)}
+blockquote p{margin:0}
+
+.note{margin:1rem 0;padding:.65rem .9rem;border-left:2px solid var(--ink-3);background:var(--panel);font-size:.86rem;color:var(--ink-2)}
+.note p{margin:0}
+.note p + p{margin-top:.35rem}
+.note strong{color:var(--ink)}
+.cite{margin:.6rem 0 0;font-size:.76rem;color:var(--ink-3);overflow-wrap:anywhere}
+.cite a{color:var(--ink-2);text-decoration-color:var(--accent)}
+
+.doc-foot{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--rule);font-size:.78rem;color:var(--ink-3)}
+.doc-foot p{margin:.2rem 0}
+
+@media (max-width:640px){
+  .page{padding:1.4rem 1.1rem 3.5rem}
+  .refs{flex-direction:column;gap:.35rem}
+  table{font-size:.82rem}
+}
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../index.html">存储内核</a><span class="sep">/</span><span>第 1 层 · Linux 底层</span>
+    </nav>
+    <h1>Linux 文件系统</h1>
+    <p class="lede">VFS 用一套对象和操作表把 ext4、XFS、FUSE 这些实现接到同一个目录树上。下面先看对象和挂载，再以 3FS 的 FUSE 客户端为例看一个新文件系统怎样挂进来，最后跟着一次 open / read 走一遍调用链。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/72E42B9BC5D14E4C9313B3E9F2AB1138/note/DA179F140B9C4C2486D7A8FB34414AFA/" target="_blank" rel="noopener"><span class="ref-title">linux文件系统内核数据关系</span><span class="ref-meta">有道云笔记 · linux内核</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/72E42B9BC5D14E4C9313B3E9F2AB1138/note/88115B07C29444DA8B453A17C054141B/" target="_blank" rel="noopener"><span class="ref-title">linux内核文件系统代码分析(2.6.32.60)</span><span class="ref-meta">有道云笔记 · linux内核</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/72E42B9BC5D14E4C9313B3E9F2AB1138/note/365F3933325C4C06B1C27C5268BDD0EA/" target="_blank" rel="noopener"><span class="ref-title">ext3文件系统结构图</span><span class="ref-meta">有道云笔记 · linux内核</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="reader">
+    <nav class="tabs" role="tablist" aria-label="章节">
+      <button type="button" class="tab" id="tab-objects" role="tab" aria-controls="panel-objects" aria-selected="true" tabindex="0">VFS 对象</button>
+      <button type="button" class="tab" id="tab-lookup" role="tab" aria-controls="panel-lookup" aria-selected="false" tabindex="-1">路径解析</button>
+      <button type="button" class="tab" id="tab-io" role="tab" aria-controls="panel-io" aria-selected="false" tabindex="-1">读写与 page cache</button>
+      <button type="button" class="tab" id="tab-3fs" role="tab" aria-controls="panel-3fs" aria-selected="false" tabindex="-1">3FS × FUSE</button>
+      <button type="button" class="tab" id="tab-walk" role="tab" aria-controls="panel-walk" aria-selected="false" tabindex="-1">走一次 open</button>
+      <button type="button" class="tab" id="tab-disk" role="tab" aria-controls="panel-disk" aria-selected="false" tabindex="-1">磁盘布局</button>
+      <button type="button" class="tab" id="tab-evolution" role="tab" aria-controls="panel-evolution" aria-selected="false" tabindex="-1">2.6 → 7.x</button>
+    </nav>
+
+    <!-- ============================ VFS 对象 ============================ -->
+    <section class="panel" id="panel-objects" role="tabpanel" aria-labelledby="tab-objects" tabindex="0">
+      <h2>VFS 管的是什么</h2>
+      <p>VFS（Virtual Filesystem Switch）是内核里的一层抽象：系统调用只认 <code>file</code>、<code>dentry</code>、<code>inode</code>、<code>super_block</code> 这套对象和它们的操作表；ext4、XFS、FUSE、NFS 各自实现操作表，VFS 负责把请求转过去。因此「一个文件系统挂到 VFS 上」就是：注册 <code>file_system_type</code>，挂载时造出 <code>super_block</code> 和根 <code>dentry</code>，再填好 inode、dentry、file 的操作表。</p>
+
+      <figure class="diagram">
+        <div class="diagram-scroll">
+          <svg viewBox="0 0 1000 620" role="img" aria-labelledby="vfs-objects-title">
+            <title id="vfs-objects-title">VFS 对象关系：进程的 fs_struct 和 files_struct 指向 file；file 指向 path、inode 和 address_space；path 由 vfsmount 和 dentry 组成；dentry 指向 inode 与 super_block；super_block 指向 file_system_type</title>
+            <defs>
+              <marker id="vfs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M0 0 L10 5 L0 10 z" fill="#58645a"/>
+              </marker>
+            </defs>
+
+            <rect class="canvas" x="0" y="0" width="1000" height="620"/>
+            <text class="lbl" x="24" y="26">进程侧</text>
+
+            <rect class="node-key" x="32" y="42" width="190" height="34"/>
+            <text class="t" x="127" y="59">task_struct</text>
+            <path class="arrow" d="M127 76 V92" marker-end="url(#vfs-arrow)"/>
+
+            <rect class="node" x="32" y="92" width="240" height="50"/>
+            <text class="t" x="152" y="108">fs_struct</text>
+            <text class="t-small" x="152" y="127">root / pwd（struct path）</text>
+            <path class="arrow" d="M127 142 V168" marker-end="url(#vfs-arrow)"/>
+
+            <rect class="node" x="32" y="168" width="240" height="52"/>
+            <text class="t" x="152" y="184">files_struct</text>
+            <text class="t-small" x="152" y="203">fdtable → struct file*</text>
+            <path class="arrow" d="M272 194 H320" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="278" y="184">fd</text>
+
+            <rect class="node-key" x="320" y="150" width="270" height="140"/>
+            <text class="t-l" x="334" y="168">struct file（一次 open）</text>
+            <text class="t-ls" x="334" y="190">f_path : struct path</text>
+            <text class="t-ls" x="334" y="208">f_inode : struct inode</text>
+            <text class="t-ls" x="334" y="226">f_op : file_operations</text>
+            <text class="t-ls" x="334" y="244">f_mapping : address_space</text>
+            <text class="t-ls" x="334" y="262">f_pos / f_flags / f_mode</text>
+            <text class="t-ls" x="334" y="280">f_cred / private_data</text>
+
+            <path class="arrow" d="M590 162 L640 70" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="598" y="124">f_path</text>
+
+            <rect class="node-key" x="640" y="40" width="310" height="54"/>
+            <text class="t-l" x="654" y="57">struct path</text>
+            <text class="t-ls" x="654" y="77">mnt（vfsmount） + dentry</text>
+
+            <rect class="node" x="640" y="112" width="310" height="74"/>
+            <text class="t-l" x="654" y="129">struct mount（内嵌 vfsmount）</text>
+            <text class="t-ls" x="654" y="149">mnt_root / mnt_sb / mnt_flags</text>
+            <text class="t-ls" x="654" y="168">mnt_parent / mnt_mountpoint / mnt_ns</text>
+
+            <path class="arrow" d="M720 94 V112" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="730" y="103">mnt</text>
+            <path class="arrow" d="M880 94 V200" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="890" y="150">dentry</text>
+
+            <rect class="node-key" x="640" y="200" width="310" height="120"/>
+            <text class="t-l" x="654" y="218">struct dentry（dcache）</text>
+            <text class="t-ls" x="654" y="238">d_name / d_parent</text>
+            <text class="t-ls" x="654" y="256">d_inode（NULL = negative）</text>
+            <text class="t-ls" x="654" y="274">d_op / d_sb / d_flags</text>
+            <text class="t-ls" x="654" y="292">d_seq / d_lockref</text>
+            <text class="t-ls" x="654" y="310">d_sib / d_children</text>
+
+            <path class="arrow" d="M640 278 L590 350" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="598" y="318">d_inode</text>
+
+            <rect class="node-key" x="320" y="330" width="270" height="130"/>
+            <text class="t-l" x="334" y="348">struct inode</text>
+            <text class="t-ls" x="334" y="368">i_ino / i_mode / i_size / i_nlink</text>
+            <text class="t-ls" x="334" y="386">i_op / i_fop</text>
+            <text class="t-ls" x="334" y="404">i_sb / i_mapping</text>
+            <text class="t-ls" x="334" y="422">i_rwsem / i_state</text>
+            <text class="t-ls" x="334" y="440">i_data（内嵌 address_space）</text>
+
+            <path class="arrow" d="M455 290 V330" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="465" y="310">f_inode</text>
+
+            <rect class="node" x="640" y="340" width="310" height="140"/>
+            <text class="t-l" x="654" y="358">struct super_block（已挂载实例）</text>
+            <text class="t-ls" x="654" y="380">s_root（根 dentry）</text>
+            <text class="t-ls" x="654" y="398">s_op / s_type</text>
+            <text class="t-ls" x="654" y="416">s_fs_info / s_dev</text>
+            <text class="t-ls" x="654" y="434">s_mounts / s_umount</text>
+            <text class="t-ls" x="654" y="452">s_flags / s_magic</text>
+
+            <path class="arrow" d="M795 320 V340" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="805" y="330">d_sb</text>
+            <path class="arrow" d="M590 385 H640" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="600" y="375">i_sb</text>
+
+            <rect class="node-key" x="640" y="520" width="310" height="52"/>
+            <text class="t-l" x="654" y="537">struct file_system_type</text>
+            <text class="t-ls" x="654" y="557">name / init_fs_context / kill_sb</text>
+            <path class="arrow" d="M795 480 V520" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="805" y="500">s_type</text>
+
+            <rect class="node-key" x="32" y="330" width="240" height="130"/>
+            <text class="t-l" x="46" y="348">struct address_space</text>
+            <text class="t-ls" x="46" y="368">host（所属 inode）</text>
+            <text class="t-ls" x="46" y="386">i_pages（xarray）+ a_ops</text>
+            <text class="t-ls" x="46" y="404">nrpages / wb_err</text>
+            <text class="t-ls" x="46" y="422">i_mmap（进程映射）</text>
+            <text class="t-ls" x="46" y="440">这是文件的页缓存视图</text>
+
+            <path class="arrow" d="M320 230 L272 370" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="282" y="300">f_mapping</text>
+            <path class="arrow" d="M320 400 H272" marker-end="url(#vfs-arrow)"/>
+            <text class="lbl" x="282" y="390">i_mapping</text>
+
+            <rect class="node-dash" x="32" y="500" width="240" height="52"/>
+            <text class="t-cn" x="152" y="519">page cache</text>
+            <text class="t-small" x="152" y="538">folio，按文件偏移索引</text>
+            <path class="arrow" d="M152 460 V500" marker-end="url(#vfs-arrow)"/>
+          </svg>
+        </div>
+        <figcaption>现代 VFS 的核心对象。箭头是指针；VFS 靠这些指针和对象里的操作表，把系统调用转给具体文件系统。</figcaption>
+      </figure>
+
+      <p>按「进程 → 打开的文件 → 名字 → inode → 文件系统实例」的顺序读：</p>
+      <ul class="plain">
+        <li><strong>fs_struct</strong>：进程的根目录和当前目录，两个 <code>struct path</code>。它是路径解析的起点，和文件描述符表不是一回事。</li>
+        <li><strong>files_struct</strong>：进程的 fdtable，fd 号索引到 <code>struct file</code>。dup、fork 都可能让多个 fd 指向同一个 file。</li>
+        <li><strong>file</strong>：一次 open 产生的「打开文件描述」。带路径、inode、<code>f_op</code>、页缓存映射、偏移和标志；<code>private_data</code> 留给具体文件系统放自己的状态。</li>
+        <li><strong>path</strong>：<code>{ vfsmount, dentry }</code>。同一个 dentry 配上不同的挂载，就是不同的 path；所以 VFS 定位一个文件要同时带挂载和 dentry。</li>
+        <li><strong>dentry</strong>：目录里「一个名字」的缓存项，指向 inode。inode 为 NULL 表示名字存在缓存里但对象不存在（negative dentry）。dcache 只在内存里，不落盘。</li>
+        <li><strong>inode</strong>：文件对象本身：类型、权限、大小、链接数，以及 <code>i_op</code>、<code>i_fop</code>、<code>i_mapping</code>、所属 <code>super_block</code>。硬链接就是多个 dentry 指向同一个 inode。</li>
+        <li><strong>super_block</strong>：一个已挂载文件系统的实例，记着根 dentry、<code>s_op</code>、文件系统类型、私有信息和挂载列表。一个文件系统类型可以同时有多个 super_block。</li>
+        <li><strong>file_system_type</strong>：文件系统驱动类型，向内核注册，带着 <code>init_fs_context</code> 和 <code>kill_sb</code>。它在 <code>/proc/filesystems</code> 里可见。</li>
+        <li><strong>address_space</strong>：inode 的页缓存视图（<code>inode-&gt;i_mapping</code> 通常就是 <code>&amp;inode-&gt;i_data</code>）。它不是进程地址空间；它管理「文件内容在内存里的那些页」。</li>
+      </ul>
+
+      <h2>六张操作表</h2>
+      <p>VFS 到具体文件系统之间没有 if/else，只有这些函数指针。请求走到哪一层，就调用挂在那个对象上的表：</p>
+      <table>
+        <thead>
+          <tr><th>操作表</th><th>挂在谁身上</th><th>什么时候用</th><th>代表方法</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>file_system_type</code></td><td>文件系统类型</td><td>注册、装载一个新的文件系统实例</td><td><code>init_fs_context</code>、<code>kill_sb</code></td></tr>
+          <tr><td><code>super_operations</code></td><td>super_block</td><td>实例的生命周期、inode 分配与回收、同步、统计</td><td><code>alloc_inode</code>、<code>evict_inode</code>、<code>write_inode</code>、<code>sync_fs</code>、<code>statfs</code></td></tr>
+          <tr><td><code>inode_operations</code></td><td>inode</td><td>按目录项查找、创建、改名、取属性、权限</td><td><code>lookup</code>、<code>create</code>、<code>mkdir</code>、<code>rename</code>、<code>getattr</code>、<code>permission</code>、<code>atomic_open</code></td></tr>
+          <tr><td><code>dentry_operations</code></td><td>dentry</td><td>名字缓存是否仍然有效、怎么比较名字</td><td><code>d_revalidate</code>、<code>d_hash</code>、<code>d_compare</code>、<code>d_delete</code></td></tr>
+          <tr><td><code>file_operations</code></td><td>file</td><td>已经打开的文件上的读写、映射、同步、释放</td><td><code>open</code>、<code>read_iter</code>、<code>write_iter</code>、<code>mmap</code>、<code>fsync</code>、<code>release</code></td></tr>
+          <tr><td><code>address_space_operations</code></td><td>address_space</td><td>页缓存与底层存储之间搬运数据</td><td><code>read_folio</code>、<code>readahead</code>、<code>writepages</code>、<code>write_begin</code> / <code>write_end</code>、<code>direct_IO</code></td></tr>
+        </tbody>
+      </table>
+
+      <h2>挂载建立的是哪几根指针</h2>
+      <ol class="steps">
+        <li><strong>注册驱动</strong>：文件系统模块把一个 <code>file_system_type</code> 交给内核，名字进入 <code>/proc/filesystems</code>。</li>
+        <li><strong>造实例</strong>：mount 时 VFS 用 <code>init_fs_context</code> 建 <code>fs_context</code>，调用其 <code>get_tree</code>（文件系统自己填）读磁盘或建立连接，得到 <code>super_block</code> 和根 dentry，<code>s_root</code> 指向根。</li>
+        <li><strong>接到目录树</strong>：<code>vfsmount</code> 被挂到父文件系统的某个 dentry 上，形成 <code>mount</code> 对象。进程的 path 里带的就是 (vfsmount, dentry) 这对指针；跨过挂载点时切换这对指针。</li>
+        <li><strong>打开文件</strong>：VFS 从 dentry 拿到 inode，从 inode 拿 <code>i_fop</code> 造出 file。文件系统只需要实现上面那几张表。</li>
+      </ol>
+
+      <div class="note">
+        <p><strong>原笔记补的两点，现在仍然成立</strong>：原图没有画 <code>fs_struct</code>（进程的根/当前目录）和 <code>address_space</code>（文件内容到内存页的映射）。现在这张图把它们补在了左侧。</p>
+      </div>
+
+      <h2>VFS 不只服务文件系统：设备文件</h2>
+      <p><code>/dev</code> 下的设备节点也是 inode，但它的 <code>i_fop</code> 不是文件系统实现，而是 <code>init_special_inode()</code> 设置的 <code>def_chr_fops</code>；open 时 <code>chrdev_open()</code> 按设备号找到驱动注册的 <code>cdev</code>，再把 <code>file-&gt;f_op</code> 换成驱动的 <code>file_operations</code>。同一套 <code>inode</code> / <code>file</code> / <code>f_op</code> 既能接到 ext4、FUSE，也能接到字符设备驱动。</p>
+      <p>这条路径的完整走读见 <a href="driver-and-file.html">驱动与文件</a>。</p>
+
+      <p class="cite">参考：<a href="https://docs.kernel.org/filesystems/vfs.html" target="_blank" rel="noopener">Linux kernel docs · Overview of the Linux Virtual File System</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/fs.h" target="_blank" rel="noopener">v7.3 · include/linux/fs.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/fs/super_types.h" target="_blank" rel="noopener">super_types.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/dcache.h" target="_blank" rel="noopener">dcache.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/path.h" target="_blank" rel="noopener">path.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/mount.h" target="_blank" rel="noopener">mount.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/fs_struct.h" target="_blank" rel="noopener">fs_struct.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/fdtable.h" target="_blank" rel="noopener">fdtable.h</a>。</p>
+    </section>
+
+    <!-- ============================ 路径解析 ============================ -->
+    <section class="panel" id="panel-lookup" role="tabpanel" aria-labelledby="tab-lookup" tabindex="0" hidden>
+      <h2>open 的主线</h2>
+      <p>openat / openat2 最终都进入 <code>do_sys_openat2</code>；路径查找由 <code>fs/namei.c</code> 完成，最后落到具体文件系统的 <code>inode_operations</code> 和 <code>file_operations</code>。下面的名字以 Linux 7.3 为准。</p>
+
+      <pre class="chain">openat(AT_FDCWD, "/home/liurui/data.txt", O_RDONLY)
+  do_sys_openat2()
+    do_file_open()                 # 7.3；6.x 和大量现有资料里仍叫 do_filp_open()
+      path_openat()
+        path_init()                # 起点：fs_struct->pwd / root，或 *at() 传入的 dfd
+        link_path_walk()           # 处理除最后一段外的所有组件
+          walk_component()
+            lookup_fast()          # dcache 命中就直接走；RCU-walk 也在这里
+            lookup_slow()          # 未命中：i_rwsem + d_alloc_parallel + ->lookup()
+        open_last_lookups()        # 处理最后一段
+          lookup_open()            # 需要时调用 inode->i_op->atomic_open()
+        do_open()
+          vfs_open()
+            do_dentry_open()
+              f->f_op = inode->i_fop
+              f->f_op->open()      # 具体文件系统的 open
+  返回 fd，装进进程的 fdtable</pre>
+
+      <p>这张图里的「具体文件系统」可以是 ext4，也可以是通过 FUSE 接进来的 3FS。VFS 在这里只做三件事：把路径走成 dentry + inode，确定挂载，然后按 ops 表调用。</p>
+
+      <h2>几个关键点</h2>
+      <ul class="plain">
+        <li><strong>nameidata</strong>：path（mnt + dentry）、当前分量 <code>last</code>、解析根 <code>root</code>、flags 和符号链接栈。路径每走一步都在更新它。</li>
+        <li><strong>逐段走</strong>：<code>link_path_walk</code> 拆出每个分量并查权限，<code>walk_component</code> 负责落到下一段；<code>.</code> 和 <code>..</code> 单独处理。</li>
+        <li><strong>快路径</strong>：<code>lookup_fast</code> 直接在 dcache 里找，可以在 RCU 读锁下完成，不睡眠、不拿引用计数；发现缓存不完整或挂载点就退回慢路径。</li>
+        <li><strong>慢路径</strong>：<code>lookup_slow</code> 拿目录 inode 的共享 <code>i_rwsem</code>，用 <code>d_alloc_parallel</code> 创建/等待正在查找的 dentry，最后调用目录 inode 的 <code>i_op->lookup</code>。文件系统在这里读目录内容、填 inode。</li>
+        <li><strong>挂载点</strong>：<code>step_into</code> 处理符号链接和挂载；碰到挂载点时把当前 path 切换到被挂载文件系统的根 dentry。</li>
+        <li><strong>最后一段</strong>：<code>open_last_lookups</code> 先查缓存，再 <code>lookup_open</code>；需要创建或合并查找和打开时，文件系统可以用 <code>i_op->atomic_open</code>（FUSE 的 <code>fuse_atomic_open</code> 就是这种用法）。</li>
+        <li><strong>打开 file</strong>：<code>do_open</code> 做权限、截断等检查后调用 <code>vfs_open</code> → <code>do_dentry_open</code>；这里才把 <code>f_op</code> 设成 <code>inode-&gt;i_fop</code>，并调用 <code>f_op-&gt;open</code>。</li>
+      </ul>
+
+      <div class="note">
+        <p><strong>RCU-walk 与 REF-walk</strong>：VFS 先用 <code>LOOKUP_RCU</code> 尝试一遍轻量的路径查找；遇到需要睡眠的情况返回 <code>-ECHILD</code>，再用带引用计数和锁的 REF-walk 重走。所以「直接查 dcache」和「问文件系统要 inode」是两条速度、同步方式都不同的路径。</p>
+        <p><strong>openat2</strong>：<code>openat2(2)</code> 通过 <code>resolve</code> 字段传入 <code>RESOLVE_BENEATH</code>、<code>RESOLVE_IN_ROOT</code> 等限制，路径解析会在 VFS 层就拒绝越界，而不只是靠应用自己检查。</p>
+      </div>
+
+      <p class="cite">参考：<a href="https://docs.kernel.org/filesystems/path-lookup.html" target="_blank" rel="noopener">Linux kernel docs · Pathname lookup</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/namei.c" target="_blank" rel="noopener">v7.3 · fs/namei.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/open.c" target="_blank" rel="noopener">fs/open.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/fs.h" target="_blank" rel="noopener">include/linux/fs.h</a>。</p>
+    </section>
+
+    <!-- ============================ 读写与 page cache ============================ -->
+    <section class="panel" id="panel-io" role="tabpanel" aria-labelledby="tab-io" tabindex="0" hidden>
+      <h2>read 落到 page cache，再落到 a_ops</h2>
+      <pre class="chain">read(fd, buf, n)
+  ksys_read()
+    vfs_read()
+      new_sync_read()               # 把用户缓冲区包成 iov_iter
+        file->f_op->read_iter       # 具体文件系统的 read_iter
+          generic_file_read_iter()
+            filemap_read()
+              页缓存命中：把 folio 的内容拷到用户缓冲区
+              未命中：address_space->a_ops->read_folio / readahead
+                        （ext4：ext4_read_folio；FUSE：fuse_read_folio）</pre>
+
+      <p>页缓存的核心对象是 <code>inode-&gt;i_mapping</code> 这个 <code>address_space</code>。缓存单位是 folio，按文件内偏移索引，存在 <code>i_pages</code>（xarray）里；<code>a_ops</code> 决定缺页时怎么去底层存储取数据、写回时怎么落盘。</p>
+
+      <h2>几条常见路径</h2>
+      <table>
+        <thead>
+          <tr><th>操作</th><th>路径</th><th>落点</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>缓冲读</td>
+            <td><code>vfs_read</code> → <code>new_sync_read</code> → <code>f_op-&gt;read_iter</code> → <code>generic_file_read_iter</code> → <code>filemap_read</code></td>
+            <td>页缓存命中就直接拷贝；未命中走 <code>a_ops-&gt;read_folio</code> / <code>readahead</code>，再拷给用户。</td>
+          </tr>
+          <tr>
+            <td>缓冲写</td>
+            <td><code>vfs_write</code> → <code>new_sync_write</code> → <code>f_op-&gt;write_iter</code>（ext4：<code>ext4_buffered_write_iter</code>）→ <code>generic_perform_write</code></td>
+            <td><code>a_ops-&gt;write_begin</code> / <code>write_end</code> 把数据写进页缓存并标脏；之后由 <code>writepages</code> 写回。</td>
+          </tr>
+          <tr>
+            <td>直接 I/O</td>
+            <td><code>O_DIRECT</code> / <code>IOCB_DIRECT</code> → 文件系统的 direct 分支</td>
+            <td>ext4 走 <code>iomap_dio_rw</code>，FUSE 走 <code>fuse_direct_read_iter</code>；绕过页缓存。</td>
+          </tr>
+          <tr>
+            <td>mmap 缺页</td>
+            <td><code>vm_ops-&gt;fault</code> → <code>filemap_fault</code></td>
+            <td>把文件的页映射进进程地址空间；私有映射写时复制，共享映射的脏页回写文件。</td>
+          </tr>
+          <tr>
+            <td>写回</td>
+            <td>脏 folio → <code>a_ops-&gt;writepages</code> → 块层</td>
+            <td>具体文件系统决定文件偏移到块的映射；块设备之后就是 I/O 栈那篇笔记里的 bio / 调度 / 驱动。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>ext4 与 FUSE 的分叉点</h2>
+      <ul class="plain">
+        <li><strong>ext4</strong>：<code>ext4_file_read_iter</code> 在 DAX / direct I/O / 缓冲读之间选；缓冲写走 <code>ext4_buffered_write_iter</code>，最终调用 <code>generic_perform_write</code> 和 ext4 的 <code>write_begin</code> / <code>write_end</code>。</li>
+        <li><strong>FUSE</strong>：<code>fuse_file_read_iter</code> 先看 open 时返回的 <code>FOPEN_DIRECT_IO</code>；有就 <code>fuse_direct_read_iter</code>，没有就 <code>fuse_cache_read_iter</code> → <code>generic_file_read_iter</code>。走缓存时由 <code>fuse_file_aops</code> 的 <code>read_folio</code> / <code>readahead</code> 把请求变成 FUSE 请求。</li>
+      </ul>
+
+      <div class="note">
+        <p><strong>和 2.6 原稿的对应</strong>：原来的 <code>page</code>、radix tree、<code>readpage</code>、<code>mpage_readpage</code>、<code>generic_file_aio_read</code> 这套名字，现在分别对应 folio、xarray <code>i_pages</code>、<code>read_folio</code>、iomap 和 <code>filemap_read</code>。最后一节有一张完整对照。</p>
+      </div>
+
+      <p class="cite">参考：<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/read_write.c" target="_blank" rel="noopener">v7.3 · fs/read_write.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/mm/filemap.c" target="_blank" rel="noopener">mm/filemap.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/include/linux/fs.h" target="_blank" rel="noopener">include/linux/fs.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/ext4/file.c" target="_blank" rel="noopener">fs/ext4/file.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/fuse/file.c" target="_blank" rel="noopener">fs/fuse/file.c</a>。</p>
+    </section>
+
+    <!-- ============================ 3FS × FUSE ============================ -->
+    <section class="panel" id="panel-3fs" role="tabpanel" aria-labelledby="tab-3fs" tabindex="0" hidden>
+      <h2>为什么拿 3FS 做例子</h2>
+      <p>3FS（Fire-Flyer File System）是 DeepSeek 开源的分布式文件系统，面向 AI 训练和推理的数据加载、checkpoint 与 KVCache。它的元数据服务是无状态的，元数据放在事务型 KV（FoundationDB）；数据按 chunk 存在存储服务上，用 CRAQ 做多副本，走 RDMA。对应用提供两种客户端：FUSE 客户端和原生的 USRBIO。</p>
+      <p>关键是：<strong>3FS 自己不是内核里的文件系统模块</strong>。内核里注册的文件系统类型是通用的 <code>fuse</code>；3FS 的 <code>hf3fs_fuse</code> 是用户态守护进程（基于 libfuse 3.16+），它通过 FUSE 提供的接口把语义实现出来。</p>
+
+      <figure class="diagram">
+        <div class="diagram-scroll">
+          <svg viewBox="0 0 1000 620" role="img" aria-labelledby="fuse-hook-title">
+            <title id="fuse-hook-title">3FS 通过 FUSE 挂到 VFS：应用发系统调用进入 VFS，VFS 调用 fuse.ko 的操作，fuse.ko 通过 /dev/fuse 把请求交给用户态的 hf3fs_fuse 守护进程，守护进程访问 3FS 元数据服务和存储服务；USRBIO 则通过共享内存绕过 /dev/fuse 的数据通路</title>
+            <defs>
+              <marker id="fuse-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M0 0 L10 5 L0 10 z" fill="#58645a"/>
+              </marker>
+              <marker id="fuse-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M0 0 L10 5 L0 10 z" fill="#A65A12"/>
+              </marker>
+            </defs>
+
+            <rect class="canvas" x="0" y="0" width="1000" height="620"/>
+            <rect class="userband" x="0" y="0" width="1000" height="250"/>
+            <text class="lbl" x="24" y="28">用户态</text>
+            <text class="lbl" x="24" y="278">内核态</text>
+            <line class="boundary" x1="20" y1="250" x2="980" y2="250"/>
+
+            <rect class="node-key" x="40" y="54" width="220" height="100"/>
+            <text class="t-cn" x="150" y="76">应用进程</text>
+            <text class="t-small" x="150" y="100">open / read / write</text>
+            <text class="t-small" x="150" y="122">USRBIO：注册 fd</text>
+
+            <rect class="node-key" x="500" y="40" width="300" height="164"/>
+            <text class="t-cn" x="650" y="62">hf3fs_fuse 守护进程（libfuse）</text>
+            <text class="t-small" x="650" y="88">hf3fs_oper：lookup / getattr</text>
+            <text class="t-small" x="650" y="108">open / read / write / create ...</text>
+            <text class="t-small" x="650" y="132">native client（USRBIO / Ior / Iov）</text>
+            <text class="t-small" x="650" y="154">fuse_session_new / fuse_session_mount</text>
+            <text class="t-small" x="650" y="180">请求最终变成 3FS RPC</text>
+
+            <rect class="node" x="830" y="30" width="150" height="70"/>
+            <text class="t-cn" x="905" y="52">3FS Meta</text>
+            <text class="t-small" x="905" y="74">FoundationDB</text>
+            <rect class="node" x="830" y="120" width="150" height="80"/>
+            <text class="t-cn" x="905" y="142">3FS Storage</text>
+            <text class="t-small" x="905" y="162">chunk / CRAQ</text>
+            <text class="t-small" x="905" y="182">RDMA / SSD</text>
+
+            <path class="arrow" d="M800 66 H830" marker-end="url(#fuse-arrow)"/>
+            <text class="dnote" x="793" y="52" text-anchor="end">元数据</text>
+            <path class="arrow" d="M800 150 H830" marker-end="url(#fuse-arrow)"/>
+            <text class="dnote" x="793" y="138" text-anchor="end">数据</text>
+
+            <path class="arrow2" d="M260 150 H500" marker-start="url(#fuse-arrow-accent)" marker-end="url(#fuse-arrow-accent)"/>
+            <text class="t-accent" x="380" y="132">USRBIO：Ior / Iov 共享内存</text>
+            <text class="dnote" x="380" y="170" text-anchor="middle">数据面绕过 /dev/fuse；open / stat 等元数据仍走 FUSE</text>
+
+            <path class="arrow" d="M150 154 V330" marker-end="url(#fuse-arrow)"/>
+            <text class="dnote" x="160" y="228">syscall</text>
+
+            <rect class="node-key" x="40" y="330" width="270" height="120"/>
+            <text class="t-l" x="54" y="348">VFS</text>
+            <text class="t-ls" x="54" y="370">file / dentry / inode / super_block</text>
+            <text class="t-ls" x="54" y="388">i_op / f_op / a_ops 分发</text>
+            <text class="t-ls" x="54" y="406">path 查找、dcache</text>
+            <text class="t-ls" x="54" y="424">address_space（页缓存）</text>
+
+            <rect class="node-key" x="390" y="330" width="280" height="140"/>
+            <text class="t-l" x="404" y="348">fuse.ko</text>
+            <text class="t-ls" x="404" y="370">fuse_fs_type（init_fs_context）</text>
+            <text class="t-ls" x="404" y="388">fuse_dir_inode_operations</text>
+            <text class="t-ls" x="404" y="406">fuse_file_operations</text>
+            <text class="t-ls" x="404" y="424">fuse_file_aops</text>
+            <text class="t-ls" x="404" y="442">FUSE_LOOKUP / OPEN / READ ...</text>
+            <text class="t-ls" x="404" y="460">super_operations / dentry_operations</text>
+
+            <path class="arrow" d="M310 385 H390" marker-end="url(#fuse-arrow)"/>
+            <text class="dnote" x="350" y="372" text-anchor="middle">i_op / f_op</text>
+
+            <path class="arrow" d="M150 450 V490" marker-end="url(#fuse-arrow)"/>
+            <text class="dnote" x="160" y="470">通用读写</text>
+
+            <rect class="node" x="40" y="490" width="270" height="70"/>
+            <text class="t-cn" x="175" y="510">page cache（address_space）</text>
+            <text class="t-small" x="175" y="532">folio + xarray i_pages</text>
+            <text class="t-small" x="175" y="552">fuse_file_aops 负责回填</text>
+
+            <path class="arrow" d="M530 330 V204" marker-end="url(#fuse-arrow)"/>
+            <text class="dnote" x="542" y="268">FUSE 请求</text>
+            <text class="dnote" x="542" y="288">/dev/fuse 队列</text>
+
+            <text class="dnote" x="24" y="600">VFS 看到的是 fuse，不是 3FS；3FS 的语义都在用户态守护进程里。</text>
+          </svg>
+        </div>
+        <figcaption>3FS 挂到 VFS 的方式：内核侧是通用的 FUSE，用户态 <code>hf3fs_fuse</code> 实现 FUSE 请求，再访问 3FS 的元数据与存储服务。USRBIO 走共享内存的另一条数据面。</figcaption>
+      </figure>
+
+      <h2>FUSE 内核侧提供的「接口面」</h2>
+      <p>从 VFS 的角度，3FS 和任何其他 FUSE 文件系统没有区别，看到的都是 fuse 模块填好的表和函数。对应关系大致是：</p>
+      <table>
+        <thead>
+          <tr><th>VFS 这一侧</th><th>FUSE 内核侧</th><th>3FS 用户态</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>file_system_type.init_fs_context</code></td>
+            <td><code>fuse_fs_type</code>（name = <code>fuse</code>，允许用户命名空间挂载）</td>
+            <td><code>hf3fs_fuse_main</code> 启动；<code>fuse_session_new</code> + <code>fuse_session_mount</code></td>
+          </tr>
+          <tr>
+            <td><code>inode_operations.lookup / create / atomic_open</code></td>
+            <td><code>fuse_dir_inode_operations</code></td>
+            <td><code>hf3fs_oper</code> 的 <code>lookup / create / ...</code></td>
+          </tr>
+          <tr>
+            <td><code>dentry_operations</code></td>
+            <td><code>fuse_dentry_operations</code>（<code>d_revalidate</code>、<code>d_delete</code> 等）</td>
+            <td>由 FUSE 协议的超时、通知与 revalidate 结果决定</td>
+          </tr>
+          <tr>
+            <td><code>file_operations</code></td>
+            <td><code>fuse_file_operations</code>（<code>open / read_iter / write_iter / release</code>）</td>
+            <td><code>hf3fs_oper</code> 的 <code>open / read / write / release</code></td>
+          </tr>
+          <tr>
+            <td><code>address_space_operations</code></td>
+            <td><code>fuse_file_aops</code>（<code>read_folio / readahead / writepages / direct_IO</code>）</td>
+            <td>数据经 FUSE 请求、或走 direct I/O 分支</td>
+          </tr>
+          <tr>
+            <td><code>super_operations</code></td>
+            <td><code>fuse_super_operations</code></td>
+            <td>元数据服务提供 inode 属性、<code>statfs</code> 等</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>请求怎样从 VFS 到 3FS</h2>
+      <ol class="steps">
+        <li><strong>VFS 调用操作表</strong>：例如 <code>inode-&gt;i_op-&gt;lookup</code> 进入 <code>fuse_lookup</code>，<code>file-&gt;f_op-&gt;read_iter</code> 进入 <code>fuse_file_read_iter</code>。</li>
+        <li><strong>FUSE 内核模块发请求</strong>：<code>fuse_lookup</code> 组装 <code>FUSE_LOOKUP</code> 请求，通过 <code>/dev/fuse</code> 交给守护进程；读取则可能由页缓存触发 <code>FUSE_READ</code>。</li>
+        <li><strong>守护进程实现语义</strong>：<code>hf3fs_fuse</code> 的 <code>hf3fs_lookup</code>、<code>hf3fs_read</code> 等函数处理请求，向元数据服务查 inode / 目录项，向存储服务读 chunk。</li>
+        <li><strong>结果回填</strong>：查找结果回到内核后，<code>fuse_lookup_name</code> 调 <code>fuse_iget</code> 建 VFS inode，<code>d_splice_alias</code> 接到 dentry 上；之后同一路径可以直接命中 dcache。</li>
+      </ol>
+
+      <h2>数据面：FUSE 与 USRBIO</h2>
+      <ul class="plain">
+        <li><strong>普通 FUSE 路径</strong>：每次 read / write 都要经过 VFS → fuse.ko → <code>/dev/fuse</code> → <code>hf3fs_fuse</code> → 3FS 存储服务。内核可以用页缓存（读缓存），也可以在 open 时选择 direct I/O；3FS 的 <code>hf3fs_init</code> 会按配置请求 writeback cache 能力，<code>hf3fs_open</code> 在 <code>O_DIRECT</code> 或关闭读缓存（且不是 <code>O_NONBLOCK</code>）时设置 <code>direct_io</code>。</li>
+        <li><strong>USRBIO</strong>：应用先用普通 <code>open()</code> 拿到 fd，再注册 fd、创建共享内存的 Ior（提交环）和 Iov（缓冲区），把读/写请求直接排给 FUSE 守护进程里的原生客户端。数据面不再经过 <code>/dev/fuse</code> 的拷贝；元数据操作仍然走 FUSE，保持 POSIX 语义一致。</li>
+        <li><strong>动机</strong>：3FS 的设计笔记指出 FUSE 有内存拷贝和共享队列锁争用的开销，且对很小的随机读、同一文件并发写不理想，所以把高性能数据面做成守护进程内的原生客户端。</li>
+      </ul>
+
+      <p class="cite">参考：<a href="https://github.com/deepseek-ai/3FS" target="_blank" rel="noopener">deepseek-ai/3FS</a>、<a href="https://github.com/deepseek-ai/3FS/blob/main/docs/design_notes.md" target="_blank" rel="noopener">3FS Design Notes</a>、<a href="https://github.com/deepseek-ai/3FS/blob/main/src/lib/api/UsrbIo.md" target="_blank" rel="noopener">USRBIO API Reference</a>、<a href="https://github.com/deepseek-ai/3FS/blob/main/src/fuse/FuseOps.cc" target="_blank" rel="noopener">3FS · src/fuse/FuseOps.cc</a>、<a href="https://github.com/deepseek-ai/3FS/blob/main/src/fuse/FuseMainLoop.cc" target="_blank" rel="noopener">FuseMainLoop.cc</a>、<a href="https://docs.kernel.org/filesystems/fuse/fuse.html" target="_blank" rel="noopener">Linux kernel docs · FUSE</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/fuse/inode.c" target="_blank" rel="noopener">v7.3 · fs/fuse/inode.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/fuse/dir.c" target="_blank" rel="noopener">fs/fuse/dir.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/fuse/file.c" target="_blank" rel="noopener">fs/fuse/file.c</a>。</p>
+    </section>
+
+    <!-- ============================ 走一次 open ============================ -->
+    <section class="panel" id="panel-walk" role="tabpanel" aria-labelledby="tab-walk" tabindex="0" hidden>
+      <h2>场景</h2>
+      <p>3FS 已经通过 FUSE 挂在 <code>/mnt/3fs</code>。应用执行：</p>
+      <pre class="chain">fd = open("/mnt/3fs/ckpt/step-1000.pt", O_RDONLY);
+read(fd, buf, n);</pre>
+
+      <h2>open 与 read 的核心调用链</h2>
+      <pre class="chain">openat(AT_FDCWD, "/mnt/3fs/ckpt/step-1000.pt", O_RDONLY)
+  do_sys_openat2() → do_file_open() → path_openat()
+    path_init()
+    link_path_walk()               # mnt / 3fs / ckpt
+      walk_component()
+        lookup_fast() / lookup_slow()
+          inode->i_op->lookup()    # FUSE 上：fuse_lookup → FUSE_LOOKUP
+    open_last_lookups()            # 最后一段 step-1000.pt
+      lookup_open()
+        inode->i_op->atomic_open() # fuse_atomic_open
+    do_open() → vfs_open() → do_dentry_open()
+      f->f_op = inode->i_fop      # fuse_file_operations
+      f->f_op->open()              # fuse_open → FUSE_OPEN
+
+read(fd, buf, n)
+  ksys_read() → vfs_read() → new_sync_read()
+    file->f_op->read_iter()        # fuse_file_read_iter
+      fuse_cache_read_iter()       # 或 direct 分支
+        generic_file_read_iter() → filemap_read()
+          未命中 → fuse_read_folio() → FUSE_READ
+
+close(fd)
+  最后一次 fput → file->f_op->release() # fuse_release → FUSE_RELEASE</pre>
+
+      <h2>VFS 只在这四处切换</h2>
+      <table>
+        <thead>
+          <tr><th>VFS 调用点</th><th>FUSE 内核侧</th><th>3FS 侧发生什么</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>inode-&gt;i_op-&gt;lookup</code></td>
+            <td><code>fuse_lookup</code> → <code>FUSE_LOOKUP</code></td>
+            <td><code>hf3fs_lookup</code> 查元数据服务；返回 inode 属性和 nodeid。</td>
+          </tr>
+          <tr>
+            <td><code>inode-&gt;i_fop</code></td>
+            <td><code>fuse_file_operations</code></td>
+            <td>open 时由 <code>fuse_open</code> 发 <code>FUSE_OPEN</code>，守护进程返回文件句柄。</td>
+          </tr>
+          <tr>
+            <td><code>file-&gt;f_op-&gt;read_iter</code></td>
+            <td><code>fuse_file_read_iter</code></td>
+            <td>走页缓存时由 <code>fuse_read_folio</code> 发 <code>FUSE_READ</code>；走 direct I/O 时直接发请求。</td>
+          </tr>
+          <tr>
+            <td><code>file-&gt;f_op-&gt;release</code></td>
+            <td><code>fuse_release</code> → <code>FUSE_RELEASE</code></td>
+            <td>释放 3FS 侧的文件会话/句柄。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>按步骤看</h2>
+      <ol class="steps">
+        <li><strong>先走挂载点</strong>：<code>/mnt</code> 和 <code>/mnt/3fs</code> 在宿主文件系统上解析；走到 <code>3fs</code> 这个挂载点时，VFS 把 path 里的 vfsmount 换成 FUSE 挂载，dentry 换成它的根。后面的 <code>ckpt</code> 才进入 FUSE。</li>
+        <li><strong>查名字</strong>：<code>ckpt</code> 在 dcache 里没有，<code>lookup_slow</code> 调用 FUSE 的 <code>lookup</code>；<code>step-1000.pt</code> 是最后一段，交给 <code>lookup_open</code> / <code>fuse_atomic_open</code>。FUSE 的 lookup 返回 nodeid 和属性，内核用 <code>fuse_iget</code> 建 inode，再用 <code>d_splice_alias</code> 把 dentry 接上。</li>
+        <li><strong>打开 file</strong>：<code>do_dentry_open</code> 把 <code>f_op</code> 设成 FUSE 的 <code>fuse_file_operations</code>，调用 <code>fuse_open</code>；<code>FUSE_OPEN</code> 的回复里带文件句柄，存在 <code>file-&gt;private_data</code>（<code>struct fuse_file</code>）。</li>
+        <li><strong>读数据</strong>：<code>fuse_file_read_iter</code> 根据 open 时协商的 <code>FOPEN_DIRECT_IO</code> 选 direct 或缓存路径。走缓存时，第一次读缺页会把请求变成 <code>FUSE_READ</code>，<code>hf3fs_read</code> 从 3FS 存储服务取数据，填回页缓存，再拷到用户缓冲区。</li>
+        <li><strong>关文件</strong>：<code>close</code> 只减少 fd；最后一个引用释放时 <code>__fput</code> 调 <code>f_op-&gt;release</code>，即 <code>fuse_release</code>。</li>
+      </ol>
+
+      <div class="note">
+        <p><strong>USRBIO 不在这条链里</strong>：如果应用打开后改用 USRBIO，open / stat / lookup 仍然走上面的 VFS → FUSE → 元数据的路径，但 read / write 变成应用与 <code>hf3fs_fuse</code> 之间的共享内存环，不再每次穿过 <code>/dev/fuse</code> 和页缓存。</p>
+      </div>
+
+      <p class="cite">参考：<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/namei.c" target="_blank" rel="noopener">v7.3 · fs/namei.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/fuse/dir.c" target="_blank" rel="noopener">fs/fuse/dir.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/fuse/file.c" target="_blank" rel="noopener">fs/fuse/file.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/fuse/inode.c" target="_blank" rel="noopener">fs/fuse/inode.c</a>、<a href="https://github.com/deepseek-ai/3FS/blob/main/src/fuse/FuseOps.cc" target="_blank" rel="noopener">3FS · FuseOps.cc</a>。</p>
+    </section>
+
+    <!-- ============================ 磁盘布局 ============================ -->
+    <section class="panel" id="panel-disk" role="tabpanel" aria-labelledby="tab-disk" tabindex="0" hidden>
+      <h2>ext3 的磁盘布局</h2>
+      <figure class="fig">
+        <img src="../assets/vfs/01.png" alt="ext3 文件系统磁盘布局图：超级块、组描述符、块组中的块位图、inode 位图、inode 表和数据块；右下角展开 inode 128 字节的字段" loading="lazy">
+        <figcaption>原稿《ext3文件系统结构图》（2009 年）。图里的关键概念今天仍然成立，但 superblock 位置、inode 大小和 ext4 的差异要按下面补正。</figcaption>
+      </figure>
+
+      <h2>自上而下看</h2>
+      <ul class="plain">
+        <li><strong>分区表不是文件系统的一部分</strong>：MBR / GPT 在磁盘开头，文件系统从分区起点开始。图最上方把 MBR 和超级块画在一起，是两个层次；文件系统自己的前 1024 字节是 boot block，超级块在偏移 <code>1024</code>。</li>
+        <li><strong>超级块</strong>：记块大小、inode 总数、块总数、每块组的块数 / inode 数、空闲计数、<code>s_inode_size</code>、组描述符表位置。块大小 4KiB 时超级块在块 0 偏移 1024；块大小 1KiB 时在块 1——原图也提到了这一点。</li>
+        <li><strong>组描述符</strong>：每个块组一个，记录该组的块位图、inode 位图、inode 表在什么位置，以及组内空闲块 / inode 计数。</li>
+        <li><strong>每个块组</strong>：块位图 → inode 位图 → inode 表 → 数据块。位图里 1 表示已用；inode 表是定长记录的数组。</li>
+        <li><strong>inode</strong>：ext2 / ext3 固定 128 字节；ext4 默认 256 字节。inode 表大小 = inode 大小 × 每组 inode 数。</li>
+        <li><strong>文件数据</strong>：ext3 用直接 / 间接块指针定位数据块；ext4 用 extent tree（extent 描述一段连续块）。块组的基本组成没变。</li>
+      </ul>
+
+      <h2>ext3 与 ext4</h2>
+      <p>ext3 是加了日志（JBD）的 ext2；ext4 在此基础上支持 extent、更大的 inode、校验和等。ext3 的独立内核驱动在 Linux 4.3 已被移除；ext2 的独立驱动还在，但自 6.9 起标记为 DEPRECATED（建议用 ext4 驱动）。ext4 驱动完全兼容 ext2 / ext3，代码里也注册 ext3（以及未启用独立 ext2 驱动时的 ext2）文件系统类型。所以今天看到「ext3 文件系统结构图」，应当把它当作 ext4 块组布局的前身来读。</p>
+
+      <p class="cite">参考：<a href="https://docs.kernel.org/filesystems/ext4/overview.html" target="_blank" rel="noopener">ext4 docs · High Level Design</a>、<a href="https://docs.kernel.org/filesystems/ext4/blockgroup.html" target="_blank" rel="noopener">ext4 docs · Block Group Descriptors</a>、<a href="https://docs.kernel.org/filesystems/ext4/inodes.html" target="_blank" rel="noopener">ext4 docs · Inodes</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/ext4/super.c" target="_blank" rel="noopener">v7.3 · fs/ext4/super.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/ext2/Kconfig" target="_blank" rel="noopener">v7.3 · fs/ext2/Kconfig</a>。</p>
+    </section>
+
+    <!-- ============================ 2.6 → 7.x ============================ -->
+    <section class="panel" id="panel-evolution" role="tabpanel" aria-labelledby="tab-evolution" tabindex="0" hidden>
+      <h2>现在版本是多少</h2>
+      <p>原笔记基于 Linux 2.6.32.60。截至 <strong>2026-12-20</strong>，kernel.org 上的最新稳定版是 <strong>7.3.10</strong>，mainline 是 7.4-rc7，当前 longterm 是 6.18.69（此外还有 6.12、6.6、6.1 等 LTS）。本文的对象和调用名以 <strong>7.3</strong> 源码为准；docs.kernel.org 当前展示的是 7.4-rc7 的文档。</p>
+
+      <h2>原稿的数据关系图</h2>
+      <figure class="fig narrow">
+        <img src="../assets/vfs/02.png" alt="2.6 时代的 VFS 数据结构关系图：三个进程的 files_struct 指向 file，file 指向 file_operations、dentry 和 inode，dentry cache 指向 inode，inode 指向 inode_operations 和 super_block" loading="lazy">
+        <figcaption>原稿《linux文件系统内核数据关系》的关系图。对象关系仍然成立，字段名和操作表则以最后一节为准。</figcaption>
+      </figure>
+      <p>这张 2.6 时代的图仍然值得看：它把「进程的 fd → file → dentry → inode → super_block」串了起来。变化在于：图中的 <code>f_dentry</code> 在 2.6.32 里已经是 <code>f_path.dentry</code> 的宏，后来统一写成 <code>f_path</code>；<code>d_mounted</code>、<code>d_subdirs</code>、<code>d_count</code> 等 dentry 字段被 RCU 查找、<code>d_lockref</code> 和新的子项结构替代；inode 上的 <code>i_op</code> / <code>i_fop</code> 指针在 2.6.32 已经存在，后来 <code>inode_operations</code> 又增加了 <code>atomic_open</code>、带 <code>mnt_idmap</code> 的 <code>getattr</code> / <code>permission</code> 等入口。原图也没有 <code>fs_struct</code> 和 <code>address_space</code>，原笔记文字里已经补过，这两者在现代对象图里各就各位。</p>
+
+      <h2>名字对照</h2>
+      <table>
+        <thead>
+          <tr><th>主题</th><th>2.6 原稿</th><th>7.x 现在</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>open 入口</td>
+            <td><code>do_sys_open</code>、<code>do_filp_open</code></td>
+            <td><code>do_sys_openat2</code>、<code>do_file_open</code>（7.3；6.x 仍叫 <code>do_filp_open</code>）、<code>openat2</code> 的 <code>RESOLVE_*</code></td>
+          </tr>
+          <tr>
+            <td>路径查找</td>
+            <td><code>path_lookup_open</code>、<code>path_walk</code>、<code>__link_path_walk</code>、<code>__d_lookup</code>、<code>real_lookup</code></td>
+            <td><code>path_init</code> + <code>link_path_walk</code> + <code>walk_component</code>；<code>lookup_fast</code>（RCU 可走）/ <code>lookup_slow</code>；<code>d_alloc_parallel</code> 处理并发查找</td>
+          </tr>
+          <tr>
+            <td>挂载</td>
+            <td><code>file_system_type.get_sb</code>、<code>get_sb_bdev</code></td>
+            <td><code>file_system_type.init_fs_context</code> + <code>fs_context</code> / <code>get_tree</code>；<code>fsopen</code> / <code>fsconfig</code> / <code>fsmount</code> / <code>move_mount</code> 的新挂载 API</td>
+          </tr>
+          <tr>
+            <td>file / dentry</td>
+            <td><code>f_dentry</code>（宏）、<code>d_count</code> / <code>d_lock</code> / <code>d_mounted</code> / <code>d_subdirs</code></td>
+            <td><code>f_path</code>；<code>d_lockref</code>、<code>d_seq</code>、<code>d_flags</code>、<code>d_sib</code> / <code>d_children</code>；RCU-walk 支持</td>
+          </tr>
+          <tr>
+            <td>页缓存</td>
+            <td><code>page</code>、radix tree <code>page_tree</code>、<code>readpage</code>、<code>mpage_readpage</code>、<code>generic_file_aio_read</code></td>
+            <td>folio、xarray <code>i_pages</code>、<code>read_folio</code> / <code>readahead</code>、iomap、<code>generic_file_read_iter</code> → <code>filemap_read</code></td>
+          </tr>
+          <tr>
+            <td>写回与 mmap</td>
+            <td><code>mpage_writepage</code>、<code>writeback_inodes</code>、<code>commit_write</code></td>
+            <td><code>a_ops-&gt;writepages</code>（ext4 的 <code>ext4_writepages</code>、FUSE 的 <code>fuse_writepages</code>）、<code>write_begin</code> / <code>write_end</code> 使用 folio；mmap 仍由 <code>vm_ops-&gt;fault</code> 进入 <code>filemap_fault</code></td>
+          </tr>
+          <tr>
+            <td>文件系统类型</td>
+            <td>ext3 独立驱动，<code>ext3_get_sb</code> / <code>ext3_fill_super</code></td>
+            <td>ext3 驱动 4.3 移除；ext4 驱动兼容 ext2 / ext3，走 <code>ext4_init_fs_context</code> / <code>get_tree_bdev</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="note">
+        <p><strong>读老资料的提醒</strong>：函数名在 7.x 仍可能继续变化（例如 7.3 把 <code>do_filp_open</code> 改成了 <code>do_file_open</code>）。判断「这条路径还成不成立」时，先看对象和操作表这一层；那些才是 VFS 长期稳定的部分。</p>
+        <p><strong>本文的取舍</strong>：只追主线——注册、挂载、路径、打开、页缓存；符号链接栈、RCU seqlock 细节、具体的锁与重试路径都没有展开，需要时再看 docs.kernel.org 的 Pathname lookup。</p>
+      </div>
+
+      <p class="cite">参考：<a href="https://www.kernel.org/" target="_blank" rel="noopener">kernel.org releases</a>、<a href="https://docs.kernel.org/filesystems/vfs.html" target="_blank" rel="noopener">VFS 概览</a>、<a href="https://docs.kernel.org/filesystems/mount_api.html" target="_blank" rel="noopener">Filesystem Mount API</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/namei.c" target="_blank" rel="noopener">v7.3 · fs/namei.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v6.18/fs/namei.c" target="_blank" rel="noopener">v6.18 · fs/namei.c</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v2.6.32/include/linux/fs.h" target="_blank" rel="noopener">v2.6.32 · include/linux/fs.h</a>、<a href="https://raw.githubusercontent.com/torvalds/linux/v7.3/fs/ext4/super.c" target="_blank" rel="noopener">v7.3 · fs/ext4/super.c</a>。</p>
+    </section>
+
+  </div>
+
+  <footer class="doc-foot">
+    <p>合并自三篇有道云笔记：《linux文件系统内核数据关系》《linux内核文件系统代码分析(2.6.32.60)》《ext3文件系统结构图》，按主题重新分节；文字按 Linux 7.3 源码和 kernel.org 文档核对更新，配图保留并作为历史参照。</p>
+    <p>本组迁移只保留 html 阅读版，不生成 md 文件。图片放在 <code>assets/vfs/</code>。</p>
+  </footer>
+
+</main>
+<script>
+(function () {
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+  var panels = tabs.map(function (tab) {
+    return document.getElementById(tab.getAttribute('aria-controls'));
+  });
+
+  function select(tab, moveFocus) {
+    tabs.forEach(function (t, i) {
+      var active = t === tab;
+      t.setAttribute('aria-selected', active ? 'true' : 'false');
+      t.tabIndex = active ? 0 : -1;
+      panels[i].hidden = !active;
+    });
+    if (moveFocus) tab.focus();
+    var id = tab.id.replace(/^tab-/, '');
+    history.replaceState(null, '', '#' + id);
+  }
+
+  tabs.forEach(function (tab, i) {
+    tab.addEventListener('click', function () { select(tab, false); });
+    tab.addEventListener('keydown', function (e) {
+      var next = null;
+      if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      if (next !== null) {
+        e.preventDefault();
+        select(tabs[next], true);
+      }
+    });
+  });
+
+  var wanted = 'tab-' + location.hash.slice(1);
+  var initial = tabs.filter(function (t) { return t.id === wanted; })[0];
+  if (initial) select(initial, false);
+})();
+</script>
+</body>
+</html>

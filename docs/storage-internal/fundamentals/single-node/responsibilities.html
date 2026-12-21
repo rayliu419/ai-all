@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>单机职责：强一致性、事务和持久化各由谁负责 — 存储内核</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../index.html">存储内核</a><span class="sep">/</span>
+      <a href="../index.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>单机问题</span>
+    </nav>
+    <h1>单机职责：强一致性、事务和持久化各由谁负责</h1>
+    <p class="lede">前面按问题讲了分布式方案；但协议只有在单机把日志、状态、事务和恢复做好之后才成立。以强一致写为主线，把责任拆到“分布式层”和“单机层”：谁负责选主、复制、提交、排序，谁负责 WAL、fsync、有序 apply、本地隔离和崩溃恢复。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB3c8837c26ad95bcdc4c3c25d3ae941c3/" target="_blank" rel="noopener"><span class="ref-title">replication专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/D28C3C1BBA184388A44FCA2D2BC14255/" target="_blank" rel="noopener"><span class="ref-title">一致性和共识专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB84212e7c2f3919b8005d84540c02bc0b/" target="_blank" rel="noopener"><span class="ref-title">事务与隔离总结</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB1984624f04ddf495d71d543dd6ea4971/" target="_blank" rel="noopener"><span class="ref-title">基于单机构建分布式存储的范式</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="单机职责" data-hash>
+    <button type="button" class="tab" id="tab-write" role="tab" aria-controls="panel-write" aria-selected="true" tabindex="0">强一致写</button>
+    <button type="button" class="tab" id="tab-durability" role="tab" aria-controls="panel-durability" aria-selected="false" tabindex="-1">持久性与恢复</button>
+    <button type="button" class="tab" id="tab-transactions" role="tab" aria-controls="panel-transactions" aria-selected="false" tabindex="-1">事务与隔离</button>
+    <button type="button" class="tab" id="tab-other" role="tab" aria-controls="panel-other" aria-selected="false" tabindex="-1">分片、缓存、幂等</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">边界清单</button>
+  </div>
+
+  <section class="panel" id="panel-write" role="tabpanel" aria-labelledby="tab-write" tabindex="0">
+    <h2>一条强一致写的时间线</h2>
+    <p>下面用“单主 + 多数派日志”的模型（Raft / Paxos 一类）把一条写拆开。不同系统的实现不同，但责任边界类似。</p>
+    <ol>
+      <li><strong>客户端 → leader：</strong>分布式层负责请求路由、leader 选举、租约（lease）和 term；如果请求打到 follower，需要重定向或转发。</li>
+      <li><strong>leader 写本地日志：</strong>单机层把日志条目 append 到 WAL 并 fsync，同时持久化 term / vote 等协议状态。没有落盘就不能当作已接受。</li>
+      <li><strong>复制到多数派：</strong>分布式层用 Raft / Paxos 把日志复制给多数派；每个 follower 的单机层也先把日志持久化，再回复 ack。</li>
+      <li><strong>提交并 apply：</strong>多数派持久化后，分布式层推进 commit index；单机层按日志顺序 apply 到状态机，更新索引、MVCC / 本地事务状态和缓存。</li>
+      <li><strong>回复客户端：</strong>leader 在 apply 之后（或按系统定义的提交点）向客户端确认。宕机后，单机层从 WAL / 快照恢复，分布式层负责让该节点补日志或换 leader。</li>
+      <li><strong>读：</strong>线性一致读由分布式层确认“这个 leader 仍然合法 / 这次读对应哪个日志位置”（ReadIndex、lease 或 quorum 读）；单机层负责从已提交状态、索引和 MVCC 中读出正确结果。</li>
+    </ol>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>环节</th><th>分布式层负责</th><th>单机层负责</th><th>单机缺席的后果</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>选主 / 定序</td><td>Raft / Paxos 选 leader、维护 term、确定日志顺序</td><td>持久化 term / vote 和日志；按顺序 apply</td><td>重启后可能违反 Election Safety，出现两个 leader 或丢已承诺的顺序</td></tr>
+          <tr><td>写日志</td><td>复制到多数派；在多数派持久化后 commit</td><td>append WAL、fsync、校验码、日志格式与段管理</td><td>fsync 前确认，宕机后已确认的写可能丢失</td></tr>
+          <tr><td>提交 / 应用</td><td>维护 commit index、通知读路径</td><td>按顺序 apply、更新索引、维护本地事务</td><td>副本状态机分叉，同一日志得到不同状态</td></tr>
+          <tr><td>读</td><td>线性一致读协议、路由到合法 leader</td><td>读已提交状态；本地索引 / MVCC 一致</td><td>读到旧值、未提交值或跨页不一致</td></tr>
+          <tr><td>故障恢复</td><td>选新 leader、副本修复、成员变更</td><td>重放 WAL / 快照、页校验、恢复出完整状态</td><td>无法恢复、丢数据或恢复出半写状态</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>共识给的是“有序日志”，不是完整事务。</strong>Raft / Paxos 让多个节点对日志顺序达成一致；日志 entries 如何解释、如何隔离并发读、是否需要事务和索引，是单机引擎或上层事务协议的事。反过来，单机事务再强，也无法自己决定跨节点日志的顺序。</p>
+      <p><strong>Raft 的稳定存储要求：</strong>Raft 的 safety 依赖服务器在回复 RPC 之前把 currentTerm、votedFor 和日志条目持久化到稳定存储；只放在内存里、重启就丢，会破坏选举和日志匹配。参考 <a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener">Raft 论文</a>。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-durability" role="tabpanel" aria-labelledby="tab-durability" tabindex="0" hidden>
+    <h2>复制不等于持久化</h2>
+    <p>复制解决的是“有几份”，持久化解决的是“一份在崩溃 / 掉电之后还在”。两者经常一起出现，但概念不能混。一个节点在 fsync 前就回复成功，即使随后复制到其他节点，也可能因为多个节点都只写了内存 / 磁盘缓存而丢失；一个节点 fsync 了，也不代表整个集群已经有多个持久副本。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>目标</th><th>分布式层负责</th><th>单机层负责</th><th>常见坑</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>确认写入已持久</td><td>把日志复制到 quorum / 多数派；在持久化后确认</td><td>WAL append + fsync；在 fsync 后才回复</td><td>异步复制、fsync 失败被忽略、磁盘写缓存假装完成</td></tr>
+          <tr><td>崩溃恢复</td><td>节点重新加入、补日志、换 leader</td><td>重放 WAL / 快照、校验页、处理半写</td><td>WAL 截断错误、恢复顺序不对、页校验缺失</td></tr>
+          <tr><td>磁盘损坏</td><td>多副本 / 纠删码、修复、scrub</td><td>页 / 块 checksum、坏块检测、备份</td><td>静默损坏长期未发现；副本同时坏</td></tr>
+          <tr><td>容量与清理</td><td>副本放置、迁移、补齐</td><td>compaction、WAL 段轮转、空间回收</td><td>compaction 与恢复抢 I/O；WAL 无限增长</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>fsync 和恢复是单机层的硬边界</h2>
+    <ul class="plain">
+      <li><strong>group commit：</strong>把多个事务的 fsync 合并成一次，降低延迟但仍然是“先持久化再确认”。</li>
+      <li><strong>原子替换：</strong>manifest / 元数据文件常用 write + fsync + rename + fsync(dir) 的方式保证崩溃后只看到旧版本或新版本，而不是半个文件。</li>
+      <li><strong>页校验：</strong>防止“读到一个看似成功、内容已坏”的页；恢复时要能区分日志记录、页版本和校验错误的处理方式。</li>
+      <li><strong>恢复目标：</strong>单机恢复只承诺“恢复到最后一个持久化的状态”。如果这个节点的日志丢了但集群里还有多数派，节点可以从 leader 重建；如果多数派的持久化状态同时丢失，数据就可能真的丢了。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>一个容易混淆的说法：</strong>“写 3 副本所以不会丢”只在副本真的持久化、且故障模型覆盖的情况下成立。副本如果都在同一台机器的内存里、都共享同一个故障域，或者确认发生在持久化之前，就不能当作持久性保证。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-transactions" role="tabpanel" aria-labelledby="tab-transactions" tabindex="0" hidden>
+    <h2>分布式事务 = 多个本地事务 + 提交 / 隔离协议</h2>
+    <p>单机事务把“同一台机器上的多条记录 / 多个页”做成原子操作；分布式事务把这组本地事务再组织起来。前者是后者的积木，但后者不能靠简单的复制或重复调用得到。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>事务需求</th><th>分布式层负责</th><th>单机层负责</th><th>单机缺席的后果</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>原子提交</td><td>2PC / 3PC / 并行提交 / 共识日志；协调者与参与者协议</td><td>本地 commit / abort、WAL、prepare 状态、恢复</td><td>一部分节点提交、一部分回滚，出现半提交</td></tr>
+          <tr><td>隔离</td><td>全局并发控制、分布式锁 / 时间戳 / 全局快照</td><td>本地 MVCC / 2PL / SSI、锁管理器、版本清理</td><td>本地隔离被破坏，或读写看到不一致的全局状态</td></tr>
+          <tr><td>持久性</td><td>复制事务状态 / 提交记录；故障后协调者恢复</td><td>WAL fsync、redo / undo、崩溃恢复</td><td>提交记录丢失、恢复后无法判断事务结果</td></tr>
+          <tr><td>死锁 / 冲突</td><td>跨节点死锁检测 / 超时 / 冲突协调</td><td>本地锁等待图、冲突检测</td><td>事务无限等待或错误回滚</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>不同系统的选择不同，但责任分层类似：</p>
+    <ul class="plain">
+      <li><strong>Spanner：</strong>每个 tablet 用 Paxos 复制；跨 tablet 用 2PC；用 TrueTime 提供外部一致性。分布式的提交 / 时钟 / 复制协议与单机的事务、日志、状态机配合，才构成“分布式事务”。</li>
+      <li><strong>CockroachDB：</strong>Raft 复制 range；MVCC 管版本；跨 range 事务通过事务记录和并行提交协调；单机引擎仍要负责本地事务执行、WAL 和恢复。</li>
+      <li><strong>TiDB：</strong>TiKV region 用 Raft 复制；事务层使用 2PC / Percolator 风格协议；PD 管路由和调度；单机引擎提供本地 MVCC / WAL / 恢复。</li>
+      <li><strong>微服务：</strong>没有单机数据库能覆盖跨服务事务，于是用 saga（补偿）或 outbox + 幂等消费。这时“单机事务”体现在本地业务表和 outbox 的原子写入；“分布式”体现在消息、重试、补偿和幂等。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>不要把“一致性模型”和“隔离级别”混为一谈：</strong>linearizable / eventual 这类词描述多个副本对客户端暴露的顺序；serializable / snapshot / read committed 这类词描述事务并发读写的隔离。一个系统可以“复制是一致性协议、事务是 snapshot isolation”，也可以“事务是本地 serializable、跨分片用 2PC”。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-other" role="tabpanel" aria-labelledby="tab-other" tabindex="0" hidden>
+    <h2>分片、缓存、幂等：边界同样要画清</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>能力</th><th>分布式层负责</th><th>单机层负责</th><th>例子</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>分片 / 路由</td><td>分区函数、元数据、位置映射、重平衡、路由与转发</td><td>本地索引、范围扫描、页 / SSTable 布局、compaction</td><td>一致性哈希决定 key 去哪个节点；节点内的 B-tree / SSTable 完成范围扫描</td></tr>
+          <tr><td>缓存</td><td>分布式缓存集群、CDN、失效 / 版本化 key、TTL、缓存路由</td><td>buffer pool、page cache、本地缓存、淘汰策略；源数据的本地一致性</td><td>Redis 缓存失效 vs 数据库 buffer pool；CDN vs 文件系统 page cache</td></tr>
+          <tr><td>幂等 / exactly-once</td><td>重试、幂等 key、去重、outbox、事务消息、跨服务补偿</td><td>业务 row + outbox 的本地原子写、唯一约束、本地事务</td><td>支付 + 发货：本地写 outbox，后台至少一次投递，下游按幂等 key 去重</td></tr>
+          <tr><td>扩展性</td><td>无状态横向扩展、分片 + 复制、自动扩缩容、多集群</td><td>单机读写放大、compaction、I/O 上限、内存 / 磁盘容量</td><td>加节点提高总吞吐；单机 LSM compaction 可能成为新瓶颈</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>这些能力都说明同一个规律：分布式层做“跨节点”的部分，单机层做“节点内”的部分。分布式层可以改变数据放在哪、复制几份、怎么失效和重试；它不能跳过单机的页、索引、日志和事务。</p>
+
+    <div class="note">
+      <p><strong>“Exactly-once”通常是“至少一次 + 幂等”：</strong>网络重试、超时和重复投递无法完全避免。可靠的系统通常把“不丢”交给消息 / 事务日志，把“不重复”交给幂等 key 或去重表；单机层用本地事务保证业务数据和 outbox / 状态一起提交。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>分布式层不能替单机做的</h2>
+    <ul class="plain">
+      <li>fsync / WAL / checksum / 崩溃恢复。</li>
+      <li>按日志顺序、确定性地 apply 到状态机。</li>
+      <li>本地事务隔离：MVCC / 2PL / SSI、锁管理器、undo / redo。</li>
+      <li>本地索引、文件格式、schema 兼容和工具链。</li>
+      <li>本地 page cache / buffer pool / 本地缓存的失效。</li>
+      <li>磁盘错误、半写页、压缩 / compaction 的本地正确性。</li>
+    </ul>
+
+    <h2>单机层不能替分布式做的</h2>
+    <ul class="plain">
+      <li>leader 选举、共识、quorum 和跨节点顺序。</li>
+      <li>全局快照 / 跨分片一致读。</li>
+      <li>跨分片、跨服务的原子提交。</li>
+      <li>成员关系、故障检测、副本修复、重平衡。</li>
+      <li>跨节点路由、fan-out、跨机性能与容灾。</li>
+    </ul>
+
+    <h2>常见错误</h2>
+    <ul class="plain">
+      <li><strong>把复制当持久性：</strong>复制到多数派但没 fsync，副本同时故障时仍可能丢已确认写。</li>
+      <li><strong>把共识当完整事务：</strong>共识给的是有序日志；事务隔离、查询语义和约束仍要本地事务或上层协议。</li>
+      <li><strong>把单机 MVCC 当全局快照：</strong>每个节点的快照只覆盖本地；跨节点读需要全局版本 / 时间戳。</li>
+      <li><strong>把缓存当数据源：</strong>缓存丢失或过期是常态，源数据的持久化和恢复仍在数据库。</li>
+      <li><strong>把“最终一致”当“最终会正确”：</strong>没有冲突解决和收敛机制，副本可能一直不一致。</li>
+    </ul>
+
+    <h2>一张检查表</h2>
+    <ol>
+      <li>单机引擎是什么？B-tree / LSM / 倒排索引 / 日志？WAL、fsync、恢复怎么做？</li>
+      <li>分布式层用什么协议？Raft / Paxos / 主从 / quorum / pipeline / 2PC / gossip？</li>
+      <li>向客户端承诺什么一致性 / 隔离？是线性一致、因果、最终，还是本地可串行化？</li>
+      <li>故障时哪些保证还在？leader 宕机、网络分区、磁盘丢失、节点重启分别会发生什么？</li>
+      <li>哪些问题由单机承担、哪些由分布式承担？两边的接口和失败语义是否对齐？</li>
+    </ol>
+
+    <div class="note">
+      <p><strong>一句话总结：</strong>分布式系统不是“单机存储的放大版”，而是“多个单机存储 + 一层协作协议 + 一组系统选择”。读懂一个系统，既要知道它在分布式问题上选了什么，也要知道它把单机问题交给哪个引擎、怎样保证本地正确性。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《replication专题》《一致性和共识专题》《事务与隔离总结》《基于单机构建分布式存储的范式》（有道云笔记 · 链接所在目录），并核对 Raft、etcd、DynamoDB、Cassandra、HDFS、Spanner、CockroachDB、TiDB 等公开资料。</p>
+    <p>参考：<a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener">Raft 论文</a>、<a href="https://etcd.io/docs/v3.8/learning/api_guarantees/" target="_blank" rel="noopener">etcd API guarantees</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf" target="_blank" rel="noopener">Dynamo 2007</a>、<a href="https://research.google/pubs/spanner-googles-globally-distributed-database-2/" target="_blank" rel="noopener">Spanner</a>、<a href="https://www.cockroachlabs.com/docs/stable/architecture/overview.html" target="_blank" rel="noopener">CockroachDB architecture</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>、<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

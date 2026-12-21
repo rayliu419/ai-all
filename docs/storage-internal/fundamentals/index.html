@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>分布式存储：单机的问题，分布式的问题 — 存储内核</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../index.html">存储内核</a><span class="sep">/</span><span>第 2 层 · 通用原理</span>
+    </nav>
+    <h1>分布式存储：单机的问题，分布式的问题</h1>
+    <p class="lede">分布式系统不是把单机存储换掉，而是在它上面叠加新问题：网络、部分失败、多副本、路由、协调和规模。第 2 层按“先分清问题 → 按问题类别给方案 → 回到单机职责”组织；同一套笔记也按这个顺序重排。</p>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="通用原理" data-hash>
+    <button type="button" class="tab" id="tab-layers" role="tab" aria-controls="panel-layers" aria-selected="true" tabindex="0">单机 vs 分布式</button>
+    <button type="button" class="tab" id="tab-problems" role="tab" aria-controls="panel-problems" aria-selected="false" tabindex="-1">问题—方案地图</button>
+    <button type="button" class="tab" id="tab-systems" role="tab" aria-controls="panel-systems" aria-selected="false" tabindex="-1">系统速览</button>
+    <button type="button" class="tab" id="tab-responsibility" role="tab" aria-controls="panel-responsibility" aria-selected="false" tabindex="-1">分工</button>
+    <button type="button" class="tab" id="tab-pages" role="tab" aria-controls="panel-pages" aria-selected="false" tabindex="-1">篇目与进度</button>
+  </div>
+
+  <section class="panel panel-wide" id="panel-layers" role="tabpanel" aria-labelledby="tab-layers" tabindex="0">
+    <figure class="diagram">
+      <div class="diagram-scroll">
+        <svg viewBox="0 0 880 400" role="img" aria-label="分层模型：分布式层、单机存储层、硬件与介质">
+          <defs>
+            <marker id="layerArrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+              <path d="M0,0 L7,3 L0,6 Z" fill="#A65A12"/>
+            </marker>
+          </defs>
+          <rect x="20" y="20" width="840" height="112" fill="#EDF0E9" stroke="#C3CCC1"/>
+          <text x="36" y="46" font-size="14" font-weight="600" fill="#171D18">分布式层：网络和多副本带来的新问题</text>
+          <text x="36" y="70" font-size="11" fill="#48544B">路由 / 分片 · 复制 · 共识 · 原子提交 · 成员 / 故障检测 · 缓存 / 扩展 / 性能策略</text>
+          <text x="36" y="94" font-size="11" fill="#76837A">处理：不可靠网络、部分失败、没有全局时钟、多副本之间的一致性问题</text>
+
+          <rect x="20" y="170" width="840" height="112" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="36" y="196" font-size="14" font-weight="600" fill="#171D18">单机存储层：始终要解决的问题</text>
+          <text x="36" y="220" font-size="11" fill="#48544B">介质 · 文件格式 · 索引 · 存储引擎 · WAL · 单机事务 / 隔离 · 崩溃恢复</text>
+          <text x="36" y="244" font-size="11" fill="#76837A">处理：数据怎么放、怎么写、怎么读写、崩溃后怎么恢复、本地并发怎么隔离</text>
+
+          <rect x="20" y="320" width="840" height="56" fill="#EDF0E9" stroke="#C3CCC1"/>
+          <text x="36" y="344" font-size="14" font-weight="600" fill="#171D18">硬件 / 介质</text>
+          <text x="36" y="363" font-size="11" fill="#48544B">CPU cache · DRAM · SSD · HDD · 网络</text>
+
+          <path d="M 420 135 L 420 168" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#layerArrow)"/>
+          <path d="M 436 168 L 436 135" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#layerArrow)"/>
+          <text x="456" y="156" font-size="11" fill="#48544B">协议把多个单机组织成系统；单机负责持久化与本地顺序</text>
+          <text x="36" y="304" font-size="11" fill="#76837A">复制不等于持久性；共识不等于本地事务；分布式保证最终都要落到单机的 WAL / fsync / 本地顺序 / 恢复。</text>
+        </svg>
+      </div>
+      <figcaption>两层不是替代关系：分布式层定义“多个单机怎么协作”，单机层保证“每个单机真的把数据放住、按顺序执行、崩溃后能恢复”。</figcaption>
+    </figure>
+
+    <h2>单机要解决的，和分布式新增的</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>维度</th><th>单机存储要解决</th><th>分布式系统新增的问题</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>数据位置</td><td>记录 → 页 / block → 文件；索引和页缓存</td><td>数据分到哪个节点、几份副本、请求怎么找到它、加减节点怎么迁移</td></tr>
+          <tr><td>读写路径</td><td>buffer pool、文件格式、B-tree / LSM、WAL、恢复</td><td>网络 RPC、副本同步、quorum、读写冲突、跨节点顺序</td></tr>
+          <tr><td>事务</td><td>本地 ACID、并发异常、隔离级别、MVCC / 2PL / SSI</td><td>跨节点 / 跨分片的原子提交、全局隔离、事务协调者故障</td></tr>
+          <tr><td>故障</td><td>进程崩溃、掉电、坏页 / 坏盘、写一半</td><td>节点宕机、网络分区、慢节点、部分失败、没有全局时钟</td></tr>
+          <tr><td>扩展</td><td>更大磁盘、更快 CPU、更多内存（scale up）</td><td>加机器（scale out）、分片、重平衡、成员管理、自动扩缩容</td></tr>
+          <tr><td>时间与顺序</td><td>本地时钟、本地锁、本地提交顺序</td><td>逻辑时钟 / HLC / TrueTime、共识、租约、线性一致读</td></tr>
+          <tr><td>性能</td><td>I/O、CPU、内存、页缓存命中率</td><td>网络 RTT、fan-out、协调成本、尾延迟、慢节点放大</td></tr>
+          <tr><td>运维</td><td>备份、compaction、恢复、版本升级</td><td>成员变更、故障切换、副本修复、跨机房、路由变更</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>一句话：</strong>分布式存储 = 单机存储（含文件格式等）+ 分布式新增的问题和协议 + 各系统对 routing、replication、consistency 等问题的选择。</p>
+    </div>
+
+    <h2>为什么先分清这两层</h2>
+    <p>单机问题不会因为分布式而消失。任何一次写入最终都要落到某个节点的 WAL 和数据文件；任何一次提交最终都要由本地顺序执行和恢复来兑现。反过来，分布式协议也不能替代单机：共识算法依赖稳定存储和按序 apply，复制只是把单机日志复制出去，跨节点原子提交依赖每个节点的本地事务。</p>
+    <p>所以第 2 层的阅读顺序是：先用“问题”视角看分布式新增了什么、有哪些方案；等分布式特有的问题讲完，再回到单机，看本地存储、事务和恢复各自要承担什么。</p>
+
+    <div class="note">
+      <p><strong>一个判断标准：</strong>如果一个问题的答案只涉及“这台机器上数据怎么放、怎么写、怎么恢复”，它属于单机存储；如果答案必须提到“多台机器之间怎么知道彼此、怎么排序、怎么容错”，它属于分布式问题；如果答案必须提到“这个系统为什么选这个方案”，它属于系统选择。</p>
+    </div>
+  </section>
+
+  <section class="panel panel-wide" id="panel-problems" role="tabpanel" aria-labelledby="tab-problems" tabindex="0" hidden>
+    <p class="section-intro">这部分按“问题”而不是按“系统”组织：先写清问题，再列不同方案和代价，最后用系统例子说明选择。同一个方案会出现在多个问题里（例如复制同时影响可用性、读吞吐和一致性），同一个问题也有多种方案。</p>
+
+    <div class="table-wrap">
+      <table class="thin problem-map">
+        <thead>
+          <tr><th>问题</th><th>问题是什么</th><th>主要方案</th><th>代表系统 / 取舍</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>路由与分区</td>
+            <td>数据怎么分到节点、请求怎么找到节点；节点增减时怎么少搬数据；如何避免热点</td>
+            <td>范围分区；哈希分区；一致性哈希 + 虚拟节点；目录 / 元数据路由；哈希槽；复合分区（哈希主键 + 范围排序键）；热点拆分 / 加盐</td>
+            <td>HBase / Bigtable 范围分区；Dynamo / Cassandra 一致性哈希；Redis Cluster 哈希槽；ES 按 routing 值哈希到 shard；etcd 不分片</td>
+          </tr>
+          <tr>
+            <td>复制</td>
+            <td>每个数据放几份、副本怎么同步、同步还是异步、写冲突怎么解决</td>
+            <td>单主日志复制（Raft / Paxos / 主从）；同步 / 半同步 / 异步；多主；无主 / quorum；链式复制；HDFS 数据管道；读修复 / 反熵；LWW / 版本向量 / CRDT</td>
+            <td>etcd / Raft；MySQL 异步 / 半同步；Cassandra quorum；DynamoDB 每分区 Multi-Paxos；HDFS 数据块管道；Dynamo 2007 的无主设计</td>
+          </tr>
+          <tr>
+            <td>一致性与共识</td>
+            <td>向客户端承诺什么一致性；多个节点如何对顺序和值达成一致</td>
+            <td>linearizable / sequential / causal / eventual；客户端会话保证（read-your-writes、单调读、单调写、consistent prefix）；共识（Paxos、Raft、Zab、VR）；quorum 读写；CRDT</td>
+            <td>etcd 默认线性一致读写；DynamoDB 强 / 最终读可选；Cassandra 可调一致性；ES 近实时</td>
+          </tr>
+          <tr>
+            <td>分布式事务与隔离</td>
+            <td>一次事务跨多个节点 / 分区时如何原子提交；并发事务怎么隔离</td>
+            <td>2PC / 3PC；2PL；MVCC；SSI；事务协调者 / 并行提交；事务记录；saga；outbox + 幂等消费；可靠消息</td>
+            <td>Spanner（Paxos + 2PC + TrueTime）；CockroachDB（Raft + MVCC + 事务记录 / 并行提交）；TiDB（Raft + 2PC + PD）；DynamoDB TransactWriteItems；微服务 saga / outbox</td>
+          </tr>
+          <tr>
+            <td>成员与故障检测</td>
+            <td>谁在集群里、谁挂了、谁当主；没有全局时钟时怎么定序</td>
+            <td>心跳 / 租约；gossip；共识成员变更（Raft membership）；外部协调（ZooKeeper / etcd）；逻辑时钟 / HLC / TrueTime</td>
+            <td>etcd Raft 成员变更；Cassandra gossip / seed；Kafka KRaft；Spanner TrueTime；HDFS ZooKeeper failover</td>
+          </tr>
+          <tr>
+            <td>缓存</td>
+            <td>副本 / 缓存放哪、怎么失效，如何避免缓存和源数据不一致</td>
+            <td>本地缓存 / 分布式缓存 / CDN；cache-aside / read-through / write-through / write-behind；TTL；主动失效 / 版本化 key；一致性哈希做缓存集群；穿透 / 击穿 / 雪崩防护</td>
+            <td>Redis / Memcached；数据库 buffer pool / page cache；ES caches；CDN</td>
+          </tr>
+          <tr>
+            <td>扩展性</td>
+            <td>加节点、加数据时如何保持吞吐和运维简单；有状态存储如何扩缩容</td>
+            <td>Scale Cube（X 无状态复制、Y 功能拆分、Z 数据分区）；分片 + 复制；虚拟节点 / 分区拆分；自动扩缩容；多集群 / cell；读写分离</td>
+            <td>Kafka partition；Cassandra ring / vnode；ES shard；分库分表中间件；Kubernetes 承载无状态服务</td>
+          </tr>
+          <tr>
+            <td>性能</td>
+            <td>延迟、吞吐、尾延迟；协调成本、fan-out、跨机 RPC 和慢节点</td>
+            <td>profiling / tracing；缓存；批处理 / 异步；队列；负载均衡；并行；读副本；分片；限流 / 隔离；hedged requests；避免热点</td>
+            <td>所有系统；具体手段取决于瓶颈在 CPU、内存、磁盘、网络还是协调</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>问题之间的关系</h2>
+    <ul class="plain">
+      <li><strong>路由与分区</strong>决定“数据在哪、请求去哪”；<strong>复制</strong>决定“每份数据有几个副本、怎么同步”；<strong>一致性与共识</strong>决定“多个副本对外的顺序和语义”。</li>
+      <li><strong>成员与故障检测</strong>回答“谁参与、谁活着、谁说了算”，是复制、共识和路由更新的基础。</li>
+      <li><strong>事务与隔离</strong>处理“跨节点 / 跨分片的一次更新怎么原子，以及并发怎么隔离”；它不是单纯的复制问题。</li>
+      <li><strong>缓存、扩展性、性能</strong>更像系统层面的优化和取舍：缓存引入副本一致性问题，扩展性把问题推向分片 / 路由 / 重平衡，性能则要同时看协调成本、网络和本地 I/O。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>方案不是一一对应的。</strong>复制既提高可用性也提高读吞吐；共识既解决一致性，也用于选主和成员变更；分片既扩展容量也分散负载；缓存降低延迟但制造新的不一致窗口。反过来，同一个问题也可能选不同方案：例如选主可以用 Raft / Paxos，也可以用外部 ZooKeeper / etcd 协调。</p>
+    </div>
+
+    <div class="callout">
+      <p><strong>下一步的拆分：</strong>这些问题会各自成篇。篇内按“问题 → 候选方案 → 代价 → 系统选择”组织；第三层的系统案例会展开这里的高层选择。</p>
+    </div>
+  </section>
+
+  <section class="panel panel-wide" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
+    <p class="section-intro">这张表只做 high level 对照：每个系统在路由、复制 / 一致性、事务 / 提交上选了什么，为什么。具体实现和教训留到第 3 层的系统案例。表中内容按公开资料核对，参考链接放在表后。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>系统</th><th>路由 / 分片</th><th>复制 / 一致性</th><th>事务 / 提交</th><th>存储引擎 / 为什么</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>etcd</td>
+            <td>不分片；一个 Raft 组，成员复制全量元数据</td>
+            <td>Raft 日志复制；默认线性一致读写；leader 选举</td>
+            <td>单 Raft 组内的事务通过日志提交；没有跨组分片事务</td>
+            <td>BoltDB（B+tree）；元数据量小、需要强一致和范围查询，选择简单共识而不是分片</td>
+          </tr>
+          <tr>
+            <td>DynamoDB</td>
+            <td>partition key 哈希 + sort key 范围；分区自动分裂</td>
+            <td>每个分区一个复制组，Multi-Paxos + lease 选主；强一致读 / 最终一致读可选；global tables 跨区域用 LWW</td>
+            <td>TransactWriteItems（同 region、最多 100 项）；跨区域通常按最终一致处理</td>
+            <td>托管服务，内部引擎未公开；目标是可预测延迟和自动运维；2007 Dynamo 的无主设计后来转为每分区 Multi-Paxos</td>
+          </tr>
+          <tr>
+            <td>Cassandra</td>
+            <td>一致性哈希 / token ring + vnodes</td>
+            <td>无主复制；读写 quorum 可调；LWW；LWT 用 Paxos 做线性一致 CAS；gossip 成员、repair 修复</td>
+            <td>没有跨分区通用 ACID；LWT 提供比较并设置；batch 的原子 / 隔离语义要按具体用法判断</td>
+            <td>LSM（memtable / SSTable / compaction）；写多、跨 DC；以可用性和可调一致性为目标，牺牲强事务</td>
+          </tr>
+          <tr>
+            <td>GFS / HDFS</td>
+            <td>GFS 单 master / HDFS NameNode 管元数据；大文件切 block；位置信息集中</td>
+            <td>数据块多副本；HDFS 写走 DataNode pipeline；NameNode HA 用 QJM + ZooKeeper failover；数据复制本身不用共识</td>
+            <td>没有通用事务；文件写入有 lease / append，close 后可见；适合一次写多次读</td>
+            <td>本地文件系统 + 集中元数据；大文件、批处理、吞吐优先；牺牲小文件、随机写和通用事务</td>
+          </tr>
+          <tr>
+            <td>Kafka</td>
+            <td>topic 分成 partition；按 key 哈希到 partition；partition 内有序</td>
+            <td>partition leader / follower + ISR；producer acks、min.insync.replicas；KRaft 管元数据；消费者读 leader / follower</td>
+            <td>Kafka transactions 可跨 partition / topic 原子写，配合幂等 producer；不是通用跨系统事务</td>
+            <td>追加日志段；顺序 I/O；为高吞吐流式追加设计，不擅长随机更新 / 二级索引</td>
+          </tr>
+          <tr>
+            <td>Elasticsearch</td>
+            <td>index 拆 primary shard；默认按 document id / routing 值哈希到 shard；shard 有副本</td>
+            <td>primary / replica；写先 primary 再 replica；master 管 cluster state；默认近实时（refresh）</td>
+            <td>没有跨文档事务；文档级原子；版本号 / seq_no 做并发控制</td>
+            <td>Lucene 倒排索引 + 不可变 segment；全文检索和聚合，不是事务型 KV</td>
+          </tr>
+          <tr>
+            <td>HBase</td>
+            <td>表按 row key 范围分 Region；HMaster 分配 / 迁移；ZooKeeper 协调</td>
+            <td>数据存 HDFS 多副本；单行原子；region 内有序；WAL 可用于复制</td>
+            <td>单行 / 单 region 原子；跨行事务有限，不是通用分布式事务</td>
+            <td>MemStore + HFile（LSM）+ HDFS；宽表、范围扫描、随机读写</td>
+          </tr>
+          <tr>
+            <td>Spanner / CockroachDB / TiDB</td>
+            <td>range / tablet / region；自动 split；PD / range descriptor / placement driver 管路由</td>
+            <td>Paxos / Raft 复制每个分片；强一致 / 外部一致；TrueTime 或 HLC</td>
+            <td>2PC / 并行提交 / 事务记录；MVCC；跨分片事务</td>
+            <td>分布式 SQL；强一致 + 事务 + SQL，代价是协调、时钟和网络成本</td>
+          </tr>
+          <tr>
+            <td>Redis</td>
+            <td>Redis Cluster 用 16384 个 hash slot（CRC16(key) mod 16384），不是一致性哈希</td>
+            <td>主从异步复制；Sentinel / Cluster 故障转移；failover 可能丢已确认写，不保证强一致</td>
+            <td>MULTI / EXEC 在单节点 / 单 slot 内；没有跨节点 ACID</td>
+            <td>内存数据结构 + RDB / AOF；低延迟缓存和数据结构，持久性 / 强一致不是首要目标</td>
+          </tr>
+          <tr>
+            <td>MySQL</td>
+            <td>单机默认不分片；分库分表 / 中间件 / 代理；不是内置全局分片</td>
+            <td>主从异步 / 半同步；读写分离；failover；半同步降低丢写风险但不等于线性一致</td>
+            <td>InnoDB 本地事务（MVCC + 2PL）；跨实例需要 XA / 2PC 或 saga / outbox</td>
+            <td>InnoDB B+tree + redo / undo log；成熟 OLTP、事务、二级索引；单机容量和写扩展有限，靠只读副本 / 分片扩展</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>单机引擎放在哪：</strong>etcd 的 BoltDB、MySQL 的 InnoDB、LevelDB / RocksDB 的 LSM、Lucene 的倒排索引和 segment、Kafka 的日志段，都是“单机存储层”的选择。分布式层只能在其上组织协作，不能跳过这些细节直接得到强一致或高性能。</p>
+      <p><strong>HDFS 的 pipeline 与严格的 chain replication：</strong>HDFS 写数据时把 packet 依次传给 pipeline 中的 DataNode，形态上像链式；但标准的 chain replication 是一种具体的复制协议（通常配合 head/tail 读写语义），两者不能直接画等号。这里按 HDFS 文档的“data pipeline”表述。</p>
+      <p><strong>Cassandra 的存储引擎：</strong>Cassandra 使用自己的 LSM 风格存储引擎（memtable / SSTable / compaction），不是把 LevelDB 当成 Cassandra 的引擎；LevelDB 只是 LSM 家族里的一个代表。</p>
+    </div>
+
+    <div class="cite">
+      <p>参考：<a href="https://raft.github.io/" target="_blank" rel="noopener">Raft</a>、<a href="https://etcd.io/docs/v3.8/learning/api_guarantees/" target="_blank" rel="noopener">etcd API guarantees</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf" target="_blank" rel="noopener">Dynamo 2007</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Cassandra guarantees</a>、<a href="https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html" target="_blank" rel="noopener">HDFS design</a>、<a href="https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html" target="_blank" rel="noopener">HDFS HA</a>、<a href="https://kafka.apache.org/documentation/#design" target="_blank" rel="noopener">Kafka design</a>、<a href="https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/mapping-routing-field" target="_blank" rel="noopener">ES routing</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/" target="_blank" rel="noopener">Redis Cluster spec</a>、<a href="https://research.google/pubs/spanner-googles-globally-distributed-database-2/" target="_blank" rel="noopener">Spanner</a>、<a href="https://www.cockroachlabs.com/docs/stable/architecture/overview.html" target="_blank" rel="noopener">CockroachDB architecture</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>。</p>
+    </div>
+  </section>
+
+  <section class="panel panel-wide" id="panel-responsibility" role="tabpanel" aria-labelledby="tab-responsibility" tabindex="0" hidden>
+    <p class="section-intro">分布式问题讲完，最后要回到单机：分布式层把多个单机组织起来，但最终的正确性仍要由每个单机兑现。下面用强一致性写一条时间线，说明“谁负责什么”。完整版见 <a href="single-node/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a>。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>环节</th><th>分布式层负责</th><th>单机层负责</th><th>单机缺席的后果</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>选主 / 定序</td><td>Raft / Paxos 选举 leader、维护 term、确定日志顺序</td><td>持久化 term / vote、日志、按序 apply</td><td>重启后可能选出两个 leader，或已承诺的顺序丢失</td></tr>
+          <tr><td>写日志</td><td>把日志复制到多数派；在多数派持久化后 commit</td><td>append WAL、fsync、校验、日志格式</td><td>leader 在 fsync 前确认，宕机后已确认的写可能丢失</td></tr>
+          <tr><td>提交 / 应用</td><td>维护 commit index、通知应用 / 读路径</td><td>按日志顺序 apply 到状态机、更新索引、维护本地事务</td><td>副本状态机分叉，同一个日志得到不同状态</td></tr>
+          <tr><td>读</td><td>线性一致读（ReadIndex / lease / quorum）、路由到合法 leader</td><td>读已提交状态、本地索引 / MVCC 一致</td><td>读到旧值、未提交值或跨页不一致</td></tr>
+          <tr><td>事务</td><td>跨分片原子提交、全局顺序 / 冲突协调</td><td>本地 MVCC / 2PL / SSI、undo / redo、约束</td><td>本地事务边界被破坏，恢复后状态不一致</td></tr>
+          <tr><td>故障恢复</td><td>选新 leader、副本修复、成员变更</td><td>重放 WAL / 快照、页校验、崩溃一致性</td><td>无法恢复、丢数据或恢复出半写状态</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>一条强一致写的时间线</h2>
+    <ol>
+      <li><strong>客户端 → leader：</strong>分布式层负责路由、leader 选举和租约；客户端可能先被转发到 leader。</li>
+      <li><strong>leader 写本地日志：</strong>单机层把日志 append 到 WAL 并 fsync；这是“已接受但未提交”的状态，失败不能向客户端确认。</li>
+      <li><strong>复制到多数派：</strong>分布式层用 Raft / Paxos 把日志复制到多数派；每个 follower 的单机层也要先把日志持久化，再回复。</li>
+      <li><strong>提交并应用：</strong>多数派持久化后，分布式层推进 commit index；单机层按顺序 apply、更新索引和本地事务状态。</li>
+      <li><strong>读：</strong>线性一致读由分布式层确认“这个 leader 仍然合法 / 这次读发生在哪个日志位置”，单机层负责从已提交状态、索引和 MVCC 里读出正确结果。</li>
+    </ol>
+
+    <div class="note">
+      <p><strong>强一致性是两层共同的结果：</strong>分布式层提供全局顺序、选主、quorum 和读协议；单机层提供持久化、按序 apply、本地隔离和恢复。缺任何一半，强一致性都不成立。</p>
+      <p>反过来也一样：单机引擎不会自动获得跨节点顺序，本地事务也不会自动变成分布式事务。</p>
+    </div>
+  </section>
+
+  <section class="panel panel-wide" id="panel-pages" role="tabpanel" aria-labelledby="tab-pages" tabindex="0" hidden>
+    <h2>阅读顺序</h2>
+    <p>第 2 层按“问题 → 方案 → 单机职责”阅读：</p>
+    <ol>
+      <li><strong>导论（本页）</strong>：单机问题和分布式问题怎么分界。</li>
+      <li><strong>分布式问题</strong>：routing 与分片、复制、一致性与共识、事务与隔离、成员与故障检测、缓存、扩展性、性能。</li>
+      <li><strong>单机问题</strong>：介质 / 文件格式 / 存储引擎 / WAL / 恢复、单机事务与隔离、单机职责（强一致性、事务、持久化的分工）。</li>
+    </ol>
+
+    <div class="page-map">
+      <div class="page-row">
+        <span class="page-group">分布式问题</span>
+        <span class="page-items">
+          <span>routing 与分区</span><span class="badge pending">待迁</span>
+          <span class="from">一致性哈希、范围 / 哈希分区、重平衡、路由与热点</span>
+          <span>复制</span><span class="badge pending">待迁</span>
+          <span class="from">单主 / 多主 / 无主、同步 / 异步、quorum、副本修复、冲突处理</span>
+          <span>一致性与共识</span><span class="badge pending">待迁</span>
+          <span class="from">一致性模型、会话保证、Paxos / Raft / Zab、CRDT</span>
+          <span>事务与隔离</span><span class="badge pending">待迁</span>
+          <span class="from">2PC / 3PC、MVCC、2PL / SSI、saga、outbox、事务协调</span>
+          <span>成员与故障检测</span><span class="badge pending">待迁</span>
+          <span class="from">心跳 / 租约、gossip、成员变更、逻辑时钟 / TrueTime</span>
+          <span>缓存</span><span class="badge pending">待迁</span>
+          <span class="from">本地 / 分布式缓存、CDN、失效、TTL、缓存一致性</span>
+          <span>扩展性</span><span class="badge pending">待迁</span>
+          <span class="from">Scale Cube、分片 + 复制、自动扩缩容、多集群</span>
+          <span>性能</span><span class="badge pending">待迁</span>
+          <span class="from">瓶颈、协调成本、fan-out、尾延迟、优化手段</span>
+        </span>
+      </div>
+      <div class="page-row">
+        <span class="page-group">单机问题</span>
+        <span class="page-items">
+          <a href="single-node/storage.html">单机存储：介质、文件格式与引擎</a><span class="badge">已出</span>
+          <span class="from">介质、文件格式、B-tree / LSM、WAL、单机事务边界、单机到分布式</span>
+          <span>单机事务与隔离</span><span class="badge pending">待迁</span>
+          <span class="from">ACID、并发异常、隔离级别、SQL Server / PostgreSQL 实例、Hibernate</span>
+          <a href="single-node/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a><span class="badge">已出</span>
+          <span class="from">强一致写时间线、持久性 / 恢复、事务 / 隔离、分片 / 缓存 / 幂等的职责边界</span>
+        </span>
+      </div>
+    </div>
+
+    <h2>七个主题的落点</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>主题</th><th>第 2 层落点</th><th>一句话</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>复制</td><td>分布式问题 → 复制</td><td>多副本、同步 / 异步、quorum、修复和冲突</td></tr>
+          <tr><td>分片</td><td>分布式问题 → routing 与分区</td><td>数据在哪、请求去哪、动态加减节点怎么迁移</td></tr>
+          <tr><td>一致性与共识</td><td>分布式问题 → 一致性与共识</td><td>客户端看到什么顺序；多个节点如何达成一致</td></tr>
+          <tr><td>事务与隔离</td><td>分布式问题 → 事务与隔离；单机问题 → 单机事务与隔离</td><td>跨节点提交和全局隔离 vs 本地 ACID / 隔离级别</td></tr>
+          <tr><td>缓存</td><td>分布式问题 → 缓存</td><td>更快的副本，以及副本和源数据之间的一致性问题</td></tr>
+          <tr><td>扩展性</td><td>分布式问题 → 扩展性</td><td>无状态怎么横向扩，有状态怎么分片、复制和迁移</td></tr>
+          <tr><td>性能</td><td>分布式问题 → 性能</td><td>先找瓶颈，再看本地 I/O、网络、协调和尾延迟</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>旧笔记去向</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>原笔记</th><th>去向</th><th>合并方式</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>内存和存储基础</td><td>单机存储 → 介质与层次</td><td>保留原图，补介质层次与访问粒度</td></tr>
+          <tr><td>基于单机构建分布式存储的范式</td><td>导论 + 单机存储 → 从单机到分布式</td><td>保留“单机引擎 + 分布式中间层”主线，作为单机与分布式的桥</td></tr>
+          <tr><td>replication专题</td><td>分布式问题 → 复制</td><td>主体迁入；复制延迟、多主 / 无主冲突一并归此篇</td></tr>
+          <tr><td>一致性和共识专题</td><td>分布式问题 → 一致性与共识；复制</td><td>一致性模型 / 共识归本组；复制延迟与多主 / 无主冲突并入复制篇</td></tr>
+          <tr><td>分布式数据最终一致性实现</td><td>分布式问题 → 一致性与共识</td><td>CRDT、state-based、客户端合并、LWW 统一放进最终一致性</td></tr>
+          <tr><td>sharding专题</td><td>分布式问题 → routing 与分区</td><td>正文与 5 张原图一起迁；补重平衡、二级索引、请求路由</td></tr>
+          <tr><td>事务与隔离总结</td><td>分布式问题 → 事务与隔离；单机问题 → 单机事务与隔离</td><td>ACID / 异常 / 隔离 / 单机实现归单机；2PC、saga、outbox 归分布式事务</td></tr>
+          <tr><td>缓存在系统设计中的作用</td><td>分布式问题 → 缓存</td><td>保留原图与考虑点，补 cache-aside、write-through、TTL、穿透 / 击穿 / 雪崩</td></tr>
+          <tr><td>scalability专题</td><td>分布式问题 → 扩展性</td><td>Scale Cube、存储的扩展、auto-scale、多集群</td></tr>
+          <tr><td>系统性能优化总结</td><td>分布式问题 → 性能</td><td>按“先找瓶颈 → 方向 → 手段 → 瓶颈清单”重排</td></tr>
+          <tr><td>分布式交叉大图 / 流式系统</td><td>第 3 层（systems）</td><td>跨系统地图和流式存储案例，不进第 2 层</td></tr>
+          <tr><td>leveldb / MIT simpleDB / MySQL / MySQL实现ACID</td><td>第 3 层单机案例</td><td>第 2 层只在讲文件格式、存储引擎、单机事务时引用，不重复整篇迁移</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>当前状态</h2>
+    <ul class="plain">
+      <li>本页：第 2 层导论（单机 vs 分布式、问题—方案地图、系统速览、分工）。</li>
+      <li>已出：<a href="single-node/storage.html">单机存储</a>、<a href="single-node/responsibilities.html">单机职责</a>。</li>
+      <li>待迁：上面列出的分布式问题各篇，以及单机事务与隔离。</li>
+      <li>第 3 层：系统案例会展开本页“系统速览”的每一行；第 1 层 Linux 已暂停。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>本页是导论，不是最终目录。</strong>如果某个问题类别需要再拆（例如把“共识”和“一致性模型”分开，或把“成员 / 故障检测”并入共识），以各问题篇的边界为准；本页会跟着更新。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>本页为第 2 层导论，不对应单篇有道笔记；旧笔记的来源见各问题篇和单机篇。</p>
+    <p>重点核对来源：Raft、Paxos、Dynamo / DynamoDB、Cassandra、HDFS、Kafka、etcd、Redis Cluster、Spanner / CockroachDB / TiDB 的公开文档与论文。</p>
+  </footer>
+
+</main>
+<script src="reader.js"></script>
+</body>
+</html>

@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>单机存储：介质、文件格式与引擎 — 存储内核</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../index.html">存储内核</a><span class="sep">/</span>
+      <a href="../index.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>单机问题</span>
+    </nav>
+    <h1>单机存储：介质、文件格式与引擎</h1>
+    <p class="lede">分布式层解决多机协作之后，最终的正确性仍要落到单机：数据放在什么介质上、以什么格式落盘、引擎怎样读写和恢复、本地事务的边界在哪里。这一篇是第 2 层的收尾，回到一台机器看它自己要解决什么。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB5304e931dee43077e6fa7b804d2ef5ed/" target="_blank" rel="noopener"><span class="ref-title">内存和存储基础</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB1984624f04ddf495d71d543dd6ea4971/" target="_blank" rel="noopener"><span class="ref-title">基于单机构建分布式存储的范式</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="单机存储" data-hash>
+    <button type="button" class="tab" id="tab-media" role="tab" aria-controls="panel-media" aria-selected="true" tabindex="0">介质与层次</button>
+    <button type="button" class="tab" id="tab-format" role="tab" aria-controls="panel-format" aria-selected="false" tabindex="-1">文件格式</button>
+    <button type="button" class="tab" id="tab-engine" role="tab" aria-controls="panel-engine" aria-selected="false" tabindex="-1">存储引擎</button>
+    <button type="button" class="tab" id="tab-tx" role="tab" aria-controls="panel-tx" aria-selected="false" tabindex="-1">单机事务的边界</button>
+    <button type="button" class="tab" id="tab-paradigm" role="tab" aria-controls="panel-paradigm" aria-selected="false" tabindex="-1">从单机到分布式</button>
+  </div>
+
+  <section class="panel" id="panel-media" role="tabpanel" aria-labelledby="tab-media" tabindex="0">
+    <h2>内存与存储不是同一个东西</h2>
+    <p>在单机里，数据会在多个层级之间移动：CPU cache、主存（DRAM）、SSD、HDD，再往外还有通过网络访问的远端存储。层级之间的差别不只是“快慢”，而是访问粒度、是否掉电保留、单位成本和读写方式都不同。</p>
+
+    <figure class="fig">
+      <img src="../../assets/storage/01.png" alt="内存和存储的类型树：Memory 分 RAM 与 ROM，RAM 再分 SRAM 与 DRAM；Storage 分 HDD、SSD、USB Drive、SD Card。">
+      <figcaption>原《内存和存储基础》插图：Memory 分为 RAM（SRAM / DRAM）与 ROM（Firmware / BIOS）；Storage 分为 HDD、SSD、USB Drive、SD Card。</figcaption>
+    </figure>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>层级</th><th>典型介质</th><th>访问粒度</th><th>延迟量级</th><th>掉电后</th><th>在存储系统里的角色</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>CPU cache</td><td>SRAM</td><td>cache line（通常 64 B）</td><td>纳秒级</td><td>不保留</td><td>热点指令与数据；CPU 自动缓存</td></tr>
+          <tr><td>主存</td><td>DRAM</td><td>字节 / cache line</td><td>约 100 ns</td><td>不保留</td><td>工作集、buffer pool、memtable</td></tr>
+          <tr><td>NVMe SSD</td><td>NAND flash</td><td>4 KB 页 / block</td><td>10–100 µs</td><td>保留</td><td>持久化数据、WAL、SSTable</td></tr>
+          <tr><td>HDD</td><td>磁盘盘片</td><td>扇区 / block（常见 512 B、4 KB）</td><td>5–10 ms</td><td>保留</td><td>大容量、冷数据、顺序读写</td></tr>
+          <tr><td>远端存储</td><td>网络上的块/文件/对象存储</td><td>请求 / block</td><td>同机房约 0.1–1 ms，跨地域可达数十 ms</td><td>保留（远端）</td><td>共享、复制、容灾</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="cite">延迟是数量级直觉，具体数值随硬件、协议、并发和缓存命中变化；可参考 <a href="https://gist.github.com/jboner/2841832" target="_blank" rel="noopener">Latency Numbers Every Programmer Should Know</a>。</p>
+
+    <h2>访问粒度：内存按字节，块存储按页</h2>
+    <p>CPU 按 cache line 读写内存，程序可以按字节寻址；块存储设备通常按块（sector / page）读写。所以文件系统、数据库和存储引擎都要先定义“页 / block”这个 I/O 单位：一次读盘拿回一整页，再在内存里解析出记录。页大小、对齐和批量大小会直接影响读放大、写放大和吞吐。</p>
+    <p>大多数持久化设备（SSD / HDD）按块寻址；持久化内存（PMem）更接近内存语义，可按字节寻址。NVMe 仍是块设备，只是延迟更低、队列更深、并发更高，并没有改变“按块访问、掉电后数据仍在”这个事实。</p>
+
+    <h2>缓存为什么会层层出现</h2>
+    <p>从 CPU cache 到 page cache、数据库 buffer pool、应用缓存，再到 CDN，本质上都是利用访问局部性：热数据留在更快的层级，冷数据留在更慢但更便宜的层级。代价是同一份数据出现多个副本，于是就产生了缓存一致性问题——这正是第 2 层“缓存”和“一致性”要处理的内容。</p>
+    <div class="note">
+      <p><strong>一个容易混淆的点：</strong>“内存和存储基础”里说的 storage 是持久化介质，不等于“缓存一定是内存”。文件系统可以是远端网络存储的 cache，数据库的 buffer pool 也可以是磁盘页的 cache；cache 的关键是“在更快的一层保留数据/计算结果”，而不是“一定在 RAM 里”。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-format" role="tabpanel" aria-labelledby="tab-format" tabindex="0" hidden>
+    <h2>文件格式是数据与引擎的契约</h2>
+    <p>文件格式规定字节在磁盘上怎么排：记录怎么切分、页里有什么、索引和过滤器放在哪、校验码怎么算、压缩和编码怎么选、版本和元数据怎么读。它同时决定了三件事：能不能只读一部分数据就完成查询、崩溃后能不能恢复、未来能不能升级而不重写全部数据。</p>
+
+    <h3>从记录到页到文件</h3>
+    <p>逻辑上，一条记录（row / KV / document）要落到物理文件里。单机存储通常有三层：<strong>记录 → 页 / block → 文件 / 段</strong>。页是 I/O 和缓存的基本单位，文件是页的集合，段（segment）是可追加、可替换的一组文件。</p>
+
+    <figure class="diagram">
+      <div class="diagram-scroll">
+        <svg viewBox="0 0 820 250" role="img" aria-label="槽页布局：页头、槽目录、空闲空间和元组区">
+          <defs>
+            <marker id="pageArrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+              <path d="M0,0 L7,3 L0,6 Z" fill="#A65A12"/>
+            </marker>
+          </defs>
+          <text x="20" y="24" font-size="13" fill="#171D18" font-family="'SF Mono',Menlo,monospace">Page（固定大小，例如 4 KB / 8 KB / 16 KB）</text>
+          <rect x="20" y="40" width="780" height="170" fill="#E3E8DE" stroke="#171D18"/>
+          <rect x="20" y="40" width="140" height="170" fill="#EDF0E9" stroke="#C3CCC1"/>
+          <text x="30" y="64" font-size="14" fill="#171D18" font-weight="600">页头</text>
+          <text x="30" y="86" font-size="11" fill="#48544B" font-family="'SF Mono',Menlo,monospace">page id / LSN</text>
+          <text x="30" y="105" font-size="11" fill="#48544B" font-family="'SF Mono',Menlo,monospace">checksum</text>
+          <text x="30" y="124" font-size="11" fill="#48544B" font-family="'SF Mono',Menlo,monospace">slot count</text>
+          <text x="30" y="143" font-size="11" fill="#48544B" font-family="'SF Mono',Menlo,monospace">free ptr</text>
+          <text x="30" y="178" font-size="10" fill="#76837A">页的控制信息</text>
+
+          <rect x="160" y="40" width="150" height="170" fill="#EDF0E9" stroke="#C3CCC1"/>
+          <text x="170" y="64" font-size="14" fill="#171D18" font-weight="600">槽目录</text>
+          <text x="170" y="92" font-size="11" fill="#48544B" font-family="'SF Mono',Menlo,monospace">slot 0 → off,len</text>
+          <text x="170" y="116" font-size="11" fill="#48544B" font-family="'SF Mono',Menlo,monospace">slot 1 → off,len</text>
+          <text x="170" y="140" font-size="11" fill="#48544B" font-family="'SF Mono',Menlo,monospace">slot 2 → off,len</text>
+          <text x="170" y="178" font-size="10" fill="#76837A">RID = page id + slot id</text>
+
+          <rect x="310" y="40" width="200" height="170" fill="none" stroke="#C3CCC1" stroke-dasharray="4 4"/>
+          <text x="365" y="174" font-size="13" fill="#76837A">空闲空间</text>
+          <text x="335" y="194" font-size="10" fill="#76837A">记录更新/删除后可复用</text>
+
+          <rect x="510" y="40" width="290" height="170" fill="#EDF0E9" stroke="#C3CCC1"/>
+          <text x="520" y="64" font-size="14" fill="#171D18" font-weight="600">元组区（从页尾向前增长）</text>
+          <rect x="530" y="84" width="250" height="38" fill="#E3E8DE" stroke="#A65A12"/>
+          <text x="545" y="108" font-size="12" fill="#171D18" font-family="'SF Mono',Menlo,monospace">tuple / record 0</text>
+          <rect x="530" y="126" width="250" height="38" fill="#E3E8DE" stroke="#A65A12"/>
+          <text x="545" y="150" font-size="12" fill="#171D18" font-family="'SF Mono',Menlo,monospace">tuple / record 1</text>
+          <rect x="530" y="168" width="250" height="30" fill="#E3E8DE" stroke="#A65A12"/>
+          <text x="545" y="188" font-size="12" fill="#171D18" font-family="'SF Mono',Menlo,monospace">tuple / record 2</text>
+
+          <path d="M 310 92 C 380 92, 440 104, 520 104" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#pageArrow)"/>
+          <path d="M 310 116 C 380 116, 440 145, 520 145" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#pageArrow)"/>
+          <path d="M 310 140 C 380 140, 440 178, 520 178" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#pageArrow)"/>
+          <text x="20" y="238" font-size="11" fill="#48544B">槽目录按页头向后增长，元组按页尾向前增长；记录可以在页内移动，但要更新槽目录。</text>
+        </svg>
+      </div>
+      <figcaption>槽页（slotted page）的典型布局。页头放控制信息，槽目录放指向记录的偏移和长度，中间是空闲空间，记录从页尾向前增长。</figcaption>
+    </figure>
+
+    <h3>行存与列存</h3>
+    <ul class="plain">
+      <li><strong>行存</strong>：一条记录的各列连续存放，适合点查、整行读取、事务更新（OLTP）。压缩通常跨列效果一般。</li>
+      <li><strong>列存</strong>：同一列的值连续存放，适合只扫少数列、聚合、压缩（OLAP）。会引入行组（row group）、列块（column chunk）和延迟物化等概念。</li>
+    </ul>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>格式 / 结构</th><th>布局</th><th>擅长的访问</th><th>写入方式</th><th>常见例子</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>堆文件 + 槽页</td><td>记录无序，页内用 slot 定位</td><td>全表扫描、按 RID 定点</td><td>原地更新</td><td>SimpleDB、PostgreSQL heap</td></tr>
+          <tr><td>B-tree 页</td><td>键有序，页内/页间有指针</td><td>点查、范围扫描</td><td>原地更新 + 页分裂</td><td>InnoDB、PostgreSQL B-tree</td></tr>
+          <tr><td>SSTable</td><td>键有序、不可变的数据块 + 索引 + 过滤器</td><td>点查、范围扫描、合并</td><td>顺序写 + compaction</td><td>LevelDB、RocksDB、Cassandra</td></tr>
+          <tr><td>列式文件</td><td>行组内按列分块</td><td>扫描、聚合少数列</td><td>批量写</td><td>Parquet、ORC</td></tr>
+          <tr><td>WAL 段</td><td>追加日志，记录重做/撤销信息</td><td>顺序写、恢复重放</td><td>追加</td><td>各类存储引擎的崩溃恢复</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>页里常见的字段</h3>
+    <ul class="plain">
+      <li><strong>页头</strong>：页号 / page id、日志序列号（LSN）、校验码、slot 数量、空闲空间指针、页类型和版本。</li>
+      <li><strong>槽目录</strong>：slot → (offset, length)。记录的物理位置可以变，但 slot id 稳定，所以 RID 可以稳定指向记录。</li>
+      <li><strong>元组区</strong>：变长记录、NULL 位图、溢出页指针（大字段放不下时）。</li>
+      <li><strong>校验与版本</strong>：页级/块级 checksum 用来发现静默损坏；格式版本让升级和兼容有依据。</li>
+    </ul>
+
+    <h3>SSTable 与 WAL 各自解决什么</h3>
+    <p><strong>SSTable</strong>（Sorted String Table）把键值对按 key 排好，写成不可变文件。常见结构是数据块 + 索引块 + 过滤器块（Bloom filter）+ footer；块级压缩和 checksum。不可变带来两个好处：写路径简单、读路径可以做二分和合并；代价是更新/删除要写新版本，旧版本靠 compaction 清理。</p>
+    <p><strong>WAL</strong>（Write-Ahead Log）是追加写的日志。它先把“要改什么”顺序写下来，再改数据页；崩溃后从 WAL 重放。典型日志记录包含长度、类型、LSN、校验码和负载；实际系统还会做 group commit、checkpoint、日志段轮转。WAL 解决的是持久性和恢复，不是查询加速。</p>
+    <p><strong>Manifest</strong> 这类元数据文件记录当前有哪些文件、属于哪一层、key 范围、序列号和 compaction 状态。系统用一次原子切换（例如 CURRENT 文件）发布一个新的版本，崩溃后从 manifest 恢复文件集合。</p>
+
+    <div class="note">
+      <p><strong>文件格式不只是“序列化”。</strong>它同时决定索引、压缩、校验、崩溃恢复、升级兼容和工具链。一个格式一旦落到磁盘上，改动成本往往比内存里的数据结构高得多。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-engine" role="tabpanel" aria-labelledby="tab-engine" tabindex="0" hidden>
+    <h2>存储引擎在优化什么</h2>
+    <p>存储引擎把逻辑上的读、写、范围扫描，翻译成页和文件上的 I/O。它要同时处理内存缓存、WAL、数据文件和后台整理；不同引擎的核心差异，往往在于“更新是原地改，还是追加写”。两条主线是 B-tree / B+tree 和 LSM-tree。</p>
+
+    <h3>B-tree / B+tree：原地更新 + 页缓存</h3>
+    <p>B-tree 把数据组织成有序的页，页在磁盘上原地更新。写入通常先写 WAL，再修改对应页；页满时分裂，删除后可能合并。读一次点查是从根到叶走一遍，范围扫描沿叶子链表走。</p>
+    <ul class="plain">
+      <li>优点：点查和范围查询自然、页内顺序好、读放大较低；事务和二级索引的支持成熟。</li>
+      <li>代价：随机写多、页分裂/碎片、写放大；需要 WAL 和 buffer pool 保证持久性与性能。</li>
+      <li>典型：InnoDB、PostgreSQL、BoltDB。</li>
+    </ul>
+
+    <h3>LSM-tree：追加写 + 分层合并</h3>
+    <p>LSM（Log-Structured Merge-tree）把写入先变成顺序写：写 WAL，插入内存中的有序表（MemTable）；MemTable 满了就冻结成 Immutable MemTable，刷成 L0 SSTable；后台 compaction 再把 L0 与下层合并。</p>
+
+    <figure class="diagram">
+      <div class="diagram-scroll">
+        <svg viewBox="0 0 860 330" role="img" aria-label="LSM 写入路径：WAL、MemTable、Immutable MemTable、L0 到 L1/Ln 的合并">
+          <defs>
+            <marker id="lsmArrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+              <path d="M0,0 L7,3 L0,6 Z" fill="#A65A12"/>
+            </marker>
+          </defs>
+          <rect x="10" y="20" width="840" height="90" fill="#EDF0E9" stroke="#C3CCC1"/>
+          <text x="20" y="40" font-size="12" fill="#76837A" font-family="'SF Mono',Menlo,monospace">内存</text>
+          <rect x="110" y="54" width="100" height="36" fill="#E3E8DE" stroke="#171D18"/>
+          <text x="128" y="77" font-size="12" fill="#171D18">写请求</text>
+          <rect x="300" y="54" width="200" height="36" fill="#E3E8DE" stroke="#A65A12"/>
+          <text x="318" y="77" font-size="12" fill="#171D18">MemTable（有序）</text>
+          <rect x="570" y="54" width="200" height="36" fill="#E3E8DE" stroke="#A65A12"/>
+          <text x="584" y="77" font-size="12" fill="#171D18">Immutable MemTable</text>
+
+          <rect x="10" y="125" width="840" height="120" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="20" y="145" font-size="12" fill="#76837A" font-family="'SF Mono',Menlo,monospace">磁盘</text>
+          <rect x="110" y="160" width="170" height="36" fill="#EDF0E9" stroke="#171D18"/>
+          <text x="128" y="183" font-size="12" fill="#171D18">WAL（追加写）</text>
+          <rect x="340" y="160" width="170" height="36" fill="#EDF0E9" stroke="#171D18"/>
+          <text x="360" y="183" font-size="12" fill="#171D18">L0 SSTables</text>
+          <rect x="560" y="160" width="150" height="36" fill="#EDF0E9" stroke="#171D18"/>
+          <text x="585" y="183" font-size="12" fill="#171D18">L1 SSTables</text>
+          <rect x="750" y="160" width="90" height="36" fill="#EDF0E9" stroke="#171D18"/>
+          <text x="778" y="183" font-size="12" fill="#171D18">Ln</text>
+
+          <path d="M 210 72 L 280 72" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#lsmArrow)"/>
+          <path d="M 500 72 L 570 72" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#lsmArrow)"/>
+          <path d="M 150 90 L 150 160" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#lsmArrow)"/>
+          <path d="M 600 90 L 600 125 L 435 125 L 435 160" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#lsmArrow)"/>
+          <path d="M 510 178 L 560 178" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#lsmArrow)"/>
+          <path d="M 710 178 L 750 178" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#lsmArrow)"/>
+          <text x="130" y="222" font-size="11" fill="#48544B">WAL：崩溃恢复</text>
+          <text x="330" y="222" font-size="11" fill="#48544B">Compaction：合并、去重、清理 tombstone</text>
+
+          <text x="20" y="280" font-size="11" fill="#48544B">读路径：MemTable → Immutable → L0 → L1…；Bloom filter / fence pointer 减少读盘。</text>
+          <text x="20" y="302" font-size="11" fill="#48544B">代价：compaction 带来写放大，多层带来读放大，旧版本与 tombstone 带来空间放大。</text>
+        </svg>
+      </div>
+      <figcaption>LSM 的写入路径：先顺序追加 WAL 和写内存有序表，内存表满后刷成不可变 SSTable，再在后台分层合并。删除和更新通常写成新版本 / tombstone。</figcaption>
+    </figure>
+
+    <p><strong>读路径</strong>：先查 MemTable，再查 Immutable MemTable，然后按层查 L0（key 范围可能重叠）和 L1+（层内有序、不重叠）。Bloom filter 用来快速排除“这个 key 不在这里”，fence pointer / 前缀索引用来缩小候选块；范围扫描要把多层迭代器合并。</p>
+    <p><strong>删除</strong>：LSM 里删除通常是写一个 tombstone（删除标记），等 compaction 到最底层才真正丢掉；更新也是追加新版本。这解释了为什么 LSM 的“写快”往往伴随“空间暂时放大”和后台 compaction 开销。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>维度</th><th>B-tree / B+tree</th><th>LSM-tree</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>写路径</td><td>WAL + 原地修改页，页满分裂</td><td>WAL + MemTable，刷成 L0 后后台 compaction</td></tr>
+          <tr><td>读路径</td><td>一次根到叶，读放大较低</td><td>可能查内存表和多层 SSTable，读放大较高；Bloom filter 可降低点查成本</td></tr>
+          <tr><td>范围扫描</td><td>叶子链表顺序扫描</td><td>多个有序文件多路归并</td></tr>
+          <tr><td>写放大</td><td>来自页分裂、随机页写和 WAL</td><td>来自 compaction 反复重写数据</td></tr>
+          <tr><td>空间放大</td><td>页内碎片、空闲空间</td><td>旧版本、tombstone、多层重复数据</td></tr>
+          <tr><td>典型场景</td><td>读多、范围查询、事务、需要成熟二级索引</td><td>写多、append-heavy、高吞吐写入、可接受后台合并</td></tr>
+          <tr><td>例子</td><td>InnoDB、PostgreSQL、BoltDB</td><td>LevelDB、RocksDB、Cassandra、HBase</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>WAL、checkpoint 与 group commit</h3>
+    <ul class="plain">
+      <li><strong>WAL 先行</strong>：修改数据页之前先写日志；事务提交要等 commit 记录持久化。很多系统支持 group commit，把多个事务的 fsync 合并成一次。</li>
+      <li><strong>checkpoint</strong>：把内存里的脏页刷到数据文件，记录 redo 起点；旧的 WAL 段可以截断。 checkpoint 太频繁会增加写放大，太稀疏会拖长恢复时间。</li>
+      <li><strong>缓冲池</strong>：数据库 buffer pool 缓存页，配合 LRU/Clock 等淘汰策略；OS page cache 可能做二次缓存。考虑 direct I/O、mmap、write-back / write-through 时，要清楚数据在哪一层、谁负责 fsync。</li>
+    </ul>
+
+    <h3>索引本身也是存储结构</h3>
+    <p>主索引决定数据的物理组织（聚簇），二级索引保存键到主键/RID 的映射；覆盖索引把查询需要的列放进索引。B-tree、哈希、位图、倒排、向量索引等各有适用查询。索引会增加写放大和空间占用，不是越多越好。</p>
+
+    <div class="note">
+      <p><strong>没有绝对赢家。</strong>B-tree 和 LSM 的取舍取决于读写比例、范围查询、延迟/吞吐、存储成本、压缩、事务和运维能力。LevelDB 的写性能突出，BoltDB 的读和范围查询更自然，这正好对应了《基于单机构建分布式存储的范式》里“按分布式系统需要的特性选单机引擎”。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-tx" role="tabpanel" aria-labelledby="tab-tx" tabindex="0" hidden>
+    <h2>单机事务的边界</h2>
+    <p>单机事务保证的是“同一台机器上的多条记录 / 多个页”要么一起生效、要么一起不生效，以及对并发读写提供某种隔离。它的底座通常是 WAL（原子性、持久性）+ 锁或 MVCC（隔离性）+ 恢复流程。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>保证</th><th>单机常见机制</th><th>复制 / 分片后新增的问题</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>原子性</td><td>WAL、undo / redo、commit / abort 记录</td><td>跨节点的提交不是一次本地 commit 能解决的，需要 2PC / 共识 / 应用级补偿</td></tr>
+          <tr><td>隔离性</td><td>锁（2PL）、MVCC、SSI，或更弱的隔离级别</td><td>跨分片快照、跨节点写冲突、全局顺序</td></tr>
+          <tr><td>持久性</td><td>WAL fsync、checkpoint、复制（可选）</td><td>单副本 fsync 不等于多副本持久；副本数、同步/异步、故障切换都要定义</td></tr>
+          <tr><td>一致性（应用不变量）</td><td>应用 + 事务共同维护</td><td>跨服务的业务不变量需要 saga、outbox、幂等或重新设计边界</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>单机事务的细节——ACID、并发异常、隔离级别、MVCC / 2PL / SSI 和具体数据库实例——放在同组的“单机事务与隔离”篇。这里只强调边界：<strong>单机事务是本地事务；分布式事务不是把单机事务放大，而是引入了新的失败模式</strong>。</p>
+    <div class="note">
+      <p><strong>一个常见误解：</strong>“数据复制到多个节点，每个节点都支持事务，就有了分布式事务。”复制解决的是副本一致性和可用性；跨分片、跨服务、跨节点的一次原子提交，仍然需要原子提交协议或应用层幂等/补偿。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-paradigm" role="tabpanel" aria-labelledby="tab-paradigm" tabindex="0" hidden>
+    <h2>单机引擎 + 分布式中间层</h2>
+    <p>从底层直接构建一个分布式存储很难，工作量也大。大多数系统采用一个更现实的范式：<strong>底层选一个成熟的单机存储引擎，上层实现分布式语义</strong>。分布式层不是替代单机引擎，而是在它之上补上复制、成员、路由、一致性和冲突处理。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>系统</th><th>单机引擎</th><th>为什么这样选</th><th>分布式层补什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Etcd</td><td>BoltDB（B+tree）</td><td>配置/元数据量不大，需要稳定的范围查询、读性能和可预测的延迟</td><td>Raft 日志复制、成员变更、领导选举、线性一致读写</td></tr>
+          <tr><td>Cassandra</td><td>LevelDB 类 LSM</td><td>写多、追加快、用顺序写换吞吐；版本/墓碑由 compaction 清理</td><td>token 环、gossip、副本放置、读写 quorum、repair、冲突处理</td></tr>
+          <tr><td>Elasticsearch</td><td>Lucene（倒排索引、不可变 segment）</td><td>全文检索、倒排索引、segment 合并；搜索和聚合是主要负载</td><td>集群状态、master、shard 路由、副本、scatter/gather</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这套范式里，中间层一般要负责下面这些单机引擎本身不提供的能力：</p>
+    <ul class="plain">
+      <li><strong>元数据管理</strong>：有哪些表 / 索引 / 分片，位置、版本、schema、配置放在哪。</li>
+      <li><strong>成员关系管理</strong>：新节点怎么发现集群、怎么加入、怎么离开；谁来决定。</li>
+      <li><strong>数据分割与路由</strong>：数据按什么规则分到节点；客户端请求找谁；位置信息怎么同步。</li>
+      <li><strong>集群状态维护</strong>：心跳、故障检测、节点宕机、副本不足时的告警与修复。</li>
+      <li><strong>数据复制</strong>：驱动单机引擎之间的复制；副本少于期望值时怎么补齐；bootstrap / repair 怎么和正常读写并存。</li>
+      <li><strong>读写流程与语义</strong>：写几个副本、读几个副本、是否等待 quorum、暴露什么一致性/事务语义。</li>
+      <li><strong>冲突处理</strong>：多主 / 无主场景下并发写的检测与解决；由系统、客户端还是用户来合并。</li>
+    </ul>
+
+    <h3>成员管理为什么常常需要一个主节点</h3>
+    <p>从原笔记的例子看：ES 新节点加入要由 master 处理，master 自身通常有备份；Etcd 节点通过已有集群加入，成员关系本身也是数据，需要通过 Raft 表决；Cassandra 新节点通过 seed 节点加入，seed 是 gossip 的热点，通常是每个数据中心 2–3 个。Kafka / Pulsar 则把这类元数据交给外置的 ZooKeeper / Etcd。</p>
+    <p>共同点是：成员关系需要强一致，否则切换后不同节点对“谁是成员”会意见不一致。因此要么用共识实现，要么交给一个共识系统。成员管理本身也会成为吞吐和可用性的瓶颈，需要备份、选举和故障切换。</p>
+
+    <h3>引擎的选择会改变分布式层的设计</h3>
+    <ul class="plain">
+      <li><strong>B-tree</strong> 的原位更新和范围扫描让上层更容易实现快照、范围路由、事务和二级索引，但随机写和 compaction 的压力在单机侧。</li>
+      <li><strong>LSM</strong> 的顺序写和追加快让上层容易吞下高并发写，但上层要理解 tombstone、compaction、快照和副本修复的成本。</li>
+      <li><strong>Lucene</strong> 的不可变 segment 和倒排索引适合检索；副本/分片更多是在搜索层做 scatter/gather，而不是把 Lucene 当作通用 KV。</li>
+    </ul>
+    <p>这也是后面“分布式协议”和“系统考虑”的前提：协议和设计都要落在具体的单机引擎上，不能脱离引擎谈抽象。</p>
+
+    <div class="note">
+      <p><strong>这一篇在整层的位置：</strong>它把“单机存储”接到“分布式协议”。下一组协议要回答多副本怎么复制、怎么达成共识、怎么原子提交；再下一组系统考虑要回答 routing、分片、一致性、缓存、扩展性和性能怎么选。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《内存和存储基础》《基于单机构建分布式存储的范式》（有道云笔记 · 链接所在目录），补文件格式与存储引擎的通用原理。</p>
+    <p>图片：assets/storage/01.png（原《内存和存储基础》插图）；其余为本文内联 SVG。本组迁移只保留 html，不生成 md。</p>
+    <p class="cite">延伸：<a href="https://github.com/google/leveldb/blob/main/doc/impl.md" target="_blank" rel="noopener">LevelDB 实现文档</a>（log / SSTable / compaction）、<a href="https://github.com/facebook/rocksdb/wiki/Compaction" target="_blank" rel="noopener">RocksDB Wiki: Compaction</a>、<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a> 第 3 章。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

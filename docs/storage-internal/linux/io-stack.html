@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Linux I/O 栈 — 存储内核</title>
+<style>
+:root{
+  --paper:#EDF0E9;
+  --panel:#E3E8DE;
+  --ink:#171D18;
+  --ink-2:#48544B;
+  --ink-3:#76837A;
+  --rule:#C3CCC1;
+  --accent:#A65A12;
+  --accent-soft:#EEDCC2;
+  --serif:"Songti SC","Noto Serif SC","Source Han Serif SC",Georgia,serif;
+  --sans:"PingFang SC","Hiragino Sans GB","Noto Sans SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --mono:"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.8}
+a{color:inherit}
+.page{max-width:1000px;margin:0 auto;padding:2rem 1.5rem 5rem}
+
+.topnav{display:flex;gap:.55rem;align-items:baseline;font-size:.82rem;color:var(--ink-3)}
+.topnav a{text-decoration:none;color:var(--ink-2);border-bottom:1px solid var(--rule)}
+.topnav a:hover{color:var(--ink);border-color:var(--accent)}
+.topnav .sep{color:var(--rule)}
+
+.doc-head{padding:1.1rem 0 1.5rem;border-bottom:1px solid var(--ink)}
+.doc-head h1{font-family:var(--serif);font-weight:600;font-size:clamp(2.4rem,6vw,3.6rem);line-height:1.05;letter-spacing:.02em;margin:.9rem 0 .8rem}
+.lede{max-width:42em;margin:0;color:var(--ink-2)}
+.refs{display:flex;gap:1rem;align-items:baseline;margin-top:1.2rem;font-size:.83rem}
+.refs-label{flex:none;font-family:var(--mono);color:var(--ink-3)}
+.refs ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.3rem 1.3rem}
+.refs li{min-width:0}
+.ref{text-decoration:none;color:var(--ink)}
+.ref-title{border-bottom:1px solid var(--rule)}
+.ref:hover .ref-title{border-color:var(--accent)}
+.ref-meta{margin-left:.5rem;font-family:var(--mono);font-size:.7rem;color:var(--ink-3)}
+
+.diagram{margin:1.6rem 0 2rem}
+.diagram-scroll{overflow-x:auto}
+.diagram svg{display:block;width:100%;min-width:760px;height:auto;border:1px solid var(--rule)}
+.diagram figcaption{margin-top:.55rem;font-size:.76rem;line-height:1.65;color:var(--ink-3)}
+
+.tabs{display:flex;flex-wrap:wrap;gap:0 1.7rem;border-bottom:1px solid var(--rule)}
+.tab{appearance:none;background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:.7rem 0 .55rem;font:inherit;font-size:.95rem;color:var(--ink-3);cursor:pointer}
+.tab:hover{color:var(--ink)}
+.tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+.tab:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+
+.panel{padding:1.5rem 0 0;max-width:780px;animation:panelIn .18s ease-out}
+.panel-diagram{max-width:none}
+.panel-diagram > :not(.diagram){max-width:780px}
+.panel[hidden]{display:none}
+.panel:focus-visible{outline:2px solid var(--accent);outline-offset:6px}
+@keyframes panelIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.panel{animation:none}}
+
+.panel h2{font-family:var(--serif);font-size:1.35rem;font-weight:600;line-height:1.4;margin:1.4rem 0 .6rem}
+.panel h3{font-size:1rem;font-weight:600;line-height:1.5;margin:0 0 .2rem}
+.panel p{margin:.7rem 0}
+.panel ul.plain{margin:.7rem 0;padding-left:1.2rem}
+.panel ul.plain li{margin:.3rem 0}
+code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05em .35em}
+
+.fig{margin:0 0 1.3rem}
+.fig img{display:block;width:100%;height:auto;border:1px solid var(--rule);background:#fff}
+.fig.narrow img{max-width:540px}
+.fig figcaption{margin-top:.5rem;font-size:.78rem;color:var(--ink-3)}
+
+.layers{list-style:none;counter-reset:layer;margin:0;padding:0}
+.layers li{counter-increment:layer;display:grid;grid-template-columns:2.4rem 1fr;gap:.2rem .8rem;padding:.9rem 0;border-bottom:1px solid var(--rule)}
+.layers li:first-child{border-top:1px solid var(--ink)}
+.layers li::before{content:counter(layer,decimal-leading-zero);font-family:var(--mono);font-size:.78rem;color:var(--accent);padding-top:.32rem}
+.layers h3,.layers p{grid-column:2}
+.layers p{margin:0;color:var(--ink-2)}
+
+table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.9rem}
+th{text-align:left;font-weight:600;border-bottom:1px solid var(--ink);padding:.45rem .9rem .45rem 0}
+td{border-bottom:1px solid var(--rule);padding:.55rem .9rem .55rem 0;vertical-align:top;color:var(--ink-2)}
+td:first-child{color:var(--ink);white-space:nowrap}
+table.tight{table-layout:fixed;font-size:.82rem}
+table.tight th,table.tight td{padding-right:.45rem;overflow-wrap:anywhere}
+table.tight td:first-child{white-space:normal}
+
+blockquote{margin:1.2rem 0;padding:.55rem .9rem;background:var(--accent-soft);border-left:2px solid var(--accent);font-size:.86rem;color:var(--ink-2)}
+blockquote p{margin:0}
+
+.note{margin:1rem 0;padding:.65rem .9rem;border-left:2px solid var(--ink-3);background:var(--panel);font-size:.86rem;color:var(--ink-2)}
+.note p{margin:0}
+.note p + p{margin-top:.35rem}
+.note strong{color:var(--ink)}
+.cite{margin:.6rem 0 0;font-size:.76rem;color:var(--ink-3)}
+.cite a{color:var(--ink-2);text-decoration-color:var(--accent)}
+
+.doc-foot{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--rule);font-size:.78rem;color:var(--ink-3)}
+.doc-foot p{margin:.2rem 0}
+
+@media (max-width:640px){
+  .page{padding:1.4rem 1.1rem 3.5rem}
+  .refs{flex-direction:column;gap:.35rem}
+}
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../index.html">存储内核</a><span class="sep">/</span><span>第 1 层 · Linux 底层</span>
+    </nav>
+    <h1>Linux I/O 栈</h1>
+    <p class="lede">一次读写从用户程序到块设备要穿过哪些层：VFS 以下的映射层、bio 层、I/O 调度与块设备驱动，以及页、块、扇区、段各自落在哪一层；再加上 read/write 的几种等待与拷贝模型，以及 page cache、DMA 和零拷贝路径。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/72E42B9BC5D14E4C9313B3E9F2AB1138/note/WEB8c3a8f489d8be0588b697aed6f26bce7/" target="_blank" rel="noopener"><span class="ref-title">Linux IO</span><span class="ref-meta">有道云笔记 · linux内核</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/72E42B9BC5D14E4C9313B3E9F2AB1138/note/CD831394652249E1AC0267A978E04051/" target="_blank" rel="noopener"><span class="ref-title">Linux IO图</span><span class="ref-meta">有道云笔记 · linux内核</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB47bade980a538022953821daf41eb2a4/note/WEBc5f53a85363deedfe806376630bfa81e/" target="_blank" rel="noopener"><span class="ref-title">操作系统底层读写</span><span class="ref-meta">有道云笔记 · 基础架构设计</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="reader">
+    <nav class="tabs" role="tablist" aria-label="章节">
+      <button type="button" class="tab" id="tab-stack" role="tab" aria-controls="panel-stack" aria-selected="true" tabindex="0">栈全貌</button>
+      <button type="button" class="tab" id="tab-layers" role="tab" aria-controls="panel-layers" aria-selected="false" tabindex="-1">分层职责</button>
+      <button type="button" class="tab" id="tab-fs" role="tab" aria-controls="panel-fs" aria-selected="false" tabindex="-1">文件系统基础</button>
+      <button type="button" class="tab" id="tab-java" role="tab" aria-controls="panel-java" aria-selected="false" tabindex="-1">Java IO 对照</button>
+      <button type="button" class="tab" id="tab-mem" role="tab" aria-controls="panel-mem" aria-selected="false" tabindex="-1">内存与 IO</button>
+      <button type="button" class="tab" id="tab-io-models" role="tab" aria-controls="panel-io-models" aria-selected="false" tabindex="-1">I/O 模型与零拷贝</button>
+      <button type="button" class="tab" id="tab-hdfs" role="tab" aria-controls="panel-hdfs" aria-selected="false" tabindex="-1">HDFS 读路径</button>
+    </nav>
+
+    <section class="panel" id="panel-stack" role="tabpanel" aria-labelledby="tab-stack" tabindex="0">
+      <figure class="fig narrow">
+        <img src="../assets/io-stack/01.png" alt="The Linux I/O Stack Diagram：Applications → VFS → Block I/O Layer → I/O Scheduler → Block Device Driver → Physical Devices" loading="lazy">
+        <figcaption>The Linux I/O Stack Diagram（内核 3.3），原图来自《Linux IO图》。</figcaption>
+      </figure>
+      <p>此图是 vfs 层以下更详细的层。这里暂时忽略块缓存，在块缓存的数据不需要去实际设备上去读数据。从用户程序发起请求，经过 vfs 层后还有几个重要的层：映射层、bio 层（通用块）、IO 调度层、块设备驱动程序。</p>
+      <p>最后一个 tab「HDFS 读路径」是一次 HDFS 读请求经过这些层的实例。两篇原笔记对这四个层次的职责描述一致，差异只在术语补充，已在「分层职责」里合并。</p>
+    </section>
+
+    <section class="panel" id="panel-layers" role="tabpanel" aria-labelledby="tab-layers" tabindex="0" hidden>
+      <ol class="layers">
+        <li>
+          <h3>映射层</h3>
+          <p>以块为单位。要把读取的文件偏移根据块大小转成读取的逻辑块号，再根据逻辑块号确定在磁盘上的位置。</p>
+        </li>
+        <li>
+          <h3>bio 层（通用块）</h3>
+          <p>将所有的请求转化成一个个基于块的请求，传给 IO 调度程序。</p>
+        </li>
+        <li>
+          <h3>IO 调度层</h3>
+          <p>将 IO 请求按照物理位置上的临近进行聚合，然后发起请求。</p>
+        </li>
+        <li>
+          <h3>块设备驱动程序</h3>
+          <p>真正的请求发出，块驱动程序执行读取动作。</p>
+        </li>
+      </ol>
+
+      <h2>不同层次的概念</h2>
+      <table>
+        <thead>
+          <tr><th>概念</th><th>归属</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>页</td><td>磁盘高速缓存</td><td>一个页与一个页框对应。</td></tr>
+          <tr><td>块</td><td>虚拟文件系统</td><td>映射层将磁盘数据放在「块」的逻辑单元中。</td></tr>
+          <tr><td>扇区</td><td>IO 层和块设备层</td><td>最小寻址单元，一般一个扇区 512 字节，也有 4096 的。</td></tr>
+          <tr><td>段</td><td>块设备程序</td><td>块设备程序处理段。</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="panel" id="panel-fs" role="tabpanel" aria-labelledby="tab-fs" tabindex="0" hidden>
+      <h2>mount 命令的意义</h2>
+      <p>mount 把某个设备上的文件系统挂到目录树上：执行 mount -t type device dir 后，挂载点 dir 原先的内容被隐藏，路径 dir 指向该文件系统的根。命令行工具通常叫 mount(8)，内核入口是 mount(2)；umount 做相反的事。</p>
+      <p class="cite">参考：<a href="https://manpages.ubuntu.com/manpages/focal/man8/mount.8.html" target="_blank" rel="noopener">mount(8) man page</a>。</p>
+
+      <h2>磁盘的重要概念</h2>
+      <p>扇区是最小寻址单元，一般一个扇区 512 字节，也有 4096 的。</p>
+
+      <h2>块管理</h2>
+      <table>
+        <thead>
+          <tr><th>方式</th><th>做法</th><th>优点</th><th>代价</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>连续分配</td>
+            <td>一个 50KB 的文件直接分配给连续的扇区。</td>
+            <td>—</td>
+            <td>有碎片，且有时难以找到连续的扇区。</td>
+          </tr>
+          <tr>
+            <td>链接表</td>
+            <td>固定位置存储下一个块的物理地址，每个逻辑块都这样。</td>
+            <td>能利用每个磁盘块。</td>
+            <td>不利于随机访问：如果要访问某个块，要读取链接表里的每个前驱块反复定位。</td>
+          </tr>
+          <tr>
+            <td>索引表</td>
+            <td>所有物理块位置单独放入内存中。</td>
+            <td>—</td>
+            <td>—</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="panel" id="panel-java" role="tabpanel" aria-labelledby="tab-java" tabindex="0" hidden>
+      <h2>Java IO 与 UNIX IO</h2>
+      <p>Java IO 都是通过调用 Linux IO 来支持的，例如：</p>
+      <figure class="fig">
+        <img src="../assets/io-stack/02.png" alt="Java IO model 与 UNIX IO model 的对应表：BIO 对应 Blocking IO，NIO 对应 IO multiplexing，AIO 对应 Asynchronous IO" loading="lazy">
+        <figcaption>Java IO model 与 UNIX IO model 对照，原图来自《Linux IO》。</figcaption>
+      </figure>
+      <p>Java 是流式 IO，利用的底层也是 Linux 的 IO，那 Linux 还有什么 IO？</p>
+
+      <h2>Linux 还有哪些 IO</h2>
+      <p>Java IO model 的三行对应 Linux 的这些 I/O 能力：</p>
+      <table class="tight">
+        <thead>
+          <tr><th>Java 模型</th><th>Linux 侧对应</th><th>怎么做</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>BIO · Blocking IO</td><td>阻塞 I/O</td><td>read/write 等系统调用一直等到数据可读、可写才返回。</td></tr>
+          <tr><td>NIO · IO multiplexing</td><td>I/O 多路复用</td><td>select/poll/epoll 等待一组 fd 就绪；Java NIO 的 Selector 在 Linux 上由 epoll 实现（OpenJDK EPollSelectorImpl）。</td></tr>
+          <tr><td>AIO · Asynchronous IO</td><td>异步 I/O</td><td>提交请求后立即返回，完成后通知；Linux 上有 POSIX AIO（aio(7)）、libaio 与 io_uring。</td></tr>
+        </tbody>
+      </table>
+      <p>除此之外，Linux 还有这几种 I/O 方式：</p>
+      <ul class="plain">
+        <li><strong>缓冲 I/O 与直接 I/O</strong>：是否经过 page cache；O_DIRECT 绕过 page cache。</li>
+        <li><strong>内存映射 I/O</strong>：mmap 把文件的页映射进进程地址空间。</li>
+        <li><strong>信号驱动 I/O</strong>：fd 就绪时发信号（O_ASYNC）。</li>
+      </ul>
+      <p class="cite">参考：<a href="https://man7.org/linux/man-pages/man7/epoll.7.html" target="_blank" rel="noopener">epoll(7)</a>、<a href="https://man7.org/linux/man-pages/man7/io_uring.7.html" target="_blank" rel="noopener">io_uring(7)</a>、<a href="https://man7.org/linux/man-pages/man7/aio.7.html" target="_blank" rel="noopener">aio(7)</a>、<a href="https://man7.org/linux/man-pages/man2/open.2.html" target="_blank" rel="noopener">open(2)</a>、<a href="https://raw.githubusercontent.com/openjdk/jdk/jdk-17%2B35/src/java.base/linux/classes/sun/nio/ch/EPollSelectorImpl.java" target="_blank" rel="noopener">OpenJDK EPollSelectorImpl</a>。</p>
+    </section>
+
+    <section class="panel" id="panel-mem" role="tabpanel" aria-labelledby="tab-mem" tabindex="0" hidden>
+      <h2>Linux IO 和物理内存、虚拟内存的关系</h2>
+      <p>按 Linux 内核文档整理如下。</p>
+
+      <h3>物理内存、页框与虚拟内存</h3>
+      <p>物理内存被划分为页框（page frame）；CPU 访问内存时用虚拟地址，页表把虚拟页映射到物理页框。进程看到的是虚拟地址空间，数据实际放在物理页框里。</p>
+
+      <h3>page cache：文件页就在物理内存里</h3>
+      <p>读文件时，数据被放进 page cache，避免后续读再访问磁盘；写文件时，数据先写入 page cache，页被标记为 dirty，之后再写回存储设备。前面「页：磁盘高速缓存是一个页，页与页框对应」说的就是这件事。</p>
+
+      <h3>read/write 与 mmap</h3>
+      <p>read(fd, buf, n) 把数据读到用户提供的 buf 指向的内存：数据通常由 page cache 的页复制到用户缓冲区所在的页。mmap 则把文件的页直接映射进进程虚拟地址空间，CPU 访问时经页表走到 page cache 的物理页；缺页时再从磁盘读入。</p>
+
+      <h3>内存紧张时：reclaim</h3>
+      <p>page cache 的页可以回收：内存不够时，内核回收这些页（dirty 页先写回）；匿名页（栈、堆）则可以被换出（swap）。DMA 缓冲区等内核页不可回收。</p>
+      <p class="cite">参考：<a href="https://docs.kernel.org/admin-guide/mm/concepts.html" target="_blank" rel="noopener">Linux kernel docs · Concepts overview</a>、<a href="https://man7.org/linux/man-pages/man2/read.2.html" target="_blank" rel="noopener">read(2)</a>、<a href="https://man7.org/linux/man-pages/man2/mmap.2.html" target="_blank" rel="noopener">mmap(2)</a>。</p>
+    </section>
+    <section class="panel panel-diagram" id="panel-io-models" role="tabpanel" aria-labelledby="tab-io-models" tabindex="0" hidden>
+      <h2>网络侧：read/write 的两个阶段</h2>
+      <p>一次 read/write 看起来只是一个调用，实际包含「等」和「拷」两件事：读方向等数据就绪，再把数据从内核缓冲区拷到用户缓冲区；写方向等内核缓冲区可写，再把用户数据拷进内核缓冲区。文件场景的内核缓冲区通常是 page cache，socket 场景是发送/接收队列。阻塞/非阻塞关心「调用要不要等」，同步/异步关心「谁来完成数据拷贝、什么时候通知」。</p>
+
+      <figure class="fig">
+        <img src="../assets/io-stack/03.png" alt="原稿图：client 经网卡与 Linux 内核缓冲区交互，用户缓冲区和内核缓冲区之间通过 read/write 拷贝数据" loading="lazy">
+        <figcaption>原稿图：内核缓冲区与用户缓冲区。read 把内核缓冲区的内容拷到用户缓冲区，write 反过来。</figcaption>
+      </figure>
+
+      <table class="tight">
+        <thead>
+          <tr><th>模型</th><th>等数据</th><th>拷贝数据</th><th>典型 API / 要点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>阻塞 I/O</td><td>调用阻塞，直到数据就绪</td><td>read 把数据拷到用户缓冲区</td><td>read / write；一个连接常配一个线程</td></tr>
+          <tr><td>非阻塞 I/O</td><td>没数据立即返回 EAGAIN，应用轮询</td><td>就绪后由 read 拷贝</td><td>O_NONBLOCK；轮询占用 CPU</td></tr>
+          <tr><td>I/O 多路复用</td><td>select / poll / epoll 等一组 fd 就绪</td><td>就绪后应用自己 read</td><td>一个线程看很多连接；仍然属于同步 I/O</td></tr>
+          <tr><td>信号驱动 I/O</td><td>fd 就绪时发送 SIGIO</td><td>信号处理里再 read</td><td>O_ASYNC + F_SETOWN</td></tr>
+          <tr><td>异步 I/O</td><td>提交后立即返回</td><td>内核完成准备和拷贝，完成后通知</td><td>aio(7) / libaio、io_uring</td></tr>
+        </tbody>
+      </table>
+
+      <ul class="plain">
+        <li><strong>阻塞/非阻塞</strong>：调用是否会等；<strong>同步/异步</strong>：数据拷贝由谁完成、完成时如何通知。两者是不同维度。</li>
+        <li><strong>epoll 只做就绪通知</strong>：它不替你 read/write，也不拷贝数据。Java NIO 的 Selector 在 Linux 上走 epoll，Java 的 BIO / NIO / AIO 对应关系见前面的「Java IO 对照」。</li>
+        <li><strong>信号驱动 I/O 和异步 I/O 是两件事</strong>：信号驱动是「就绪了，发 SIGIO，应用再 read」；异步 I/O 是「提交操作，内核把数据准备和拷贝都做完，再通知完成」。不要因为都用了「通知」就把它们并成一种。</li>
+        <li><strong>Linux 的异步接口</strong>：POSIX AIO（aio(7)）是 API 语义，历史上实现可能借助线程；io_uring 是更新的内核异步 I/O 接口。具体能力要看内核版本和特性。</li>
+      </ul>
+
+      <div class="note">
+        <p><strong>原文的「AIO 也叫信号驱动 IO」要拆开</strong>：信号驱动（O_ASYNC / SIGIO）只通知就绪，数据仍由应用 read；异步 I/O 由内核完成数据拷贝。两者在等待方式和完成通知上相似，但语义不同。</p>
+      </div>
+
+      <h2>四种模型的过程图</h2>
+      <figure class="fig">
+        <img src="../assets/io-stack/04.png" alt="原稿图：阻塞 I/O，read 调用阻塞用户线程，内核等待数据并复制到用户缓冲区后才返回" loading="lazy">
+        <figcaption>原稿图：阻塞 I/O。等待数据和复制数据两个阶段，调用都在等。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/io-stack/05.png" alt="原稿图：非阻塞 I/O，read 多次调用，数据未就绪立即返回，就绪后才复制到用户缓冲区" loading="lazy">
+        <figcaption>原稿图：非阻塞 I/O。应用反复调用 read；没数据就返回，就绪后再拷贝。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/io-stack/06.png" alt="原稿图：I/O 多路复用，select 先阻塞等待可读连接，返回后应用再调用 read 复制数据" loading="lazy">
+        <figcaption>原稿图：I/O 多路复用。select 负责等待，read 负责拷贝；就绪通知和读取是两次调用。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/io-stack/07.png" alt="原稿图：异步 I/O，read 提交后用户线程做其他事，内核完成数据准备和复制后发送完成通知" loading="lazy">
+        <figcaption>原稿图：异步 I/O。提交后用户线程不等，内核完成数据准备和复制后再通知。</figcaption>
+      </figure>
+
+      <h2>磁盘侧：page cache、buffer cache 与 mmap</h2>
+      <ul class="plain">
+        <li><strong>page cache</strong>：inode 通过 <code>address_space</code> 缓存文件内容，页以 folio 为单位，命中时直接拷贝给用户；读未命中会触发 readahead / <code>read_folio</code>，写先写进 page cache 并标 dirty，稍后由 writeback 写回。对象关系见 <a href="vfs.html">Linux 文件系统</a> 的 VFS 对象 tab。</li>
+        <li><strong>buffer cache</strong>：这是旧内核的独立缓存。Linux 2.4 起 buffer cache 与 page cache 已经统一；现在看到的是 <code>buffer_head</code>（描述单个文件系统块，通常挂在 page cache 的 folio 上），而且它已被标记为 deprecated，新文件系统推荐用 iomap。不要再把「1K buffer cache 在 4K page cache 之下」当成现代内核的固定层次。</li>
+        <li><strong>mmap</strong>：把文件页映射进进程地址空间。第一次访问触发缺页，把数据读入 page cache；之后 CPU 通过页表直接访问这些页。它省掉的是 page cache 到用户缓冲区的复制，不是磁盘到 page cache 的装入。</li>
+        <li><strong>write / fsync</strong>：缓冲写的 write 返回时数据通常只在 page cache 中；内核 writeback 线程随后写回。需要持久化保证时用 fsync/fdatasync；<code>O_DIRECT</code> 绕过 page cache，<code>O_SYNC</code> 要求写完成再返回。</li>
+      </ul>
+
+      <h2>DMA 与零拷贝</h2>
+      <p>DMA 让设备直接读写内存，CPU 不必逐字节搬运；磁盘到 page cache、socket buffer 到网卡这类传输可以用 DMA，但 DMA 仍然是一次内存传输，不是「不产生任何拷贝」。零拷贝通常指减少 CPU 在用户态/内核态缓冲区之间的复制，以及用户态/内核态的切换。</p>
+
+      <figure class="fig">
+        <img src="../assets/io-stack/08.png" alt="原稿图：没有 DMA 的读路径，CPU 先把磁盘控制器缓冲区的数据拷到 page cache，再把 page cache 的数据拷到用户缓冲区" loading="lazy">
+        <figcaption>原稿图：CPU 参与拷贝的读路径。磁盘控制器缓冲区 → page cache → 用户缓冲区，两段拷贝都由 CPU 完成。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/io-stack/09.png" alt="原稿图：有 DMA 的读路径，DMA 把磁盘控制器缓冲区的数据拷到内核缓冲区，CPU 再把内核缓冲区的数据拷到用户缓冲区" loading="lazy">
+        <figcaption>原稿图：DMA 参与的读路径。DMA 把设备数据搬进内核缓冲区，CPU 仍负责最后一个拷贝。</figcaption>
+      </figure>
+
+      <figure class="diagram">
+        <div class="diagram-scroll">
+          <svg viewBox="0 0 1000 390" role="img" aria-labelledby="zc-title">
+            <title id="zc-title">read + write 与 sendfile + SG-DMA 的数据路径对比：前者磁盘经 page cache、用户缓冲区、socket buffer 到网卡，4 次拷贝；后者磁盘经 page cache 由 SG-DMA 直接到网卡，2 次拷贝</title>
+            <defs>
+              <marker id="zc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M0 0 L10 5 L0 10 z" fill="#58645a"/>
+              </marker>
+              <style>
+                .zc-canvas{fill:#E3E8DE}
+                .zc-node{fill:#F7F9F4;stroke:#B6C0B5;stroke-width:1}
+                .zc-key{fill:#F7F9F4;stroke:#3B463D;stroke-width:1.1}
+                .zc-t{font-family:var(--mono);font-size:12px;fill:#171D18;text-anchor:middle;dominant-baseline:central}
+                .zc-cn{font-family:var(--sans);font-size:12px;fill:#171D18;text-anchor:middle;dominant-baseline:central}
+                .zc-small{font-family:var(--sans);font-size:11px;fill:#48544B;text-anchor:middle;dominant-baseline:central}
+                .zc-left{font-family:var(--sans);font-size:12px;fill:#171D18;text-anchor:start;dominant-baseline:central}
+                .zc-note{font-family:var(--sans);font-size:11px;fill:#76837A}
+                .zc-arrow{stroke:#58645a;stroke-width:1.3;fill:none;marker-end:url(#zc-arrow)}
+              </style>
+            </defs>
+
+            <rect class="zc-canvas" x="0" y="0" width="1000" height="390"/>
+            <text class="zc-left" x="24" y="26">read + write：4 次拷贝</text>
+
+            <rect class="zc-key" x="24" y="58" width="100" height="44"/>
+            <text class="zc-cn" x="74" y="80">磁盘</text>
+            <path class="zc-arrow" d="M124 80 H168"/>
+            <text class="zc-small" x="146" y="116">DMA</text>
+
+            <rect class="zc-key" x="168" y="58" width="150" height="44"/>
+            <text class="zc-t" x="243" y="80">page cache</text>
+            <path class="zc-arrow" d="M318 80 H366"/>
+            <text class="zc-small" x="342" y="116">CPU copy</text>
+
+            <rect class="zc-key" x="366" y="58" width="150" height="44"/>
+            <text class="zc-cn" x="441" y="80">用户缓冲区</text>
+            <path class="zc-arrow" d="M516 80 H564"/>
+            <text class="zc-small" x="540" y="116">CPU copy</text>
+
+            <rect class="zc-key" x="564" y="58" width="150" height="44"/>
+            <text class="zc-t" x="639" y="80">socket buffer</text>
+            <path class="zc-arrow" d="M714 80 H762"/>
+            <text class="zc-small" x="738" y="116">DMA</text>
+
+            <rect class="zc-key" x="762" y="58" width="150" height="44"/>
+            <text class="zc-cn" x="837" y="80">NIC</text>
+            <text class="zc-note" x="24" y="142">read + write 各进入内核一次；磁盘→page cache、socket buffer→NIC 是 DMA。</text>
+
+            <text class="zc-left" x="24" y="194">sendfile + SG-DMA：2 次拷贝</text>
+
+            <rect class="zc-key" x="24" y="226" width="100" height="44"/>
+            <text class="zc-cn" x="74" y="248">磁盘</text>
+            <path class="zc-arrow" d="M124 248 H168"/>
+            <text class="zc-small" x="146" y="284">DMA</text>
+
+            <rect class="zc-key" x="168" y="226" width="150" height="44"/>
+            <text class="zc-t" x="243" y="248">page cache</text>
+            <path class="zc-arrow" d="M318 248 H762"/>
+            <text class="zc-small" x="540" y="238">SG-DMA</text>
+            <text class="zc-note" x="540" y="272">page cache → NIC，跳过用户缓冲区与 socket buffer</text>
+
+            <rect class="zc-key" x="762" y="226" width="150" height="44"/>
+            <text class="zc-cn" x="837" y="248">NIC</text>
+            <text class="zc-note" x="24" y="310">虽然叫零拷贝，CPU 拷贝可以消失，但磁盘→page cache 和 page cache→NIC 的 DMA 仍在。</text>
+            <text class="zc-note" x="24" y="340">经典计数来自传统文件→socket 发送路径；实际取决于内核实现、协议、加密/校验与 SG-DMA 支持。</text>
+          </svg>
+        </div>
+        <figcaption>传统 read + write 与 sendfile + SG-DMA 的典型数据路径。这里的「拷贝」是内存搬运；零拷贝减少的是 CPU 拷贝，不一定是所有 DMA。</figcaption>
+      </figure>
+
+      <table class="tight">
+        <thead>
+          <tr><th>路径</th><th>用户/内核切换（经典）</th><th>数据拷贝（经典）</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>read + write</td><td>4 次</td><td>4 次（2 DMA + 2 CPU）</td><td>读文件到用户缓冲区，再写 socket</td></tr>
+          <tr><td>mmap + write</td><td>4 次</td><td>3 次（2 DMA + 1 CPU）</td><td>省掉 page cache 到用户缓冲区的那次复制</td></tr>
+          <tr><td>sendfile</td><td>2 次</td><td>3 次（2 DMA + 1 CPU）</td><td>文件到 socket，不经过用户缓冲区</td></tr>
+          <tr><td>sendfile + SG-DMA</td><td>2 次</td><td>2 次（2 DMA）</td><td>NIC 用 scatter-gather 直接取 page cache 的页</td></tr>
+        </tbody>
+      </table>
+
+      <p>表中是经典文件到 socket 发送路径的常见计数，不是固定定律；实际会随内核实现、协议、加密/校验、是否支持 SG-DMA 等情况变化。除 sendfile 外，Linux 还有 <code>splice()</code>（通过管道在 fd 之间传页引用）、<code>copy_file_range()</code> 和 io_uring 的零拷贝/固定缓冲区等接口。</p>
+
+      <h2>原稿的四条路径图</h2>
+      <figure class="fig">
+        <img src="../assets/io-stack/10.png" alt="原稿图：传统 read + write，4 次状态切换、4 次拷贝（2 次 DMA 加 2 次 CPU）" loading="lazy">
+        <figcaption>原稿图：read + write。4 次切换、4 次拷贝。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/io-stack/11.png" alt="原稿图：mmap + write，用户缓冲区与内核缓存区共享，4 次切换、3 次拷贝" loading="lazy">
+        <figcaption>原稿图：mmap + write。省掉 page cache 到用户缓冲区的一次拷贝。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/io-stack/12.png" alt="原稿图：sendfile，用户缓冲区被跳过，2 次切换、3 次拷贝" loading="lazy">
+        <figcaption>原稿图：sendfile。数据不经过用户缓冲区。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/io-stack/13.png" alt="原稿图：sendfile + SG-DMA，2 次切换、2 次拷贝，数据由 SG-DMA 直接发到网卡" loading="lazy">
+        <figcaption>原稿图：sendfile + SG-DMA。2 次切换、2 次拷贝。</figcaption>
+      </figure>
+
+      <p class="cite">参考：<a href="https://man7.org/linux/man-pages/man2/read.2.html" target="_blank" rel="noopener">read(2)</a>、<a href="https://man7.org/linux/man-pages/man2/select.2.html" target="_blank" rel="noopener">select(2)</a>、<a href="https://man7.org/linux/man-pages/man7/epoll.7.html" target="_blank" rel="noopener">epoll(7)</a>、<a href="https://man7.org/linux/man-pages/man7/aio.7.html" target="_blank" rel="noopener">aio(7)</a>、<a href="https://man7.org/linux/man-pages/man7/io_uring.7.html" target="_blank" rel="noopener">io_uring(7)</a>、<a href="https://man7.org/linux/man-pages/man2/fcntl.2.html" target="_blank" rel="noopener">fcntl(2)</a>、<a href="https://man7.org/linux/man-pages/man2/sendfile.2.html" target="_blank" rel="noopener">sendfile(2)</a>、<a href="https://man7.org/linux/man-pages/man2/splice.2.html" target="_blank" rel="noopener">splice(2)</a>、<a href="https://docs.kernel.org/filesystems/buffer.html" target="_blank" rel="noopener">Linux kernel docs · Buffer Heads</a>、<a href="https://docs.kernel.org/admin-guide/mm/concepts.html" target="_blank" rel="noopener">Memory Management Concepts</a>、<a href="https://docs.kernel.org/core-api/dma-api.html" target="_blank" rel="noopener">DMA API</a>。</p>
+    </section>
+    <section class="panel panel-diagram" id="panel-hdfs" role="tabpanel" aria-labelledby="tab-hdfs" tabindex="0" hidden>
+      <figure class="diagram">
+        <div class="diagram-scroll">
+        <svg viewBox="0 0 1000 700" role="img" aria-labelledby="hdfs-diagram-title">
+          <title id="hdfs-diagram-title">一次 HDFS 读请求经过的层：Java 客户端经 TCP 向 DataNode 读块，DataNode 的 Java IO 经 JNI / native 和 libc 发起系统调用，从本地文件系统读块文件</title>
+          <defs>
+            <marker id="hdfs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="#58645a"/>
+            </marker>
+            <style>
+              .canvas{fill:#E3E8DE}
+              .userband{fill:#E9EDE4}
+              .node{fill:#F7F9F4;stroke:#B6C0B5;stroke-width:1}
+              .node-key{fill:#F7F9F4;stroke:#3B463D;stroke-width:1.1}
+              .node-dash{fill:none;stroke:#8E9A90;stroke-width:1;stroke-dasharray:5 4}
+              .t{font-family:var(--mono);font-size:12.5px;fill:#171D18;text-anchor:middle;dominant-baseline:central}
+              .t-cn{font-family:var(--sans);font-size:12.5px;fill:#171D18;text-anchor:middle;dominant-baseline:central}
+              .t-small{font-family:var(--sans);font-size:11px;fill:#48544B;text-anchor:middle;dominant-baseline:central}
+              .t-warn{font-family:var(--sans);font-size:10.5px;fill:#A65A12;text-anchor:middle;dominant-baseline:central}
+              .lbl{font-family:var(--mono);font-size:11px;fill:#76837A;letter-spacing:.05em}
+              .note{font-family:var(--sans);font-size:11px;fill:#76837A}
+              .arrow{stroke:#58645a;stroke-width:1.3;fill:none;marker-end:url(#hdfs-arrow)}
+              .boundary{stroke:#76837A;stroke-width:1;stroke-dasharray:5 5;fill:none}
+            </style>
+          </defs>
+
+          <rect class="canvas" x="0" y="0" width="1000" height="700"/>
+          <rect class="userband" x="0" y="0" width="1000" height="260"/>
+
+          <text class="lbl" x="26" y="30">客户端 · 用户态</text>
+
+          <rect class="node-key" x="40" y="52" width="240" height="36"/>
+          <text class="t" x="160" y="70">Hadoop FileSystem API</text>
+          <path class="arrow" d="M280 70 H318"/>
+          <rect class="node-key" x="320" y="52" width="280" height="36"/>
+          <text class="t" x="460" y="70" style="font-size:11.5px">DistributedFileSystem / DFSClient</text>
+          <path class="arrow" d="M600 70 H638"/>
+          <rect class="node-key" x="640" y="52" width="260" height="36"/>
+          <text class="t-cn" x="770" y="70">Java IO（TCP socket）</text>
+
+          <path class="arrow" d="M820 88 V118"/>
+          <text class="note" x="830" y="108">TCP（远程读）</text>
+
+          <text class="lbl" x="26" y="112">DataNode · 用户态</text>
+          <rect class="node" x="640" y="120" width="260" height="40"/>
+          <text class="t" x="770" y="140" style="font-size:11.5px">DataXceiver.opReadBlock / BlockSender</text>
+          <path class="arrow" d="M640 140 H602"/>
+          <rect class="node" x="320" y="120" width="280" height="40"/>
+          <text class="t-cn" x="460" y="140" style="font-size:11.5px">Java IO（FileInputStream / FileChannel）</text>
+
+          <path class="arrow" d="M460 160 V180"/>
+          <rect class="node" x="330" y="182" width="260" height="36"/>
+          <text class="t-cn" x="460" y="193" style="font-size:11.5px">JNI / JVM native（libjava / libnio）</text>
+          <text class="t-cn" x="460" y="208" style="font-size:11px">经 libc 包装发起系统调用</text>
+
+          <line class="boundary" x1="20" y1="260" x2="980" y2="260"/>
+          <text class="lbl" x="974" y="252" text-anchor="end">系统调用边界</text>
+          <text class="lbl" x="26" y="282">内核态（DataNode 本地读）</text>
+
+          <path class="arrow" d="M460 218 V288"/>
+          <rect class="node-key" x="330" y="290" width="260" height="36"/>
+          <text class="t-cn" x="460" y="308">system call（read / pread / sendfile）</text>
+          <path class="arrow" d="M460 326 V346"/>
+          <rect class="node-key" x="330" y="348" width="260" height="36"/>
+          <text class="t" x="460" y="366">VFS</text>
+          <path class="arrow" d="M460 384 V404"/>
+          <rect class="node-key" x="330" y="406" width="260" height="36"/>
+          <text class="t-cn" x="460" y="424">ext4 / XFS</text>
+          <path class="arrow" d="M460 442 V462"/>
+          <rect class="node-key" x="330" y="464" width="260" height="36"/>
+          <text class="t" x="460" y="482">block IO layer (bio)</text>
+          <path class="arrow" d="M460 500 V520"/>
+          <rect class="node-key" x="330" y="522" width="260" height="36"/>
+          <text class="t" x="460" y="540">I/O schedule</text>
+          <path class="arrow" d="M460 558 V578"/>
+          <rect class="node-key" x="330" y="580" width="260" height="36"/>
+          <text class="t" x="460" y="598">block driver</text>
+          <path class="arrow" d="M460 616 V636"/>
+          <rect class="node-key" x="330" y="638" width="260" height="36"/>
+          <text class="t-cn" x="460" y="656">磁盘</text>
+        </svg>
+        </div>
+        <figcaption>一次 HDFS 读请求经过的层。Java 客户端经 TCP 从 DataNode 读取块；DataNode 的 Java IO 经 JNI / native 和 libc 发起系统调用，从本地文件系统的块文件读数据。本地读（short-circuit local read）时，客户端可直接读本机 DataNode 的块文件。</figcaption>
+      </figure>
+      <p>libhdfs 是给 C/C++ 程序用的 HDFS C API（JNI 封装），调用的是同一个 Java 客户端；它不是读路径中的一层，也不经过 C 标准库 stdio。客户端侧的 Java IO（TCP socket）同样经 JNI / native 发起 socket 系统调用，图中只在 DataNode 读盘一侧展开了这一层。</p>
+      <p class="cite">参考：<a href="https://hadoop.apache.org/docs/r3.3.6/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html" target="_blank" rel="noopener">HDFS Architecture</a>、<a href="https://hadoop.apache.org/docs/r3.3.6/hadoop-project-dist/hadoop-hdfs/LibHdfs.html" target="_blank" rel="noopener">libhdfs</a>、<a href="https://hadoop.apache.org/docs/r3.3.6/hadoop-project-dist/hadoop-hdfs/ShortCircuitLocalReads.html" target="_blank" rel="noopener">Short Circuit Local Reads</a>、<a href="https://raw.githubusercontent.com/openjdk/jdk/jdk-17%2B35/src/java.base/share/native/libjava/FileInputStream.c" target="_blank" rel="noopener">OpenJDK FileInputStream.c</a>、<a href="https://raw.githubusercontent.com/openjdk/jdk/jdk-17%2B35/src/java.base/unix/native/libnio/ch/FileDispatcherImpl.c" target="_blank" rel="noopener">OpenJDK FileDispatcherImpl.c</a>。</p>
+    </section>
+
+  </div>
+
+  <footer class="doc-foot">
+    <p>合并自三篇有道云笔记，按主题重新分节；配图保留，文字按参考资料核对与校正。</p>
+    <p>本组迁移只保留 html 阅读版，不生成 md 文件。图片放在 <code>assets/io-stack/</code>。</p>
+  </footer>
+
+</main>
+<script>
+(function () {
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+  var panels = tabs.map(function (tab) {
+    return document.getElementById(tab.getAttribute('aria-controls'));
+  });
+
+  function select(tab, moveFocus) {
+    tabs.forEach(function (t, i) {
+      var active = t === tab;
+      t.setAttribute('aria-selected', active ? 'true' : 'false');
+      t.tabIndex = active ? 0 : -1;
+      panels[i].hidden = !active;
+    });
+    if (moveFocus) tab.focus();
+    var id = tab.id.replace(/^tab-/, '');
+    history.replaceState(null, '', '#' + id);
+  }
+
+  tabs.forEach(function (tab, i) {
+    tab.addEventListener('click', function () { select(tab, false); });
+    tab.addEventListener('keydown', function (e) {
+      var next = null;
+      if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      if (next !== null) {
+        e.preventDefault();
+        select(tabs[next], true);
+      }
+    });
+  });
+
+  var wanted = 'tab-' + location.hash.slice(1);
+  var initial = tabs.filter(function (t) { return t.id === wanted; })[0];
+  if (initial) select(initial, false);
+})();
+</script>
+</body>
+</html>
