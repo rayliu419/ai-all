@@ -135,6 +135,11 @@
     </ol>
     <p>因为只有 leader 接受写，leader 给所有写确定了顺序，<strong>单主模式下没有写冲突</strong>。读可以走 leader，也可以走 follower；走 follower 就要接受复制延迟带来的读异常（下一 tab）。</p>
 
+    <figure class="fig">
+      <img src="../../assets/replication/01.png" alt="单主复制示意图：用户 1234 向 leader 写入新的 profile picture，leader 通过复制流把变更同步给两个 follower，用户 2345 从 follower 读取。">
+      <figcaption>单主复制下的写与读：写经过 leader，读可能落在尚未同步的 follower。原《replication专题》图。数据变更日志包含表、主键、列、旧值、新值和事务号。</figcaption>
+    </figure>
+
     <h2>读 leader 不一定等于线性一致</h2>
     <p>读 leader 避免了“读到一个落后的 follower”，但还有一个问题：leader 可能已经因为网络分区或选主而失去领导权，自己却还不知道。要做到线性一致读，系统通常还需要：</p>
     <ul class="plain">
@@ -178,10 +183,7 @@
     <h2>复制延迟带来的三种读异常</h2>
     <p>异步或半同步复制下，follower 可能还没应用 leader 上已经完成的写。客户端如果碰到不同进度的副本，会看到下面三类典型问题。它们都是<strong>会话保证</strong>层面的问题，不一定要把复制改成强一致，可以在读路径上解决。</p>
 
-    <figure class="fig">
-      <img src="../../assets/replication/01.png" alt="单主复制示意图：用户 1234 向 leader 写入新的 profile picture，leader 通过复制流把变更同步给两个 follower，用户 2345 从 follower 读取。">
-      <figcaption>单主复制下的写与读：写经过 leader，读可能落在尚未同步的 follower。原《replication专题》图。数据变更日志包含表、主键、列、旧值、新值和事务号。</figcaption>
-    </figure>
+    <p class="cite">写读路径见 <a href="#single">单主复制</a> tab 的示意图。</p>
 
     <h3>1. Read-your-writes（read-after-write）</h3>
     <ul class="plain">
