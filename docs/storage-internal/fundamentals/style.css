@@ -132,7 +132,12 @@ blockquote p{margin:0}
 .doc-foot{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--rule);font-size:.78rem;color:var(--ink-3)}
 .doc-foot p{margin:.2rem 0}
 
+.fig-pair{display:grid;grid-template-columns:minmax(0,2.6fr) minmax(0,1fr);gap:1rem;align-items:start;margin:0 0 1.3rem}
+.fig-pair .fig{margin:0}
+.fig-pair .fig img{width:100%}
+
 @media (max-width:760px){
+  .fig-pair{grid-template-columns:1fr}
   .page{padding:1.4rem 1.1rem 3.5rem}
   .parts{grid-template-columns:1fr}
   .page-row{grid-template-columns:1fr;gap:.1rem}

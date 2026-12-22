@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Routing 与分区：数据放哪、请求去哪、加减节点怎么迁移 — 存储内核</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../overview.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>分布式问题</span>
+    </nav>
+    <h1>Routing 与分区</h1>
+    <p class="lede">分区解决的是单机容量和吞吐的上限：把数据集切成片，分给多个节点。切完之后会多出三个问题——按什么规则切（分区算法）、节点增减时怎么搬（重平衡）、请求怎么找到正确的节点（请求路由）。本文按“问题 → 候选方案 → 代价 → 系统选择”整理《sharding专题》，并补上二级索引、重平衡和路由的细节。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEBa4242da1ff0dc76ba0683cf0a33f5ac5/" target="_blank" rel="noopener"><span class="ref-title">sharding专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Routing 与分区" data-hash>
+    <button type="button" class="tab" id="tab-problem" role="tab" aria-controls="panel-problem" aria-selected="true" tabindex="0">问题与边界</button>
+    <button type="button" class="tab" id="tab-algorithms" role="tab" aria-controls="panel-algorithms" aria-selected="false" tabindex="-1">分区算法</button>
+    <button type="button" class="tab" id="tab-rebalance" role="tab" aria-controls="panel-rebalance" aria-selected="false" tabindex="-1">重平衡</button>
+    <button type="button" class="tab" id="tab-routing" role="tab" aria-controls="panel-routing" aria-selected="false" tabindex="-1">请求路由</button>
+    <button type="button" class="tab" id="tab-hotspot" role="tab" aria-controls="panel-hotspot" aria-selected="false" tabindex="-1">热点与边界</button>
+    <button type="button" class="tab" id="tab-systems" role="tab" aria-controls="panel-systems" aria-selected="false" tabindex="-1">系统选择</button>
+  </div>
+
+  <section class="panel" id="panel-problem" role="tabpanel" aria-labelledby="tab-problem" tabindex="0">
+    <h2>分区是什么</h2>
+    <p>数据分区（partitioning）是把一个大的逻辑数据集按某个规则切成若干片，交给不同节点存放和读写。片在各系统里有不同叫法：ES 叫 shard，HBase 叫 region，Bigtable 叫 tablet，MongoDB 把数据切成 chunk 再分布到 shard 上，Cassandra / Riak 用 vnode / token range（vnode 是节点在哈希环上的虚拟位置）。</p>
+    <p>分区的<strong>目的主要是 scalability</strong>：单机磁盘、CPU 和 I/O 都有上限，把数据和请求分散到多个节点后，容量和吞吐可以随节点数扩展；某些操作（全量扫描、聚合、搜索）还能并行执行。</p>
+
+    <figure class="fig">
+      <img src="../../assets/routing-and-partitioning/01.png" alt="数据分区思维导图：定义、目的、各系统叫法、最重要的问题（分区算法、重平衡策略、路由请求），以及分区与复制的关系。">
+      <figcaption>原《sharding专题》图：数据分区的定义、目的、各系统叫法（ES shard、HBase region、Bigtable tablet、Cassandra/Riak vnode），以及分区相关的三个问题——分区算法、重平衡策略、路由请求。分区与复制经常配合使用，但两者本质上分离。</figcaption>
+    </figure>
+
+    <h2>分区不解决的问题</h2>
+    <ul class="plain">
+      <li><strong>容量与写入吞吐：</strong>分区能放大总量，但单个热点分区仍是瓶颈。</li>
+      <li><strong>请求的 fan-out：</strong>如果一个请求必须访问所有分区做 scatter/gather，分片增加的是并行度，不是每个请求的工作量。文中原话是：每个分区的 TPS 仍是“总 TPS / 分区数”；要真正解决 scalability，大多数读写应该只落到一个或少数分区，而不是每次都发给所有机器。</li>
+      <li><strong>可用性与副本一致性：</strong>分区回答“数据切到哪一片”，复制回答“每片放几份、副本怎么一致”；两者正交，生产中通常组合使用。</li>
+      <li><strong>跨分片事务与跨分片查询：</strong>分区后同一事务或同一查询可能跨多个节点，需要事务协议、分布式查询或 fan-out 合并，代价并不随分区消失。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>分片后的两种请求处理模式：</strong>（1）单个或少数分区就能完成一个请求，此时每个分区的 TPS 约为总 TPS / 分区数，这是分片带来扩展性的来源；（2）每个请求都要所有节点参与，用 scatter/gather 汇总结果，例如搜索引擎的查询。第二种模式提升的是并行度，分片总数增加并不会等比例减少每个请求的总计算量。</p>
+      <p>scatter/gather 的代价还包括：尾延迟由最慢的分区决定、一个慢分区或故障会让整个查询变慢或失败、扇出会放大网络和重试。</p>
+    </div>
+
+    <h2>纵向分区与横向分区</h2>
+    <ul class="plain">
+      <li><strong>纵向分区（按业务 / 表拆）：</strong>不同的表或业务放到不同节点上，表内的行不拆开；经常 join 的表放在一起。优点是按业务切分，缺点是解决不了单张大表的性能问题。原笔记提到，有些场景可以这样优化，例如 TRAM 中 business event 的应用场景经常是单独使用的。</li>
+      <li><strong>横向分区（按行 / 键拆）：</strong>同一张表的数据按某个 key 分到多个节点，也就是通常说的 sharding。具体切法由下一 tab 的分区算法决定；它才是解决单表容量和吞吐的主要手段。</li>
+    </ul>
+
+    <h2>分区与复制的关系</h2>
+    <p>原笔记的总结是：两者经常配合使用；两者本质上分离，对某个分区的复制策略和普通的数据复制是一样的。多数分布式存储会先按 key 分区，再为每个分区选若干副本并维护 leader / quorum。分区改变“数据在哪”，复制改变“每份数据有几个副本、怎么选主和修复”。</p>
+    <p>延伸阅读：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a> 第 6 章 Partitioning；<a href="https://www.cs.princeton.edu/courses/archive/fall09/cos518/papers/chash.pdf" target="_blank" rel="noopener">Consistent Hashing and Random Trees</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-algorithms" role="tabpanel" aria-labelledby="tab-algorithms" tabindex="0" hidden>
+    <h2>按什么规则切：range 还是 hash</h2>
+    <p>最核心的权衡是：<strong>有序的范围分区</strong>利于范围扫描，但容易产生热点；<strong>哈希分区</strong>分布更均匀，但破坏了 key 的原有顺序，范围查询要 fan-out 或走二级索引。实际系统还会把两者组合起来，并加入“节点 → 分片”的映射策略。</p>
+
+    <h3>Range key 分区</h3>
+    <ul class="plain">
+      <li><strong>做法：</strong>每个节点 / 分区负责 key 的一段连续范围，例如 A–C → node1、D–F → node2。分区内部仍可按 key 排序（底层用 SSTable / LSM 时天然有序）。</li>
+      <li><strong>实例：</strong>Bigtable、HBase、RethinkDB。</li>
+      <li><strong>优点：</strong>range scan / 前缀扫描效率高；可以按范围和顺序做批量读写。</li>
+      <li><strong>缺点：</strong>某些固定访问模式下容易热点，例如时间戳、自增 ID 这类单调递增的写入 key 会集中到最后一个分区。</li>
+    </ul>
+
+    <h3>Hash key 分区</h3>
+    <ul class="plain">
+      <li><strong>做法：</strong>先对 key 做哈希得到一个值，再按哈希值落到某个分片 / 节点。直接 <code>hash(key) % N</code> 很简单，但节点数 N 变化时大部分 key 的归属都会改变。</li>
+      <li><strong>一致性哈希：</strong>把节点和 key 都映射到一个哈希环上，节点负责自己相邻的一段，加减节点时只迁移相邻区间的 key。虚拟节点（vnode）让一个物理节点对应多个环上位置，从而平衡负载、减少单点抖动。</li>
+      <li><strong>优点：</strong>数据分布比较均匀，热点更少。</li>
+      <li><strong>缺点：</strong>range query 查询效率低，通常需要跨所有分片 fan-out；单个热点 key 仍然会落到单个分片。</li>
+    </ul>
+
+    <h3>组合分区（hash + range）</h3>
+    <p>两者可以融合：用“分区键 + 排序键”的复合键设计，先按 partition key 的哈希确定分区，再在分区内按 sort key 有序存放和范围查询，例如 DynamoDB；在主键相同的情况下，可以快速做 range 查询。Cassandra 的 partition key + clustering columns 也是同一思路；HBase / TiKV 则在 rowkey 设计里加入哈希前缀来打散顺序写入。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>方案</th><th>怎么分</th><th>适合</th><th>主要代价</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Range</td><td>按 key 的连续范围切分</td><td>范围扫描、前缀查询、有序遍历</td><td>单调 key 或倾斜 key 容易热点</td></tr>
+          <tr><td>Hash</td><td>对 key 哈希后取模 / 映射到分片</td><td>点查为主、需要均匀分布</td><td>失去顺序，范围查询效率低</td></tr>
+          <tr><td>一致性哈希</td><td>key 和节点映射到哈希环，节点负责区间</td><td>节点动态增减、希望少搬数据</td><td>需要虚拟节点、元数据和重平衡机制</td></tr>
+          <tr><td>分区键 + 排序键</td><td>分区键哈希决定分区，排序键决定区内顺序</td><td>既要均匀又要分区内范围查询</td><td>跨分区查询仍需 fan-out</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <figure class="fig">
+      <img src="../../assets/routing-and-partitioning/02.png" alt="分区算法思维导图：分区算法的定义和主要问题（倾斜、热点），range key 分区与 Hashkey 分区的定义、实例、优缺点，以及次级索引的 global index 与 local index。">
+      <figcaption>原《sharding专题》图：分区算法的定义、倾斜与热点；range key 分区（Bigtable、HBase、RethinkDB）和 Hashkey 分区（一致性哈希）的优缺点；以及二级索引的 local index 与 global index。图中“只存自己的记录的次索引叫 local index”“存储所有记录次索引的叫 global index”是理解两种索引的关键。</figcaption>
+    </figure>
+
+    <h2>二级索引：本地索引与全局索引</h2>
+    <p>分区按主键（或分区键）进行，但应用经常按非主键字段查询。二级索引在分区后有两种组织方式，读写代价正好相反：</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th></th><th>本地索引（local index）</th><th>全局索引（global index）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>数据位置</td><td>每个分区只索引自己保存的记录，索引和基表分区共存</td><td>索引按索引字段单独分区，覆盖全量数据</td></tr>
+          <tr><td>写入 / 更新</td><td>只更新本分区的索引，简单</td><td>要同时更新基表分区和索引分区，可能跨节点，需要事务或异步复制</td></tr>
+          <tr><td>按索引查询</td><td>scatter/gather 发给所有分区，各自用本地索引过滤后合并</td><td>先查索引分区定位数据所在节点，再向目标分区取行（两跳）</td></tr>
+          <tr><td>代价</td><td>写简单、读放大，尾延迟受最慢分区影响</td><td>读更直接，写放大且索引通常最终一致</td></tr>
+          <tr><td>例子</td><td>ES 每个 shard 内的倒排索引（默认查询 fan-out 到全部 shard）；Cassandra 的本地二级索引</td><td>DynamoDB 全局二级索引（GSI）按索引键单独分区；一些系统的异步二级索引</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>全局索引的维护成本要单独算：</strong>更新一条数据时，基表和索引可能落在不同节点，如果要求强一致，就要引入分布式事务或协调；很多系统选择异步更新索引，于是全局索引是最终一致的，读索引后再取基表数据时还要处理“索引指向的旧值 / 不存在”的情况。全局索引换来的是按索引点查不必 fan-out，不是“免费的索引”。</p>
+      <p><strong>本地索引的查询路径：</strong>按非分区键查询时，协调者必须问遍所有分区，每个分区用自己的本地索引过滤，再合并结果；这就是 local index 查询时的 scatter/gather 过程。查询涉及的分区越多，尾延迟和失败概率越高。</p>
+    </div>
+
+    <p>参考：<a href="https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/mapping-routing-field" target="_blank" rel="noopener">Elasticsearch routing</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html" target="_blank" rel="noopener">DynamoDB partition key design</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexes.html" target="_blank" rel="noopener">Cassandra secondary indexes</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-rebalance" role="tabpanel" aria-labelledby="tab-rebalance" tabindex="0" hidden>
+    <h2>重平衡是什么</h2>
+    <p>重平衡（rebalance）是把负载——数据和 / 或请求——从一个节点迁移到另一个节点，让各节点重新承担相近的负载。触发场景通常有三类：</p>
+    <ul class="plain">
+      <li>请求太多，需要加节点分担；</li>
+      <li>数据集增长，需要加节点或分裂过大的分区；</li>
+      <li>机器挂掉或被替换，其他节点接管它原有的分区。</li>
+    </ul>
+
+    <h2>重平衡要同时满足的约束</h2>
+    <ul class="plain">
+      <li><strong>迁移成本低：</strong>尽量少搬数据，最好只搬必要的分区 / key 区间。</li>
+      <li><strong>路由要随迁移更新：</strong>数据搬走后，请求必须能找到新位置；迁移过程中不能出现大量发错分区的请求。</li>
+      <li><strong>不影响在线流量：</strong>重平衡是危险操作，数据迁移和路由变更会占用网络和磁盘 I/O，必须限速、分批、可回滚。</li>
+    </ul>
+
+    <h2>常见重平衡策略</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>策略</th><th>做法</th><th>例子</th><th>优点 / 代价</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>固定分区数</td><td>建集群 / 建索引时就确定分区数，后续分区数不变，加节点时把已有分区整体分配给新节点</td><td>Riak、Elasticsearch 主分片</td><td>简单、迁移单元清晰；初始分区数不好选，数据规模变化很大时调整困难（ES 需 split / shrink / reindex）</td></tr>
+          <tr><td>动态分区</td><td>分区随数据量增长自动 split / merge，再把分区均衡到各节点</td><td>HBase region、RethinkDB、Bigtable tablet、TiKV region</td><td>能自动适配规模；分区元数据变多，split / merge 和调度更复杂</td></tr>
+          <tr><td>一致性哈希 / 虚拟节点</td><td>节点对应环上若干 token / vnode，数据按环归属；加减节点只搬相邻区间</td><td>Cassandra、Dynamo 风格的 vnode</td><td>迁移量小、易线性扩展；需要管理 token、vnode 和负载均衡</td></tr>
+          <tr><td>哈希槽</td><td>把 key 空间固定切成很多槽，在节点间迁移槽</td><td>Redis Cluster（16384 个 hash slot）</td><td>迁移单位细、支持在线迁移；客户端 / 代理要维护槽映射和重定向</td></tr>
+          <tr><td>Chunk / 范围块</td><td>按 shard key 把数据分成 chunk，由 balancer 在分片间迁移</td><td>MongoDB</td><td>可做范围或哈希分片；需要 balancer 和配置服务器维护元数据</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <figure class="fig">
+      <img src="../../assets/routing-and-partitioning/03.png" alt="重平衡思维导图：定义、触发场景、主要考虑问题、算法（固定分区与动态分区），以及操作自动化和人工。">
+      <figcaption>原《sharding专题》图：重平衡的定义、三类触发场景（请求变多、数据集增长、机器挂掉）、两个核心考虑（数据迁移成本低、迁移后路由改变），以及固定分区（Riak、ES）与动态分区（HBase、RethinkDB）两种算法。图中结论是“重平衡是危险操作，包含数据迁移和路由请求改变，会影响网络和现网流量”。</figcaption>
+    </figure>
+
+    <h2>为什么说它危险</h2>
+    <p>重平衡会同时改变两样东西：<strong>数据的位置</strong>和<strong>路由的映射</strong>。如果先改了路由、数据还没搬完，请求会被送到没有数据的节点；如果数据搬完了、路由没更新，请求又会打在旧节点上。很多系统采用“先复制 / 追日志到新节点，再切换路由 / 让旧节点转发”的方式，并在迁移期间保留旧路由。迁移本身还会与正常读写争抢网络、磁盘和 CPU，需要限速、分批和进度观测。</p>
+    <div class="note">
+      <p><strong>和分区算法的关系：</strong>“固定分区数”，以及“一致性哈希少搬数据”，解决的是同一个问题的两个层面——前者控制分区粒度，后者控制节点变化时的迁移范围。把分区数设得远大于节点数（例如每个节点负责多个分区 / vnode），可以让每次扩容只迁移少数分区，而不是重新洗牌所有数据。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-routing" role="tabpanel" aria-labelledby="tab-routing" tabindex="0" hidden>
+    <h2>问题：请求该发到哪个节点</h2>
+    <p>分片后，一个 key 只属于某个分区（和它的副本组）。客户端要访问数据，就必须把 key 映射到分区，再映射到当前负责该分区的节点。这个映射不是静态的：重平衡、故障切换、扩缩容都会改变它。因此请求路由既是“查表”问题，也是“元数据怎么同步、怎么保持一致”的问题。</p>
+
+    <h2>三种常见的路由方式</h2>
+    <ol>
+      <li><strong>客户端访问任意节点：</strong>任意节点都保存（或能查到）路由信息；如果请求落到了不负责该 key 的节点，节点负责转发给正确节点，或返回重定向。节点之间的路由信息常用 gossip 协议扩散。</li>
+      <li><strong>单独的路由层（routing tier）：</strong>客户端先发给一个无状态的路由层，由它查映射并转发到目标节点。路由层通常依赖分布式协调组件（如 ZooKeeper、etcd）获得和监听路由变化。</li>
+      <li><strong>客户端路由：</strong>客户端缓存路由表，算出目标节点后直接连接，不再多一跳。路由表同样来自配置服务 / 控制面或服务端推送。</li>
+    </ol>
+
+    <figure class="fig">
+      <img src="../../assets/routing-and-partitioning/05.png" alt="DDIA 图 6-7：三种把请求路由到正确节点的方式——客户端随机连接任意节点并由节点转发；独立的 routing tier；客户端直接根据路由信息连接目标节点。斜线阴影表示节点对分区分配的认知。">
+      <figcaption>三种请求路由方式（DDIA 第 6 章图 6-7）：节点直接转发、独立路由层、客户端直连。阴影部分表示“哪个分区属于哪个节点”的知识——无论哪种方式，这份映射都必须有一致的来源。</figcaption>
+    </figure>
+
+    <figure class="fig">
+      <img src="../../assets/routing-and-partitioning/04.png" alt="请求路由思维导图：定义、方法（客户访问任意节点、单独的路由层、客户端路由），以及核心问题（所有组件怎么知道路由变化，本质是元数据的共识、一致、复制问题）。">
+      <figcaption>原《sharding专题》图：请求路由的三种方法，以及核心问题——客户端、路由层、所有节点怎么知道路由变化？原笔记的结论是：基本都是 metadata 的共识、一致、复制问题；任意节点可借助 gossip，路由层和客户端可借助 etcd 一类协调组件。</figcaption>
+    </figure>
+
+    <h2>路由信息从哪里来</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>方式</th><th>代表系统</th><th>特点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Gossip / 节点间交换</td><td>Cassandra、Dynamo 风格的集群</td><td>去中心化，节点互相交换成员与分区归属；收敛有延迟，可能短暂读到旧映射</td></tr>
+          <tr><td>协调服务</td><td>ZooKeeper / etcd 配合路由层或客户端</td><td>元数据由协调集群强一致保存，客户端 watch 变化；多一个需要运维的组件</td></tr>
+          <tr><td>控制面 / master</td><td>ES master、HBase HMaster、MongoDB config server、Kafka controller、TiKV PD</td><td>集中分配分区和副本；控制面本身要选主、持久化元数据</td></tr>
+          <tr><td>服务端透明路由</td><td>DynamoDB 等云服务</td><td>客户端只看到 endpoint，分区、重平衡、路由都在服务端；用户仍需理解分区键和热点</td></tr>
+          <tr><td>客户端缓存 + 重定向</td><td>Redis Cluster 客户端、Kafka 客户端</td><td>客户端缓存 slot / partition 映射；收到 MOVED / ASK 或元数据更新后刷新并重试</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>核心难点：路由元数据本身也要一致、也要复制</h2>
+    <p>“请求路由”表面上是客户端查表，实际要回答：谁有权决定分区分配到哪个节点？节点宕机后谁把它负责的分区交给别人？这些决定怎样让所有参与者和客户端都看到同一个版本？这回到了成员关系、共识和复制的问题。</p>
+    <ul class="plain">
+      <li><strong>Redis Cluster：</strong>节点通过 cluster bus / gossip 交换槽归属；客户端缓存 slot map，遇到 MOVED（槽已迁移）或 ASK（迁移中的临时重定向）时刷新并重试。</li>
+      <li><strong>HBase：</strong>客户端从 <code>hbase:meta</code> 查 region 所在 RegionServer；region 分配、split 和迁移由 HMaster 协调，客户端会缓存并失效重查。</li>
+      <li><strong>Elasticsearch：</strong>集群状态（索引、shard 分配）由选出的 master 维护；协调节点按 cluster state 把请求路由到主分片或副本。</li>
+      <li><strong>Kafka：</strong>客户端向 broker 拉取 metadata，知道每个 topic partition 的 leader；controller 负责分区 leader 的选举和变更。</li>
+      <li><strong>TiKV：</strong>PD 保存 region 路由和调度信息；client 缓存 region 到 store 的映射并随 PD 更新。</li>
+    </ul>
+    <div class="note">
+      <p><strong>旧路由的正确处理：</strong>路由缓存一定可能过期。系统需要明确的行为：重定向到新负责节点、返回可重试错误、让客户端刷新元数据；服务端不能把请求静默发到错误分区。重试要有上限和退避，避免重平衡时形成重试风暴。路由层可以无状态，但它使用的映射必须有一个权威版本。</p>
+    </div>
+    <p>参考：<a href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/" target="_blank" rel="noopener">Redis Cluster spec</a>、<a href="https://hbase.apache.org/book.html#arch.regions" target="_blank" rel="noopener">HBase regions</a>、<a href="https://kafka.apache.org/documentation/#design" target="_blank" rel="noopener">Kafka design</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-hotspot" role="tabpanel" aria-labelledby="tab-hotspot" tabindex="0" hidden>
+    <h2>热点从哪里来</h2>
+    <ul class="plain">
+      <li><strong>倾斜的 key：</strong>少数 key 承担大部分请求，例如社交平台的大 V 账号；同一个 key 总是哈希到同一个分区。</li>
+      <li><strong>范围分区的单调写入：</strong>时间戳、自增 ID 作为 key 时，新写入总落到最后一个 / 最大范围。</li>
+      <li><strong>分区不均衡：</strong>vnode 少、哈希不好、数据量分布不均，都会让某个节点偏重。</li>
+      <li><strong>集中 fan-out：</strong>大量查询都要访问所有分区时，瓶颈回到协调节点或最慢分区。</li>
+    </ul>
+
+    <h2>处理热点的手段</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>手段</th><th>做法</th><th>代价 / 注意点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>换 key / 组合 key</td><td>把热点维度打散，例如在 rowkey / 分区键里加哈希前缀、日期桶，或改用更均匀的字段</td><td>需要重新设计业务模型和查询方式，可能涉及数据迁移</td></tr>
+          <tr><td>加盐（salting）</td><td>原笔记给的做法：在热点 key 前加入随机串，让不同请求哈希到不同分区；读取时也要读多台机器并合并；要维护“哪些 key 需要随机加串”的额外信息</td><td>写入被打散，但读取变 fan-out；随机前缀让同一逻辑 key 分散后，统计 / 范围查询更复杂</td></tr>
+          <tr><td>拆分热点分区</td><td>把过大的 region / shard 再切开或迁移到其他节点</td><td>依赖动态分区和重平衡能力；切换期间的路由和副本状态要处理</td></tr>
+          <tr><td>缓存 / 读副本</td><td>把热点数据缓存到多个节点，或增加只读副本</td><td>主要缓解读压力；写入仍然是单分区 / 单 leader 的串行路径</td></tr>
+          <tr><td>请求合并 / 限流</td><td>相同请求合并，或对热点 key 限流速 / 降级</td><td>牺牲部分请求或增加应用复杂度，只是保护系统，不改变数据布局</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>原笔记的热点例子是社交账户：某些账号读写请求更多，请求都导向同一个分片；用随机前缀打散后，读的时候也要读多台机器。这种方法的本质是用<strong>读放大</strong>和<strong>额外观测 / 映射信息</strong>换取写入分散，不是一个纯存储层能悄悄完成的优化。</p>
+
+    <h2>别把分区当万灵药</h2>
+    <ul class="plain">
+      <li>分区解决的是容量和水平扩展；它不解决单个热点 key 的写入串行，也不提供跨分片事务。</li>
+      <li>副本不是分区：加副本能提高读吞吐和可用性，但写入热点仍要经过负责该分区的 leader（或 quorum）。</li>
+      <li>跨分片查询的 fan-out 是分区带来的新成本；要么设计 key 让查询落在单分区，要么接受 scatter/gather、二级索引或预聚合。</li>
+      <li>分区的 key 一旦选定，后续修改通常代价很大（要重建数据、重写路由和索引）；设计时就要看主要访问模式。</li>
+    </ul>
+
+    <h2>设计检查表</h2>
+    <ol>
+      <li>主要访问是点查还是范围扫描？需要有序扫描就考虑 range / 排序键；点查为主可用 hash。</li>
+      <li>分区键的基数和分布如何？是否存在大 key、单调 key 或某个业务维度的倾斜？</li>
+      <li>节点增减时，迁移哪些分区、搬多少数据、谁负责更新路由？迁移期间读写如何继续？</li>
+      <li>请求路由由客户端、路由层还是服务端完成？旧路由怎么重定向和刷新？</li>
+      <li>按非分区键查询走本地索引（fan-out）还是全局索引（写放大 / 延迟）？能否接受最终一致？</li>
+      <li>热点 key 的写入能否在业务上拆开？如果不能，缓存、限流和降级策略是什么？</li>
+    </ol>
+  </section>
+
+  <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
+    <h2>系统速览</h2>
+    <p>第 2 层只做 high level 对照：看每个系统把“分区单位、分区规则、重平衡、路由与元数据”选成了什么；具体实现和取舍留到第 3 层案例。</p>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>系统</th><th>分区单位</th><th>分区规则</th><th>重平衡</th><th>路由 / 元数据</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Elasticsearch</td><td>shard</td><td>默认按 <code>_routing</code> 哈希（默认取文档 <code>_id</code>）到主分片；主分片数建索引时确定</td><td>节点增减时迁移 shard；主分片数变化需要 split / shrink / reindex</td><td>cluster state 由选出的 master 维护；协调节点按 cluster state 路由；每个 shard 内是本地倒排索引，普通搜索分散到各 shard</td></tr>
+          <tr><td>HBase</td><td>region</td><td>按 rowkey 的范围划分</td><td>region 自动 split，RegionServer 间迁移由 HMaster 协调</td><td>客户端通过 <code>hbase:meta</code> 定位 region；缓存 region 位置并失效重查</td></tr>
+          <tr><td>Bigtable</td><td>tablet</td><td>按 rowkey 的连续范围划分</td><td>tablet 自动 split；由服务侧调度</td><td>元数据由系统服务管理，客户端使用库透明路由（high level）</td></tr>
+          <tr><td>Cassandra</td><td>partition / vnode</td><td>partition key 哈希到 token；分区内按 clustering columns 排序</td><td>虚拟节点分配 token，节点变化时迁移相邻范围</td><td>节点通过 gossip 交换成员和 token 状态；客户端可感知 token / 转发</td></tr>
+          <tr><td>Redis Cluster</td><td>hash slot（16384 个）</td><td><code>CRC16(key) mod 16384</code> 映射到槽；槽归属节点</td><td>槽可在节点间在线迁移</td><td>节点间 gossip 传播槽映射；客户端缓存 slot map，用 MOVED / ASK 重定向</td></tr>
+          <tr><td>DynamoDB</td><td>partition</td><td>partition key 哈希决定分区；分区内按 sort key 范围排序</td><td>分区自动拆分 / 自适应容量；服务端搬移</td><td>服务端透明路由；GSI 按索引键单独分区，通常是最终一致</td></tr>
+          <tr><td>MongoDB</td><td>shard / chunk</td><td>shard key 范围分片或哈希分片</td><td>balancer 在分片间迁移 chunk</td><td>mongos 按 shard key 路由；config server 保存元数据</td></tr>
+          <tr><td>TiDB / TiKV</td><td>region</td><td>按 key 的范围划分</td><td>region 自动 split / merge，由 PD 调度</td><td>PD 提供 region 路由和调度元数据；TiKV 客户端缓存并刷新</td></tr>
+          <tr><td>Kafka</td><td>partition</td><td>消息 key 哈希到 partition；无 key 时轮询</td><td>partition 数只能增加，不自动重分布已有数据</td><td>客户端向 broker 拉取 metadata，controller 维护分区 leader</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>怎么选</h2>
+    <ul class="plain">
+      <li><strong>有范围扫描需求：</strong>range（HBase、Bigtable、TiKV）或复合键（DynamoDB、Cassandra 的 partition key + sort key / clustering columns）。</li>
+      <li><strong>以点查为主、要求分布均匀：</strong>hash / 一致性哈希 / hash slot（Cassandra、Redis Cluster、DynamoDB）。</li>
+      <li><strong>要在线扩容且尽量少搬数据：</strong>一致性哈希 + vnode、hash slot，或把分区数设得远大于节点数。</li>
+      <li><strong>需要按非分区键查询：</strong>在“本地索引 fan-out”和“全局索引写放大 / 延迟 / 一致性”之间选；不要默认两者等价。</li>
+      <li><strong>运维复杂度：</strong>固定分区简单但初始分区数难选；动态分区省心但要控制 split / merge 和迁移；云服务把路由、重平衡藏到服务端，用户仍要负责 key 设计和热点。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>一句话：</strong>分区本身不是目的，目的是让大多数读写只访问少数分区，同时让节点增减和故障迁移可控。分区算法、重平衡和请求路由是同一件事的三个侧面：数据怎么切、切完怎么搬、搬完（以及搬动过程中）请求怎么找到它；它们的元数据最终都要落在一致性、复制和成员管理上。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《sharding专题》（有道云笔记 · 链接所在目录），5 张原图按正文出现顺序放在 <code>assets/routing-and-partitioning/</code>。补充内容核对自公开资料；第 2 层只做 high level 系统对照，具体系统实现见第 3 层案例。</p>
+    <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://www.cs.princeton.edu/courses/archive/fall09/cos518/papers/chash.pdf" target="_blank" rel="noopener">Consistent Hashing and Random Trees</a>、<a href="https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/mapping-routing-field" target="_blank" rel="noopener">Elasticsearch routing</a>、<a href="https://www.elastic.co/docs/manage-data/data-store/index-basics" target="_blank" rel="noopener">Elasticsearch index basics</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/" target="_blank" rel="noopener">Redis Cluster spec</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Cassandra guarantees</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexes.html" target="_blank" rel="noopener">Cassandra secondary indexes</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html" target="_blank" rel="noopener">DynamoDB partition key design</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://hbase.apache.org/book.html#arch.regions" target="_blank" rel="noopener">HBase regions</a>、<a href="https://www.mongodb.com/docs/manual/sharding/" target="_blank" rel="noopener">MongoDB sharding</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>、<a href="https://kafka.apache.org/documentation/#design" target="_blank" rel="noopener">Kafka design</a>。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

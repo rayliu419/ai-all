@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>存储内核 — 目录与组织逻辑</title>
+<title>存储内核 — 总览与组织逻辑</title>
 <style>
 :root{
   --paper:#EDF0E9;
@@ -113,7 +113,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
     <ul class="facts">
       <li>数据源 <b>有道云笔记</b>（不读「非技术」目录）</li>
       <li>来源 <b>4</b> 个目录、<b>56</b> 篇盘点 + <b>1</b> 篇补充（基础架构设计）</li>
-      <li>已出页面 <b>6</b> 个（Linux 3 / 通用原理 3）</li>
+      <li>已出页面 <b>11</b> 个（Linux 3 / 通用原理 8）</li>
     </ul>
   </header>
 
@@ -174,7 +174,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
     <h2 class="sec-h">目录</h2>
     <div class="dir-grid">
       <pre class="tree">docs/storage-internal/
-├── index.html            目录 + 组织逻辑（本页）
+├── overview.html         总览 + 组织逻辑（本页）
 ├── assets/
 │   ├── io-stack/
 │   ├── vfs/
@@ -185,10 +185,10 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
 │   ├── vfs.html
 │   └── driver-and-file.html
 ├── fundamentals/         第 2 层：通用原理
-│   ├── index.html        导论：单机 vs 分布式 / 问题—方案 / 系统速览
+│   ├── overview.html     通用原理总览：单机 vs 分布式 / 问题—方案 / 系统速览
 │   ├── style.css
 │   ├── reader.js
-│   ├── problems/         分布式问题各篇（待迁）
+│   ├── problems/         分布式问题各篇（部分已出 / 待迁）
 │   └── single-node/
 │       ├── storage.html
 │       └── responsibilities.html
@@ -243,9 +243,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>分布式数据最终一致性实现</td>
-            <td><code>fundamentals/problems/consistency-and-consensus.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td>最终一致性 / CRDT</td>
+            <td><a href="fundamentals/problems/consistency-and-consensus.html"><code>fundamentals/problems/consistency-and-consensus.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>最终一致性、LWW、版本向量、CRDT、客户端解决</td>
           </tr>
           <tr>
             <td>DSL与代码自动生成</td>
@@ -255,9 +255,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>基于单机构建分布式存储的范式</td>
-            <td><code>fundamentals/index.html</code><br><code>fundamentals/single-node/storage.html</code></td>
+            <td><code>fundamentals/overview.html</code><br><code>fundamentals/single-node/storage.html</code></td>
             <td><span class="badge done">已出</span></td>
-            <td>导论公式；单机存储末 tab</td>
+            <td>通用原理总览公式；单机存储末 tab</td>
           </tr>
           <tr>
             <td>scalability专题</td>
@@ -297,9 +297,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>sharding专题</td>
-            <td><code>fundamentals/problems/routing-and-partitioning.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="fundamentals/problems/routing-and-partitioning.html"><code>fundamentals/problems/routing-and-partitioning.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>分区算法、二级索引、重平衡、请求路由、热点；5 张原图</td>
           </tr>
           <tr>
             <td>关于系统设计的一些思考</td>
@@ -315,14 +315,14 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>replication专题</td>
-            <td><code>fundamentals/problems/replication.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="fundamentals/problems/replication.html"><code>fundamentals/problems/replication.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>单主 / 多主 / 无主、同步 / 异步 / quorum、复制延迟、冲突处理；6 张原图</td>
           </tr>
           <tr>
             <td>事务与隔离总结</td>
-            <td><code>fundamentals/problems/transactions.html</code><br><code>fundamentals/single-node/transactions.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
+            <td><a href="fundamentals/problems/transactions.html"><code>fundamentals/problems/transactions.html</code></a><br><a href="fundamentals/single-node/transactions.html"><code>fundamentals/single-node/transactions.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
             <td>拆成分布式事务与单机事务</td>
           </tr>
           <tr>
@@ -339,9 +339,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>一致性和共识专题</td>
-            <td><code>fundamentals/problems/consistency-and-consensus.html</code><br><code>fundamentals/problems/replication.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td>一致性模型 / 共识；复制延迟与冲突进复制篇</td>
+            <td><a href="fundamentals/problems/consistency-and-consensus.html"><code>fundamentals/problems/consistency-and-consensus.html</code></a><br><a href="fundamentals/problems/replication.html"><code>fundamentals/problems/replication.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>一致性模型 / 会话保证 / 共识 / CRDT；复制延迟与冲突进复制篇</td>
           </tr>
           <tr class="map-group"><td colspan="4">开源系统内核单机（7 篇）</td></tr>
           <tr>
@@ -623,19 +623,34 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
         <div class="rulebox">
           <h3>第 2 层怎么读</h3>
           <p>先分清“单机要解决什么、分布式新增什么”；再按问题类别列方案和系统选择；最后回到单机，说明强一致性、事务、持久化里分布式层和单机层各负责什么。</p>
-          <p>分布式问题：routing / 分片、复制、一致性与共识、事务与隔离、成员与故障检测、缓存、扩展性、性能。单机问题：介质 / 文件格式 / 存储引擎 / WAL / 恢复、本地事务与隔离、单机职责。完整导论见 <a href="fundamentals/index.html">通用原理导论</a>。</p>
+          <p>分布式问题：routing / 分片、复制、一致性与共识、事务与隔离、成员与故障检测、缓存、扩展性、性能。单机问题：介质 / 文件格式 / 存储引擎 / WAL / 恢复、本地事务与隔离、单机职责。完整总览见 <a href="fundamentals/overview.html">通用原理总览</a>。</p>
         </div>
         <p class="cat-h">已出</p>
         <div class="groups">
           <div class="group">
-            <span class="group-name">导论</span>
-            <span class="group-items"><a href="fundamentals/index.html">分布式存储：单机的问题，分布式的问题</a><span class="from">单机 vs 分布式 / 问题—方案地图 / 系统速览 / 分工 / 篇目</span></span>
+            <span class="group-name">通用原理总览</span>
+            <span class="group-items"><a href="fundamentals/overview.html">分布式存储：单机的问题，分布式的问题</a><span class="from">单机 vs 分布式 / 问题—方案地图 / 系统速览 / 分工 / 篇目</span></span>
+          </div>
+          <div class="group">
+            <span class="group-name">分布式问题</span>
+            <span class="group-items">
+              <a href="fundamentals/problems/routing-and-partitioning.html">Routing 与分区：数据放哪、请求去哪、加减节点怎么迁移</a>
+              <span class="from">分区算法、二级索引、重平衡、请求路由、热点</span>
+              <a href="fundamentals/problems/replication.html">复制：副本、日志、quorum 与冲突处理</a>
+              <span class="from">单主 / 多主 / 无主、同步 / 异步 / quorum、复制延迟、冲突处理</span>
+              <a href="fundamentals/problems/consistency-and-consensus.html">一致性与共识：模型、共识协议与最终一致性</a>
+              <span class="from">一致性模型、会话保证、共识、最终一致性、CRDT</span>
+              <a href="fundamentals/problems/transactions.html">分布式事务：2PC、saga 与 outbox</a>
+              <span class="from">2PC、saga、outbox、全局隔离、系统选择</span>
+            </span>
           </div>
           <div class="group">
             <span class="group-name">单机问题</span>
             <span class="group-items">
               <a href="fundamentals/single-node/storage.html">单机存储：介质、文件格式与引擎</a>
               <span class="from">介质、文件格式、B-tree / LSM、WAL、单机事务边界、单机到分布式</span>
+              <a href="fundamentals/single-node/transactions.html">单机事务：ACID、并发异常与隔离级别</a>
+              <span class="from">ACID、并发异常、隔离级别、SQL Server 实验、Hibernate / 事务选型</span>
               <a href="fundamentals/single-node/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a>
               <span class="from">强一致写时间线、持久性 / 恢复、事务 / 隔离、分片 / 缓存 / 幂等、边界清单</span>
             </span>
@@ -643,8 +658,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
         </div>
         <p class="cat-h">待迁入</p>
         <div class="groups">
-          <div class="group"><span class="group-name">分布式问题</span><span class="group-items">routing 与分区 / 复制 / 一致性与共识 / 事务与隔离 / 成员与故障检测 / 缓存 / 扩展性 / 性能</span></div>
-          <div class="group"><span class="group-name">单机问题</span><span class="group-items">单机事务与隔离</span></div>
+          <div class="group"><span class="group-name">分布式问题</span><span class="group-items">成员与故障检测 / 缓存 / 扩展性 / 性能</span></div>
         </div>
         <p class="leftout">不迁：负载均衡专题、DNS、批处理任务、系统设计的重点、关于系统设计的一些思考、基于拦截器实现框架功能、DSL与代码自动生成、软件架构风格。</p>
       </section>
@@ -670,7 +684,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
   </section>
 
   <footer class="doc-foot">
-    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇；另补《操作系统底层读写》（基础架构设计）；2026-12-21 已出 6 个页面（Linux 3 / 通用原理 3）。</p>
+    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇；另补《操作系统底层读写》（基础架构设计）；2026-12-22 已出 11 个页面（Linux 3 / 通用原理 8）。</p>
     <p>图片：assets/&lt;篇名&gt;/，原分辨率 PNG；html 引用同一批文件。迁移稿不生成 md。</p>
   </footer>
 

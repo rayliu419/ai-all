@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>一致性与共识：模型、共识协议与最终一致性 — 存储内核</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../overview.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>分布式问题</span>
+    </nav>
+    <h1>一致性与共识</h1>
+    <p class="lede">复制解决“有几份”，一致性模型回答“客户端能看到什么顺序”，共识回答“多个节点怎样对同一个顺序 / 值达成一致”。两者经常一起出现，但不是同一层的东西。本文按“模型 → 会话保证 → 共识 → 最终一致性 → CRDT → 系统选择”整理《一致性和共识专题》和《分布式数据最终一致性实现》。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/D28C3C1BBA184388A44FCA2D2BC14255/" target="_blank" rel="noopener"><span class="ref-title">一致性和共识专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB16b2a593251ea913bd227de6f91aa8bf/" target="_blank" rel="noopener"><span class="ref-title">分布式数据最终一致性实现</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="一致性与共识" data-hash>
+    <button type="button" class="tab" id="tab-models" role="tab" aria-controls="panel-models" aria-selected="true" tabindex="0">问题与模型</button>
+    <button type="button" class="tab" id="tab-sessions" role="tab" aria-controls="panel-sessions" aria-selected="false" tabindex="-1">会话保证</button>
+    <button type="button" class="tab" id="tab-consensus" role="tab" aria-controls="panel-consensus" aria-selected="false" tabindex="-1">共识</button>
+    <button type="button" class="tab" id="tab-eventual" role="tab" aria-controls="panel-eventual" aria-selected="false" tabindex="-1">最终一致性</button>
+    <button type="button" class="tab" id="tab-crdt" role="tab" aria-controls="panel-crdt" aria-selected="false" tabindex="-1">CRDT</button>
+    <button type="button" class="tab" id="tab-systems" role="tab" aria-controls="panel-systems" aria-selected="false" tabindex="-1">系统选择</button>
+    <button type="button" class="tab" id="tab-mistakes" role="tab" aria-controls="panel-mistakes" aria-selected="false" tabindex="-1">常见错误</button>
+  </div>
+
+  <section class="panel" id="panel-models" role="tabpanel" aria-labelledby="tab-models" tabindex="0">
+    <h2>先把两个词分开</h2>
+    <p><strong>一致性模型（consistency model）</strong>描述多个副本对外呈现的语义：客户端读到的值、写操作之间的顺序应该满足什么保证。它是“客户端能看到什么”的契约，不是某个复制协议本身。</p>
+    <p><strong>共识（consensus）</strong>描述多个节点如何在网络故障、进程挂掉的情况下对某件事达成一致。原笔记给的例子：单主中的 leader 挂了要选新 leader（选主问题），并发写时哪个成功、按什么顺序成功。共识是实现强一致、选主、成员变更和日志提交的协议手段。</p>
+    <p>原笔记还强调 linearizability 的重要性：分布式锁、选主、数据唯一性等都需要它；但线性一致对性能影响很大，很多实际场景只需要因果一致性。关键是根据业务需求选择，而不是默认所有系统都上最强保证。</p>
+
+    <figure class="diagram">
+      <div class="diagram-scroll">
+        <svg viewBox="0 0 820 260" role="img" aria-label="一致性模型强弱谱系：严格一致性、线性一致性、顺序一致性、因果一致性、最终一致性，以及会话保证和隔离级别是另外的维度">
+          <text x="20" y="24" font-size="13" fill="#171D18" font-family="'SF Mono',Menlo,monospace">更强 ← 一致性模型（客户端看到的顺序） → 更弱</text>
+          <rect x="20" y="44" width="144" height="78" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="30" y="66" font-size="12" fill="#171D18" font-weight="600">严格一致性</text>
+          <text x="30" y="86" font-size="10" fill="#48544B">全局时钟、实时全序</text>
+          <text x="30" y="102" font-size="10" fill="#76837A">理论模型，实际不可实现</text>
+
+          <rect x="174" y="44" width="144" height="78" fill="#E3E8DE" stroke="#A65A12" stroke-width="1.5"/>
+          <text x="184" y="66" font-size="12" fill="#171D18" font-weight="600">线性一致性</text>
+          <text x="184" y="86" font-size="10" fill="#48544B">像一个副本，原子对象</text>
+          <text x="184" y="102" font-size="10" fill="#76837A">尊重实时顺序（linearizable）</text>
+
+          <rect x="328" y="44" width="144" height="78" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="338" y="66" font-size="12" fill="#171D18" font-weight="600">顺序一致性</text>
+          <text x="338" y="86" font-size="10" fill="#48544B">全局总序，保持进程内顺序</text>
+          <text x="338" y="102" font-size="10" fill="#76837A">不要求严格实时顺序</text>
+
+          <rect x="482" y="44" width="144" height="78" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="492" y="66" font-size="12" fill="#171D18" font-weight="600">因果一致性</text>
+          <text x="492" y="86" font-size="10" fill="#48544B">因果相关的操作保序</text>
+          <text x="492" y="102" font-size="10" fill="#76837A">并发操作可以不同顺序</text>
+
+          <rect x="636" y="44" width="144" height="78" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="646" y="66" font-size="12" fill="#171D18" font-weight="600">最终一致性</text>
+          <text x="646" y="86" font-size="10" fill="#48544B">写停止后，副本最终收敛</text>
+          <text x="646" y="102" font-size="10" fill="#76837A">不规定中间状态和时延</text>
+
+          <path d="M 164 83 L 172 83" stroke="#A65A12" stroke-width="1.2"/>
+          <path d="M 318 83 L 326 83" stroke="#A65A12" stroke-width="1.2"/>
+          <path d="M 472 83 L 480 83" stroke="#A65A12" stroke-width="1.2"/>
+          <path d="M 626 83 L 634 83" stroke="#A65A12" stroke-width="1.2"/>
+
+          <text x="20" y="152" font-size="11" fill="#171D18">强度：严格 &gt; 线性 &gt; 顺序 &gt; 因果；最终一致性只承诺写停止后的收敛，不保证因果顺序，也不解决并发冲突。</text>
+          <rect x="20" y="168" width="760" height="50" fill="#EDF0E9" stroke="#C3CCC1"/>
+          <text x="32" y="188" font-size="11" fill="#171D18">会话保证是另一层：read-your-writes / monotonic reads / monotonic writes / writes-follow-reads</text>
+          <text x="32" y="206" font-size="10" fill="#48544B">它约束“同一个客户端会话”看到的行为，可以叠加在弱模型上，不等于全局线性一致。</text>
+
+          <text x="20" y="242" font-size="11" fill="#48544B">事务隔离级别（serializable / snapshot / read committed …）是并发事务的另一个维度；线性一致 ≠ 可串行化。</text>
+        </svg>
+      </div>
+      <figcaption>一致性模型的谱系与会话保证。前四种模型按强度排列：严格一致性依赖全局时钟，线性一致性是最强的常见模型，因果一致性只约束因果相关的操作；最终一致性是另一类收敛保证，只承诺写停止后副本收敛。会话保证和事务隔离级别都是与“副本排序”不同维度的概念。</figcaption>
+    </figure>
+
+    <h2>几个模型分别保证什么</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>模型</th><th>保证</th><th>代价 / 注意点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>严格一致性（strict）</td><td>所有操作按全局时钟的顺序原子执行，看起来只有一个副本</td><td>需要全局时钟，实际分布式系统中基本不可实现；原笔记将其列为理论上的最强模型</td></tr>
+          <tr><td>线性一致性（linearizable）</td><td>每个操作在调用与返回之间的某一点原子生效；所有操作有一个尊重实时顺序的全序；不会回退到旧值（flip back）</td><td>需要协调 / 共识 / 多数派，延迟和可用性有代价；适合锁、选主、唯一性等</td></tr>
+          <tr><td>顺序一致性（sequential）</td><td>所有副本看到相同的操作全序，并保持每个进程内部的程序顺序</td><td>不要求与实时时间一致；比线性一致弱，仍需要全局排序</td></tr>
+          <tr><td>因果一致性（causal）</td><td>有因果依赖（happens-before）的操作在所有副本以相同顺序出现；并发操作可以不同</td><td>需要因果元数据（Lamport 时钟 / 版本向量）；不自动解决并发写，收敛仍需冲突解决</td></tr>
+          <tr><td>最终一致性（eventual）</td><td>如果写停止，所有副本在一段时间后收敛到同一个值</td><td>没有时延上界；必须定义冲突解决；中间读取可能看到旧值、缺少因果前缀或并发版本</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>“强一致性”是个口语词。</strong>工程语境里通常指线性一致（linearizable），但严格的“强一致”也可以指所有副本在操作完成后立刻一致的严格模型。写文档或选型时最好直接说 linearizable / sequential / causal / eventual，避免“强一致”含义不清。</p>
+      <p><strong>一致性不等于隔离。</strong>线性一致描述多副本对外的顺序；可串行化、快照隔离、读已提交描述事务之间怎样并发。一个系统可以复制用 Raft、事务用 snapshot isolation，也可以本地事务是 serializable、跨分片用 2PC。事务与隔离的细节归“事务与隔离”篇。</p>
+    </div>
+
+    <h2>为什么会有一致性问题</h2>
+    <p>异步复制会带来复制延迟（读到旧值、非单调读、跨分区因果乱序），多主 / 无主会带来并发写冲突和顺序不确定；网络分区和进程崩溃让“哪些节点还活着、谁说了算”本身变成需要协议的问题。这些问题的处理方式，决定了系统对外提供上面哪一种一致性模型。复制延迟的表现与解决办法见<a href="replication.html">复制</a>篇。</p>
+
+    <div class="callout">
+      <p><strong>CAP 的边界：</strong>CAP 讨论的是发生网络分区时，强一致（通常指线性一致）和可用性之间的取舍；没有分区时两者可以同时满足。不要把“三选二”理解成平时也只能选两个；也不要以为选了 AP 就可以不做冲突解决。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-sessions" role="tabpanel" aria-labelledby="tab-sessions" tabindex="0" hidden>
+    <h2>从用户 / 会话角度看一致性</h2>
+    <p>原笔记有一个判断：从数据中心角度定义的一致性（线性一致、因果一致等）很重要，但<strong>从用户角度看的一致性往往更贴近应用</strong>，因为它是应用直接依赖的行为。会话保证（client-centric guarantees）不会把系统变成线性一致，但能避免“用户刚写完却看不到自己的写”“时间倒退”这类明显错误。它们可以组合使用。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>保证</th><th>含义</th><th>典型问题 / 实现</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Read-your-writes</td><td>同一会话写完数据后，后续读操作能看到这次写</td><td>问题：写 leader，读落到没同步的 follower。实现：读走 leader；记录写位置（LSN / 事务号 / 版本）并等副本追上；多设备时由服务端集中保存写信息</td></tr>
+          <tr><td>Monotonic reads</td><td>一个会话一旦读到某个版本，后续读不会返回更旧的版本</td><td>问题：先读快副本、再读慢副本。实现：同一用户固定同一个副本；客户端 / 网关记录已见版本，拒绝更旧结果，或选进度不低于上次的副本</td></tr>
+          <tr><td>Monotonic writes</td><td>同一个进程的写操作在其他副本上按顺序应用</td><td>需要复制 / 应用保持 per-process 顺序，或使用会话 token / 因果元数据；否则后写的可能先被看到</td></tr>
+          <tr><td>Writes-follow-reads</td><td>如果会话读到了值 v，之后的写是在 v 的基础上继续，不会基于更旧的值覆盖掉它</td><td>需要把读到的版本带到后续写，或在服务端做版本检查；否则会出现“读到了新值，却用旧值覆盖”的写</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>原笔记还单独列了 <strong>Consistent Prefix Reads</strong>：如果写序列有先后关系，读者不应看到后写的先出现、先写的后出现；应看到某个前缀，而不是跳着看。它不是只约束一个客户端，而是涉及跨分区 / 跨复制流的有序性。不能保证时，常见做法是把有因果依赖的写放到同一分区 / 同一日志，或使用因果跟踪。</p>
+
+    <h2>这些保证怎么在系统里实现</h2>
+    <ul class="plain">
+      <li><strong>读走 leader：</strong>最直接，但会把读压力集中到 leader；而且 leader 已失效时需要 lease / 多数派读来确认，否则可能读到旧 leader。</li>
+      <li><strong>粘性路由：</strong>同一用户在会话内总访问同一个副本，降低单调读问题；副本故障时需要迁移会话并保持已见版本。</li>
+      <li><strong>版本 / 位置令牌：</strong>客户端或网关带上最后写入的位置或版本（LSN、GTID、offset、逻辑时间戳），读时要求副本至少应用到该位置；写时带上已读版本，避免用旧值覆盖。</li>
+      <li><strong>因果元数据：</strong>版本向量 / Lamport 时间戳记录依赖关系；读时等待依赖版本可见，写时携带上下文。</li>
+      <li><strong>组合使用：</strong>原笔记提到 read-your-writes 和单调读可以组合：既能看到自己的更新，又不会之后退回旧版本。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>不要把这些保证和线性一致混在一起：</strong>read-your-writes 只约束同一个会话，无法阻止另一个用户看到旧值；单调读也不意味着所有副本已经一致。它们通常是在不付出全局协调成本的前提下，解决用户体验问题。</p>
+      <p><strong>读 leader 也有边界：</strong>在异步复制下，读 leader 能保证读到 leader 上已提交的写；但故障切换时，新 leader 可能缺少旧 leader 尚未复制的写。若要跨故障保持 read-your-writes，需要同步 / quorum 提交或持久化会话写位置。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-consensus" role="tabpanel" aria-labelledby="tab-consensus" tabindex="0" hidden>
+    <h2>共识解决什么问题</h2>
+    <p>共识是让一组节点对某件事达成一致：网络可能丢消息、延迟、分区，进程可能挂掉或重启。原笔记列出的典型共识问题：</p>
+    <ul class="plain">
+      <li><strong>选主：</strong>单主系统中的 leader 故障后，其他节点要选新 leader；共识算法避免两个节点都认为自己是 leader。</li>
+      <li><strong>并发写的顺序：</strong>两个客户端同时写同一个 key 时，哪个写先提交、哪个后提交，副本必须以同一个顺序应用。</li>
+      <li><strong>分布式锁和唯一性：</strong>锁的归属、唯一约束的判断要依赖线性一致的原语，否则两个客户端可能同时认为自己持锁。</li>
+      <li><strong>配置 / 成员变更：</strong>哪些节点属于集群、谁是当前 leader、日志提交到哪，也需要所有节点认同。</li>
+    </ul>
+
+    <h2>安全性与活性</h2>
+    <ul class="plain">
+      <li><strong>Agreement：</strong>所有正确节点不会决定不同的值。</li>
+      <li><strong>Validity：</strong>决定的值必须是某个节点提议过的值。</li>
+      <li><strong>Integrity：</strong>每个节点最多决定一次；已经决定的值不能被后来的决定覆盖。</li>
+      <li><strong>Liveness：</strong>在系统满足假设（例如多数派存活并最终能通信）时，最终能做出决定。</li>
+    </ul>
+    <p>难点在于异步网络下无法区分“节点慢”与“节点挂”。FLP 不可能性结果说明：在完全异步、确定性的模型里，只要有进程可能崩溃，就不存在既保证安全又在所有执行中保证终止的共识算法。工程中的共识协议通常假设<strong>部分同步</strong>（网络最终稳定、时钟有大致上界），或使用超时、随机化、failure detector 来保证活性；安全性不能被超时破坏。</p>
+
+    <h2>多数派（quorum）</h2>
+    <p>共识协议普遍使用多数派：任何两个多数派必然有交集，因此一个决定被多数派接受后，后续的多数派至少有一个节点见过它。对 n 个节点，通常写成 2f+1 来容忍 f 个崩溃故障：例如 3 个节点容忍 1 个故障，5 个节点容忍 2 个故障。写入在多数派持久化后才算提交，这条规则同时用于选主、日志复制和成员变更。</p>
+
+    <h2>常见共识 / 复制协议</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>协议</th><th>核心思路</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Paxos / Multi-Paxos</td><td>proposer / acceptor / learner；准备、承诺、接受阶段；多数派接受后值被选定</td><td>单值 Paxos 决定一个值；Multi-Paxos 为每条日志位置运行共识，用于复制日志；实践中需要处理 leader 选主和优化</td></tr>
+          <tr><td>Raft</td><td>leader 选举 + 日志复制 + 安全性；term、日志索引、commit index</td><td>把共识拆成更容易理解的模块；被 etcd、TiKV 等使用；读的一致性还需要 ReadIndex / lease 等读协议</td></tr>
+          <tr><td>Zab</td><td>ZooKeeper 的原子广播；leader 选主、epoch、按顺序广播事务</td><td>保证事务按 leader 顺序交付；ZooKeeper 的写是线性一致的，读默认可能由本地副本处理，需要 sync / 一致性读选项</td></tr>
+          <tr><td>Viewstamped Replication</td><td>primary-backup 模型，通过 view change 切换主节点</td><td>较早的共识协议；与 Raft 思路相近，原笔记将 viewstamp replication 列为解决复制一致性的方法之一</td></tr>
+          <tr><td>State Machine Replication</td><td>确定性状态机 + 共识排序的日志；所有副本按同一顺序应用命令</td><td>不是单个协议，而是一种复制架构；Raft / Paxos / Zab 等可作为它的共识内核</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Raft 里一条写怎样提交</h2>
+    <ol>
+      <li>客户端把写发给 leader（follower 会重定向或转发）。</li>
+      <li>leader 把命令追加到自己的日志，带上 term 和日志索引。</li>
+      <li>leader 把日志条目复制给 followers，等待多数派持久化并回复。</li>
+      <li>leader 把该条目标记为已提交（commit index），应用到状态机。</li>
+      <li>leader 向客户端确认；其他副本按同样的顺序应用日志。新 leader 必须拥有已经提交的日志，否则选主不安全。</li>
+    </ol>
+    <p>单主定义了写路径，Raft / Paxos 这类共识协议解决 leader 选举和日志提交的安全性，并让多数派副本按同一顺序应用。单主 + 异步复制本身不包含这些安全规则。</p>
+
+    <div class="note">
+      <p><strong>共识不等于“每写都追求最强一致性”。</strong>共识需要多次网络往返和多数派持久化，成本不低。很多系统只把共识用于元数据、选主、配置和关键提交，数据读取仍用本地副本 / 缓存；也有系统通过分区把共识组缩小（每个 range / partition 独立一组），在规模和一致性之间折中。</p>
+      <p><strong>共识与线性一致：</strong>共识日志可以支撑线性一致操作，但并不自动等于线性一致读。读 leader 时还需要确认它仍是当前 leader（租约 / ReadIndex / quorum 读），否则网络分区中的旧 leader 可能返回过期值。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-eventual" role="tabpanel" aria-labelledby="tab-eventual" tabindex="0" hidden>
+    <h2>最终一致性是什么</h2>
+    <p>假设数据有多个副本，在用户停止写之后，过一段时间所有副本能收敛到同一个值。这是原笔记给出的定义，也是“最终一致”最常用的说法。它不承诺多久收敛、中间读到什么，也不承诺“最终值一定是最后一次写的值”——并发写时，最终值取决于冲突解决规则。</p>
+    <p>在现在的分布式系统和微服务里，强一致性的成本往往太高；最终一致性依赖异步复制、重试和冲突解决，换取可用性和低延迟。原笔记认为，大多数系统只需重点关注强一致性和最终一致性两端；中间模型（会话保证、因果一致）更多是工程上按需组合的保证。</p>
+
+    <h2>典型场景</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>场景</th><th>为什么会不一致</th><th>怎么收敛</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>分布式存储集群内部的节点追赶</td><td>节点故障、网络抖动后，follower 落后于 leader；Raft / ZK 等系统通过复制日志追赶</td><td>leader 持续发送日志 / 快照，落后的节点按顺序追平；追上后参与多数派</td></tr>
+          <tr><td>多主 / 无主的并发写</td><td>多个节点都能接受写，可能对同一 key 产生并发版本（如 Cassandra 的并发写）</td><td>按规则检测并解决冲突；Cassandra 通常采用 cell 级时间戳的 LWW，或使用 LWT（Paxos）避免并发写</td></tr>
+          <tr><td>多个分布式集群 / 区域之间异步复制</td><td>每个 region 是独立集群，彼此异步复制；写入可能在不同 region 并发发生</td><td>DynamoDB global tables 用 LWW；或应用统一冲突规则、CRDT；读语义通常是最终一致，除非另加协调</td></tr>
+          <tr><td>离线客户端 / 协作编辑</td><td>客户端离线各自修改，重新联网时合并</td><td>版本向量 / 操作变换 / CRDT，或返回冲突让用户解决（例如 Git）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>实现最终一致性的两个动作</h2>
+    <ol>
+      <li><strong>检测并发冲突：</strong>原笔记强调 version clock 一类机制“只能检测冲突，不能解决冲突”。用版本向量 / 逻辑时钟判断两个版本是覆盖关系还是并发关系；仅靠墙钟时间不可靠。</li>
+      <li><strong>解决冲突：</strong>可以是 LWW、业务自定义合并、CRDT 自动合并，也可以把多个版本返回给用户解决。没有解决规则，副本可能一直保留不同版本，读结果随副本不同，甚至永远不会收敛。</li>
+    </ol>
+
+    <h2>LWW 与客户端解决</h2>
+    <ul class="plain">
+      <li><strong>LWW（Last Write Wins）：</strong>每个写带时间戳，保留最大时间戳的版本。实现简单，DynamoDB global tables 就是 LWW；代价是并发写会丢掉一方，时钟偏差还可能丢掉因果上更晚的写。原笔记也承认 LWW 在很多场景简单有效，但前提是业务能接受丢数据。</li>
+      <li><strong>客户端解决：</strong>服务端保留冲突版本，返回给客户端 / 用户合并；Git 的冲突解决就是这种模式。它避免自动丢弃数据，但需要用户或应用理解冲突，不能用在无人值守的关键路径。</li>
+      <li><strong>CRDT：</strong>把合并规则做成可交换、可结合、幂等的操作，让副本无需协调就收敛；适合能表达成这种数据类型的场景（下一 tab）。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>“最终一致”不是“最终正确”。</strong>它只保证副本最终取同一个值；如果冲突规则是 LWW，可能丢写；如果规则错误，可能收敛到错误状态。最终一致也不等于“不需要协议”：冲突检测、版本传播、read repair / anti-entropy、成员变化都需要设计。</p>
+      <p><strong>因果一致也不自动收敛：</strong>对没有因果关系的并发写，因果一致允许副本看到不同顺序；如果业务需要它们最终一致，仍需一个确定的合并规则（LWW、CRDT 或业务合并），把所有并发写映射到确定的最终值。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-crdt" role="tabpanel" aria-labelledby="tab-crdt" tabindex="0" hidden>
+    <h2>CRDT：让合并天然可交换</h2>
+    <p>CRDT（Conflict-free Replicated Data Types，无冲突复制数据类型）是一类带合并规则的数据结构。不同副本可以在没有协调的情况下各自更新，交换状态 / 操作后用合并函数得到相同结果。合并函数需要满足：</p>
+    <ul class="plain">
+      <li><strong>交换律：</strong>先合并哪个副本不影响结果。</li>
+      <li><strong>结合律：</strong>合并的顺序不影响最终结果。</li>
+      <li><strong>幂等：</strong>重复应用同一状态 / 操作不会改变结果（适合重试和重复投递）。</li>
+    </ul>
+    <p>满足这些性质后，副本无需“先选主再写”，也不需要为每一次合并做协调；只要信息最终都传播到，就会收敛。DDB global tables 的 LWW 可以建模为 LWW-Register；购物车因为“加商品”是集合并集，可以建模为 Set / OR-Set 一类 CRDT；版本向量本身用于检测并发，是构造合并规则的基础，不是完整的数据类型。</p>
+
+    <h2>两种实现形态</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th></th><th>State-based（CvRDT）</th><th>Operation-based（CmRDT）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>传什么</td><td>副本的完整或部分状态；合并函数对状态做 join</td><td>传更新操作；副本按合适顺序应用操作</td></tr>
+          <tr><td>前提</td><td>状态构成一个 join-semilattice；合并满足交换 / 结合 / 幂等</td><td>操作需要可靠传播、因果关系或幂等；通常要求不重复或可重复应用</td></tr>
+          <tr><td>优点</td><td>实现直接、容错强；可以周期性反熵同步</td><td>带宽可能更小，适合操作流</td></tr>
+          <tr><td>代价</td><td>状态和元数据可能膨胀；需要反熵和垃圾回收</td><td>对传输 / 顺序假设更敏感；实现和调试复杂</td></tr>
+          <tr><td>例子</td><td>集合并集、G-Counter、PN-Counter、LWW-Register、OR-Set</td><td>增量计数器、增量集合；带因果广播的操作流</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>常见 CRDT 数据结构</h2>
+    <ul class="plain">
+      <li><strong>G-Counter：</strong>只增计数器，每个副本维护自己的计数，合并时逐分量取最大再求和。</li>
+      <li><strong>PN-Counter：</strong>正向和反向两个 G-Counter，支持增减；合并后得到最终计数值。</li>
+      <li><strong>LWW-Register：</strong>带时间戳的单值寄存器，保留时间戳最大的写；实现简单但会丢并发写。</li>
+      <li><strong>OR-Set / 2P-Set：</strong>支持增删的集合；OR-Set 用 observed-remove 记录元素的新增，2P-Set 删除后不能重新添加，删除语义要按业务选。</li>
+      <li><strong>购物车 / 协作文档：</strong>购物车商品集合作并集；协作文档（如 Yjs / Automerge 一类实现）使用操作 CRDT / 序列 CRDT 保持文本编辑收敛。</li>
+    </ul>
+
+    <h2>CRDT 的边界</h2>
+    <ul class="plain">
+      <li><strong>只解决收敛，不保证业务不变量：</strong>“余额不能为负”“用户名唯一”“库存不超过 N”这类需要全局协调的约束，普通 CRDT 无法在无需协商的前提下保证；仍需要共识 / 锁 / 条件写。</li>
+      <li><strong>元数据与删除：</strong>版本向量、墓碑（tombstone）等元数据会增长，需要压缩 / GC；删除语义可能复杂。</li>
+      <li><strong>可表达性：</strong>不是所有操作都容易设计成可交换；合并规则有业务含义，设计错会收敛到错误状态。</li>
+      <li><strong>与共识不是替代关系：</strong>CRDT 适合多写者、弱协调的数据；成员管理、唯一性、严格全序和跨记录事务仍可能需要共识或单主。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>和 LWW 的关系：</strong>LWW-Register 是一个 CRDT，但它的合并策略是“丢掉较旧的写”。因此 LWW 能收敛，不等于不丢数据。选 LWW 还是 Set / Counter，要根据业务能否接受丢失和是否能把语义表达成合并函数。</p>
+      <p><strong>和版本向量的关系：</strong>版本向量 / dotted version vector 用于跟踪因果关系、检测并发和合并 sibling；它是底层“元信息”，CRDT 是基于这些元信息定义的数据类型和合并函数。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
+    <h2>系统速览</h2>
+    <p>第 2 层只做 high level 对照：看系统提供哪种一致性 / 共识，以及它为此付出什么协调成本；系统实现留到第 3 层。</p>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>系统</th><th>一致性 / 共识</th><th>机制</th><th>注意点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>etcd</td><td>线性一致的读写；metadata / 协调</td><td>Raft 复制日志；leader；多数派提交；读需要走 ReadIndex / lease 等协议</td><td>常用于选主、配置、服务发现、分布式锁的底层；吞吐受共识成本限制</td></tr>
+          <tr><td>ZooKeeper</td><td>写线性一致；FIFO 客户端顺序；读可能略旧</td><td>Zab 原子广播；leader 排序事务；每个客户端保持会话顺序</td><td>需要最新读时调用 sync 或使用一致读选项；不能把它简化为“任何读都线性一致”</td></tr>
+          <tr><td>Consul</td><td>服务注册 / 健康检查；Raft 共识</td><td>server 使用 Raft；支持 consistency 模式（如 consistent / stale）</td><td>是服务目录与配置系统，不是通用强一致数据库</td></tr>
+          <tr><td>Spanner</td><td>外部一致性 / 线性一致事务</td><td>Paxos 复制每个 tablet；TrueTime 给出时间不确定性范围；跨组用 2PC</td><td>依赖时钟基础设施；为强一致支付跨地域延迟</td></tr>
+          <tr><td>CockroachDB / TiDB</td><td>分布式事务与 MVCC 隔离（CockroachDB 默认可串行化；TiDB 支持快照隔离 / 读已提交）；数据强一致复制</td><td>CockroachDB：Raft 复制 range + MVCC + 事务协议；TiDB：TiKV 用 Raft、PD 调度、Percolator / 2PC 风格事务</td><td>范围 / region 级的共识组；跨组事务需要事务协议，共识不是事务本身</td></tr>
+          <tr><td>DynamoDB global tables</td><td>跨区域 active-active；最终一致</td><td>区域间异步复制；冲突用 LWW</td><td>写入可落在多个区域；LWW 会丢并发写；单区域内可有强一致读选项</td></tr>
+          <tr><td>Cassandra</td><td>可调一致性（ONE / QUORUM / ALL 等）；LWT 使用 Paxos</td><td>leaderless 副本组；coordinator 汇聚读；cell 时间戳 LWW；read repair / anti-entropy</td><td>quorum 可换延迟和一致性，但不是线性一致的保证；LWT 是较轻量的共识使用</td></tr>
+          <tr><td>Redis</td><td>默认异步主从复制；企业版 Active-Active 有多区域方案</td><td>主从异步复制；Sentinel 故障切换；Active-Active 使用 CRDT 等机制</td><td>异步故障切换可能丢已确认写；不要把普通 Redis 主从当作线性一致存储</td></tr>
+          <tr><td>Kafka（元数据）</td><td>元数据使用共识；数据分区用 leader/follower 复制</td><td>较新版本用 KRaft（Raft）管理元数据；数据由 partition leader 复制到 ISR</td><td>共识与数据复制的分工示例；<code>acks</code> / ISR 决定数据确认和丢失风险</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>怎么选</h2>
+    <ul class="plain">
+      <li><strong>需要选主 / 唯一性 / 锁 / 严格顺序：</strong>用共识（Raft / Paxos / Zab）或基于它的线性一致服务；接受多数派往返和故障时的可用性约束。</li>
+      <li><strong>只需要读写可见性体验：</strong>考虑 read-your-writes、单调读等会话保证，不一定要上全局线性一致；实现更简单、成本更低。</li>
+      <li><strong>跨地域低延迟 writes：</strong>多主 / 无主 + 异步复制，明确冲突规则；能丢数据用 LWW，不能丢用 CRDT / 业务合并 / 用户解决。</li>
+      <li><strong>高并发、冲突可合并的数据：</strong>CRDT 可以免协调收敛，但要确认数据类型和不变量适合；唯一性 / 库存 / 账户余额等约束仍需要协调。</li>
+      <li><strong>事务：</strong>共识复制数据 + 事务协议（如 2PC、Percolator）只是组合中的两部分；还要考虑隔离级别、跨分片提交和故障恢复。事务篇单独展开。</li>
+      <li><strong>共识适合放在哪里：</strong>元数据、选主、成员变更、配置、关键提交；不必为每个高吞吐数据写都跑一遍共识，可以用分区缩小共识组或只在关键路径使用。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>一致性、共识、复制、事务不是四个同义词。</strong>一致性模型是客户端看到的保证；共识是节点达成一致的协议；复制是保存副本和传播变更；事务是多次读写作为一个原子、隔离单元的抽象。设计一个系统，要分别回答这四层选了哪种机制。</p>
+      <p><strong>共识常用于元数据，数据用其他复制：</strong>Kafka 的 KRaft 用 Raft 管元数据，HDFS 用 QJM / ZK 等做 NameNode 元数据 HA，而数据分别走 partition leader / DataNode pipeline。这说明共识和数据复制可以放在不同层，不必所有数据都经过共识。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-mistakes" role="tabpanel" aria-labelledby="tab-mistakes" tabindex="0" hidden>
+    <h2>常见错误</h2>
+    <ul class="plain">
+      <li><strong>把一致性模型和隔离级别混为一谈：</strong>线性一致（linearizable）描述多副本的对外顺序；可串行化（serializable）描述多个并发事务的等价串行执行。一个系统可以“复制强一致、事务 snapshot isolation”，也可以“本地事务可串行化、跨分片弱一致”。</li>
+      <li><strong>把 2PC 和 2PL 混为一谈：</strong>2PC（两阶段提交）解决分布式事务的原子提交问题；2PL（两阶段锁）解决可串行化隔离的并发控制问题。前者是分布式事务协议，后者是锁协议，不是同一层的东西。</li>
+      <li><strong>把共识等同于复制：</strong>共识协议包含复制，但单主异步复制并不是共识；共识还要处理选主、term / epoch、日志安全、成员变更。反过来，共识日志需要复制，但它们解决的问题不同。</li>
+      <li><strong>用 quorum 证明线性一致：</strong>多数派读写只保证一定条件下的集合相交，还需要版本、顺序、合法 leader / 读协议；并发写、sloppy quorum、成员变化都会破坏简单论证。</li>
+      <li><strong>把“最终一致”当成“最终会正确”：</strong>收敛依赖冲突解决规则；没有规则就可能长期不一致，LWW 可能丢写，合并规则错误可能收敛到错误状态。</li>
+      <li><strong>以为因果一致会自动收敛：</strong>因果一致只保留因果顺序，并发写没有先后关系；它们最终取哪个值仍要由 LWW、CRDT 或业务规则决定。</li>
+      <li><strong>把 CAP 理解成“三选二”：</strong>CAP 的取舍发生在网络分区时；没有分区时一致性和可用性可以同时成立。不同系统在分区时可能选 CP 或 AP，或提供可调选项。</li>
+      <li><strong>把 LWW 当成“无冲突”：</strong>LWW 是冲突解决策略，代价是丢弃写；时钟偏差还可能让因果上更晚的写被丢掉。需要不丢数据时，选择 CRDT / 合并 / 用户解决。</li>
+      <li><strong>用墙钟时间决定分布式顺序：</strong>节点时钟有偏差，时间戳不能直接代表 happens-before；使用逻辑时钟 / 版本向量、HLC 或有界误差的 TrueTime，并明确网络延迟的影响。</li>
+      <li><strong>以为 FLP 说明共识不可用：</strong>FLP 说明完全异步、确定性模型下不能同时保证安全性和所有执行都终止；实际协议在部分同步 / 超时 / 随机化假设下提供活性，安全性优先。</li>
+      <li><strong>以为 ZooKeeper / etcd 的所有操作都线性一致：</strong>这类系统的写通常按 leader 顺序提交；读可能需要 sync / ReadIndex / lease 才能保证最新，否则可能由本地副本返回旧状态。</li>
+      <li><strong>以为共识可以放在所有请求的热路径上：</strong>每次共识都要多数派往返和持久化，成本高；常见做法是缩小共识组、只对元数据 / 关键提交使用、或用缓存 / 会话保证降低需求。</li>
+      <li><strong>把 CRDT 当成“任何数据都无冲突”的魔法：</strong>CRDT 解决收敛，不保证唯一性、余额非负等业务不变量；状态元数据可能膨胀，删除和垃圾回收也更复杂。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>一句话：</strong>先问业务需要客户端看到什么（一致性模型 / 会话保证），再问多个节点怎样就顺序达成一致（共识），最后看副本怎么传、冲突怎么合（复制、CRDT、LWW）。把这三层混成“强一致”一个词，最容易选错机制。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《一致性和共识专题》与《分布式数据最终一致性实现》（有道云笔记 · 链接所在目录）。《一致性和共识专题》的 3 张原图属于复制延迟 / 冲突部分，已放入<a href="replication.html">复制</a>篇（<code>assets/replication/</code>）；本页按“问题 → 方案 → 代价 → 系统选择”重排并补全。</p>
+    <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener">Raft 论文</a>、<a href="https://lamport.azurewebsites.net/pubs/paxos-simple.pdf" target="_blank" rel="noopener">Paxos Made Simple</a>、<a href="https://www.usenix.org/legacy/event/atc10/tech/full_papers/Hunt.pdf" target="_blank" rel="noopener">ZooKeeper 论文</a>、<a href="https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html" target="_blank" rel="noopener">ZooKeeper 文档</a>、<a href="https://etcd.io/docs/v3.8/learning/api_guarantees/" target="_blank" rel="noopener">etcd API guarantees</a>、<a href="https://developer.hashicorp.com/consul/docs/architecture/consensus" target="_blank" rel="noopener">Consul consensus</a>、<a href="https://www.usenix.org/system/files/conference/osdi12/osdi12-final-16.pdf" target="_blank" rel="noopener">Spanner OSDI 2012</a>、<a href="https://www.cockroachlabs.com/docs/stable/architecture/overview.html" target="_blank" rel="noopener">CockroachDB architecture</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>、<a href="https://link.springer.com/chapter/10.1007/978-3-642-24550-3_29" target="_blank" rel="noopener">Conflict-Free Replicated Data Types</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GlobalTables.html" target="_blank" rel="noopener">DynamoDB global tables</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Cassandra guarantees</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/replication/" target="_blank" rel="noopener">Redis replication</a>。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

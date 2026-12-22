@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>单机事务：ACID、并发异常与隔离级别 — 存储内核</title>
+<link rel="stylesheet" href="../style.css?v=20261222">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../overview.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>单机问题</span>
+    </nav>
+    <h1>单机事务</h1>
+    <p class="lede">单机数据库把一组读写做成一个事务：要么全部生效、要么全部回滚，并通过隔离级别控制并发事务能看到什么。ACID 里的 C 其实是应用的属性；数据库主要提供原子性、隔离性和持久性。本文按“ACID 与边界 → 并发异常 → 隔离级别与实现 → SQL Server 实验 → 工程选型”整理《事务与隔离总结》的单机部分。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB84212e7c2f3919b8005d84540c02bc0b/" target="_blank" rel="noopener"><span class="ref-title">事务与隔离总结</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="单机事务" data-hash>
+    <button type="button" class="tab" id="tab-acid" role="tab" aria-controls="panel-acid" aria-selected="true" tabindex="0">ACID 与边界</button>
+    <button type="button" class="tab" id="tab-anomalies" role="tab" aria-controls="panel-anomalies" aria-selected="false" tabindex="-1">并发异常</button>
+    <button type="button" class="tab" id="tab-levels" role="tab" aria-controls="panel-levels" aria-selected="false" tabindex="-1">隔离级别与实现</button>
+    <button type="button" class="tab" id="tab-sqlserver" role="tab" aria-controls="panel-sqlserver" aria-selected="false" tabindex="-1">SQL Server 实验</button>
+    <button type="button" class="tab" id="tab-engineering" role="tab" aria-controls="panel-engineering" aria-selected="false" tabindex="-1">工程选型</button>
+  </div>
+
+  <section class="panel" id="panel-acid" role="tabpanel" aria-labelledby="tab-acid" tabindex="0">
+    <h2>ACID 是事务的四个要素</h2>
+    <p>ACID 是<strong>事务正确执行的四个要素</strong>，不是说“数据库本身支持 ACID”就完事了。原子性、隔离性、持久性由数据库 / 存储引擎提供，而一致性（C）主要是应用的责任。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>要素</th><th>含义</th><th>边界与常见误解</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Atomicity（原子性）</td><td>一组写要么都生效、要么都回滚；原笔记认为更好的叫法是 <strong>abortability</strong>：失败时能否把一组写全部撤销</td><td>不是“事务过程中没有中间状态”，而是提交 / 中止的最终结果；数据库或应用崩溃后，恢复过程也要能 abort 未提交的事务</td></tr>
+          <tr><td>Consistency（一致性）</td><td>应用数据始终满足业务约束，例如会计系统中 credits 与 debits 相等</td><td>不是 CAP 中的 consistency；它更像“应用不变式”的保持。数据库通过 A / I / D 帮助应用实现 C，但 C 本身是应用的属性</td></tr>
+          <tr><td>Isolation（隔离性）</td><td>并发事务相互影响的程度；理论目标是可串行化（serializable）</td><td>实际数据库由于性能原因常提供更弱的隔离级别，例如 snapshot isolation、read committed；隔离级别名称与实际保证要以具体数据库文档为准</td></tr>
+          <tr><td>Durability（持久性）</td><td>事务一旦提交，即使系统故障也不会丢失</td><td>没有绝对的持久性：所有备份同时损坏时数据仍会丢；复制不等于持久化，确认点在 fsync 之前也可能丢（见<a href="responsibilities.html">单机职责</a>）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>“all or nothing” 是脱离具体数据库的定义</h2>
+    <p>事务的概念首先是“要么全部成功、要么全部不生效”，然后才落到某个数据库的实现。同一条原则在不同层有不同的实现：单对象写入要防止写到一半崩溃、留下半个对象；多对象写入要保证多个实体一起提交或一起回滚。</p>
+    <h3>单对象事务</h3>
+    <p>即使只更新一个对象，也有事务语义。例如更新一张 20 KB 的图片，写到 10 KB 时机器崩溃，不能留下“前 10 KB 是新图、后 10 KB 是旧图”的半个对象。存储引擎通常通过页 / 记录校验、WAL、原子写或写时复制来保证单个对象不会出现这种撕裂；具体机制见<a href="storage.html">单机存储</a>。</p>
+    <h3>多对象事务</h3>
+    <p>一个业务操作可能更新多个实体，例如 CMS 同时更新 Contract 和 License。多个记录 / 多个表 / 多个对象需要作为一个事务提交或回滚；跨多个服务或数据库时则进入<a href="../problems/transactions.html">分布式事务</a>的范畴。</p>
+
+    <h2>事务的边界</h2>
+    <ul class="plain">
+      <li><strong>begin / commit / rollback：</strong>事务边界决定哪些写属于同一个 all-or-nothing 单元；边界越大，锁持有时间和回滚成本越高。</li>
+      <li><strong>连接与会话：</strong>事务通常绑定在一个数据库连接 / 会话上；连接断开、超时、应用崩溃如何处理，取决于数据库和驱动。</li>
+      <li><strong>自动提交：</strong>很多数据库默认每条语句自动提交；要执行多语句事务必须显式关闭自动提交或在框架里声明事务。</li>
+      <li><strong>嵌套事务 / savepoint：</strong>可以部分回滚，但这不是跨资源的事务；不同数据库支持程度不同。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>不要把 ACID 当成一个自动成立的整体。</strong>存储引擎保证本地原子性和持久性，隔离级别决定并发可见性，应用负责不变式。缺任何一块，都不能说“系统支持 ACID”：例如应用在事务外调用外部支付接口，数据库回滚并不能撤销支付。</p>
+      <p><strong>事务的 C 与 CAP 的 C 不是同一个词：</strong>ACID 的 C 是应用不变式；CAP 的 C 通常指线性一致 / 强一致。原笔记专门提醒了这一点。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-anomalies" role="tabpanel" aria-labelledby="tab-anomalies" tabindex="0" hidden>
+    <h2>并发访问带来的异常</h2>
+    <p>事务的主要问题集中在并发访问：当多个读 / 写发生在同一记录或同一组记录上，就可能出现下面这些异常。原笔记列了 lost update、dirty write、dirty read、non-repeatable read、write skew 等；SQL 隔离级别表还单独列出 phantom read。下面的图来自原笔记（DDIA 的示意图）。</p>
+
+    <h3>Lost update（丢失更新）</h3>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/01.png" alt="Lost update 示意图：User 1 和 User 2 都读到计数器 42，各自加一写回 43；后写的覆盖前写的，相当于丢了一次更新。">
+      <figcaption>Lost update：两个事务都执行 read-modify-write，各自基于读到的 42 计算 43 并写回；后提交的写覆盖前一个，计数器最终只有一次加一。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>场景：</strong>read-modify-write，例如计数器、余额更新、库存扣减。</li>
+      <li><strong>解决：</strong>数据库的原子操作（如 <code>UPDATE ... SET x = x + 1</code>）、应用层锁、带版本的读写（CAS / optimistic locking）、或数据库提供的 lost update detection。只把隔离级别设成 read committed / repeatable read 往往不能保证避免，需要确认具体数据库的实现；serializable 或快照隔离的写冲突检测可以防住部分情况，但要付出回滚 / 重试的代价。</li>
+      <li><strong>有副本时更复杂：</strong>即使本地数据库能 abort 后来的事务，多主 / 无主复制下并发写可能发生在不同节点，无法简单全局 abort；通常靠 MVCC、版本向量或把冲突交给应用 / 用户解决（见<a href="../problems/replication.html">复制</a>篇）。</li>
+    </ul>
+
+    <h3>Dirty write（脏写）</h3>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/02.png" alt="Dirty write 示意图：Alice 的更新尚未提交时，Bob 的写覆盖了它；Bob 后提交，Alice 再提交也会覆盖 Bob 的写。">
+      <figcaption>Dirty write：A 事务写了记录还没提交，B 事务的写覆盖了这次未提交的写。它比 lost update 更早发生：lost update 是覆盖已经提交的写，dirty write 是覆盖尚未提交的写。</figcaption>
+    </figure>
+    <p>常见处理是让第二个事务的写等待（用行锁 / 写锁），或让第二个事务回滚重试；几乎所有隔离级别都倾向于禁止 dirty write，但具体锁行为仍取决于数据库实现。</p>
+
+    <h3>Dirty read（脏读）</h3>
+    <p>A 事务读取了 B 事务尚未提交的数据；B 事务自己当然能看到自己未提交的修改，但其他事务不应该依赖它。如果 B 随后回滚，A 读到的就是从未真正存在的数据。Read committed 及以上级别通常禁止 dirty read；read uncommitted 则允许。</p>
+
+    <h3>Non-repeatable read（不可重复读）与 read skew（读偏斜）</h3>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/03.png" alt="读偏斜示意图：Alice 先读到账户 1 余额 500，Transfer 事务更新账户 1 和账户 2 并提交，Alice 再读账户 2 余额 400，两次读来自不同快照。">
+      <figcaption>读偏斜（read skew）：Alice 先读账户 1 得到 500，转账事务随后把账户 1 改为 600、账户 2 改为 400 并提交；Alice 再读账户 2 得到 400。两次读来自不同快照，合起来与任何一致状态都不对应。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>Non-repeatable read：</strong>同一事务内两次执行同一条 SELECT，结果不同，因为期间有另一个事务提交了修改。</li>
+      <li><strong>Read skew / inconsistent snapshot：</strong>同一事务读多个对象，期间有事务提交，导致读到的组合不符合任何一致快照（上图）。在某些分类里它被看作 non-repeatable read 在多个对象上的表现。</li>
+      <li><strong>什么时候可以接受：</strong>普通页面刷新后重新加载看到新值是正常的；但备份、分析型查询、跨账户核对等需要一致快照的场景不能接受。</li>
+      <li><strong>解决：</strong>提升到 repeatable read / snapshot isolation / serializable，或使用一致快照读；只读事务也可以使用只读快照。</li>
+    </ul>
+
+    <h3>Write skew（写偏斜）</h3>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/04.png" alt="写偏斜示意图：Alice 和 Bob 各自查询当前值班医生数为 2，各自决定把自己设为不值班，并更新不同的行；两个事务提交后没有医生值班。">
+      <figcaption>Write skew：Alice 和 Bob 都读到当前有 2 名医生值班，于是各自把“自己”设为不值班（更新不同的行）；两个事务都提交后可能变成 0 人值班，违反了“至少 2 人值班”的不变式。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>与 lost update 的区别：</strong>lost update 是两个事务更新同一个对象；write skew 是两个事务读取同一组对象、然后更新不同的对象，基于相同的过期读做决定。</li>
+      <li><strong>与 phantom read 的区别：</strong>write skew 通常是读到的现有行在提交前变得不满足条件；phantom read 是查询条件范围内出现了新的行（或行被删除），使同一谓词再次执行时结果不同。两者都可能需要可串行化或范围锁才能避免。</li>
+      <li><strong>解决：</strong>使用 serializable（SSI / 2PL）；或显式锁定读取的行 / 谓词范围；或在某些场景使用“物化冲突”（materializing conflicts）——把谓词冲突转换成具体行上的写冲突。原笔记也认为用 serializable 避免更好，物化冲突不推荐作为通用方案。</li>
+    </ul>
+
+    <h3>Phantom read（幻读）</h3>
+    <p>同一事务两次执行相同查询，第二次多出（或少掉）了满足条件的行，因为另一个事务插入 / 删除了行。SQL Server 的 repeatable read 允许插入新行（见 SQL Server 实验），而 serializable 用范围锁阻止范围内的插入；PostgreSQL 的 repeatable read 基于快照，通常也不会看到幻读（但与 serializable 的写偏斜处理不同）。</p>
+
+    <div class="note">
+      <p><strong>术语边界：</strong>write skew 是读同一组行、基于过期读更新不同的行；lost update 是两个事务更新同一个对象；phantom read 是查询谓词范围内出现或消失行。三者常被混用，但对应的并发控制手段不同。</p>
+      <p><strong>隔离级别不是“异常名的证明”：</strong>很多数据库对 isolation level 的实际实现比 SQL-99 更细；同一名字在不同数据库上的行为可能不同。原笔记也建议“根据数据库文档判断它能搞定什么并发问题”。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-levels" role="tabpanel" aria-labelledby="tab-levels" tabindex="0" hidden>
+    <h2>SQL-99 的四个隔离级别</h2>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/05.png" alt="SQL-99 隔离级别表：Read uncommitted 允许脏读、不可重复读、幻读；Read committed 禁止脏读但允许不可重复读和幻读；Repeatable read 禁止脏读、不可重复读但允许幻读；Serializable 全部禁止。">
+      <figcaption>原《事务与隔离总结》图：SQL-99 的四个隔离级别与 dirty read / nonrepeatable read / phantom read 的关系。表里没有列 lost update、write skew 等异常，实际数据库还会提供 snapshot isolation、SSI 等更细的级别。</figcaption>
+    </figure>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>隔离级别</th><th>Dirty read</th><th>Non-repeatable read</th><th>Phantom read</th><th>典型实现 / 注意</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Read uncommitted</td><td>可能</td><td>可能</td><td>可能</td><td>通常只是不加读锁；PostgreSQL 不支持该级别，会按 read committed 处理</td></tr>
+          <tr><td>Read committed</td><td>不可能</td><td>可能</td><td>可能</td><td>每条语句读取当前已提交快照；不同语句之间可能看到新提交（PostgreSQL 默认）</td></tr>
+          <tr><td>Repeatable read</td><td>不可能</td><td>不可能</td><td>可能</td><td>SQL 标准仍允许幻读；SQL Server 通过长期持有的共享锁实现；PostgreSQL 用快照实现，通常也不出现幻读</td></tr>
+          <tr><td>Serializable</td><td>不可能</td><td>不可能</td><td>不可能</td><td>通常用范围锁 / 2PL 或 SSI；可能出现事务被 abort，需要应用重试</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>标准表之外的异常</h2>
+    <ul class="plain">
+      <li><strong>Lost update：</strong>标准表没有列它。常见处理：数据库提供原子更新、应用层显式锁、版本 / CAS、或数据库的 lost update detection；在并发更新同一行时 abort 后一个事务。</li>
+      <li><strong>Write skew：</strong>标准表也没有列它。Snapshot isolation 允许 write skew；需要 serializable 或对读集合加锁 / 物化冲突。</li>
+      <li><strong>Read skew：</strong>可通过快照隔离 / repeatable read / serializable / 一致快照读避免。</li>
+    </ul>
+
+    <h2>实现隔离的两种基本思路</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>思路</th><th>做法</th><th>优点</th><th>代价</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Locking / query delay</td><td>用共享锁、排他锁、范围锁 / 索引范围锁、表锁让读写等待；2PL 持有锁到事务结束</td><td>直观；能直接阻塞冲突；范围锁能防幻读</td><td>读写互相阻塞；锁竞争降低并发；分布式 / 跨节点时还要处理死锁和锁管理</td></tr>
+          <tr><td>MVCC</td><td>维护数据的多个版本；每个事务按快照读；写生成新版本</td><td>读不阻塞写、写不阻塞读；snapshot isolation 的基础</td><td>版本清理 / undo；写写冲突仍需处理；snapshot isolation 仍可能 write skew</td></tr>
+          <tr><td>混合</td><td>隔离级别不同、读写不同语句组合使用锁和 MVCC</td><td>性能与语义之间折中</td><td>行为难推理，必须以具体数据库文档为准</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>实现 Serializable 的两种技术</h2>
+    <ul class="plain">
+      <li><strong>SSI（Serializable Snapshot Isolation）：</strong>乐观方法。事务先并发执行，提交时检测是否会破坏可串行化；如果危险则回滚，让应用重试。读多写少、冲突少的场景性能较好。</li>
+      <li><strong>2PL（Two-Phase Locking）：</strong>悲观方法。事务访问记录或谓词范围时获取锁，持有到提交 / 回滚；共享锁、排他锁、索引范围锁、表锁都可能出现。并发度较低，但能严格阻塞冲突。</li>
+      <li>原笔记提到这两种技术；本书（DDIA）对不同隔离级别的实现有更详细的描述。2PL 与 2PC 的名字相似但完全不同：2PL 是并发控制 / 隔离，2PC 是跨节点原子提交（见<a href="../problems/transactions.html">分布式事务</a>）。</li>
+    </ul>
+
+    <h2>PostgreSQL 的实际语义</h2>
+    <ul class="plain">
+      <li><strong>Read Uncommitted：</strong>PostgreSQL 不支持，设置为该级别时会按 read committed 处理。</li>
+      <li><strong>Read Committed（默认）：</strong>看不到脏读 / 脏写；每条 SELECT 看到该语句开始前已经提交的数据。因此同一事务里的同一条 SELECT 两次执行可能得到不同结果（两个语句之间的窗口里可能有其他事务提交）。</li>
+      <li><strong>Repeatable Read：</strong>一个事务内多个相同的 SELECT 看到同一个快照；PostgreSQL 的实现是快照隔离（snapshot isolation），不会出现 SQL 标准里允许的 phantom read，但仍可能出现 write skew；并发更新同一行时可能以 serialization failure 中止。</li>
+      <li><strong>Serializable：</strong>PostgreSQL 的 Serializable 使用 SSI；可能因为序列化冲突而 abort 事务，应用必须重试。它比 Repeatable Read 更严格，不是“Repeatable Read 就等于 Serializable”。</li>
+      <li><strong>显式锁：</strong>除了隔离级别，PostgreSQL 还提供 <code>SELECT ... FOR UPDATE / FOR SHARE</code> 等显式锁；有些约束 / 业务不变式需要在这些锁和隔离级别之间组合实现。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>PostgreSQL 的两个级别要分清：</strong>Repeatable Read 是 snapshot isolation；Serializable 使用 SSI。Snapshot isolation 防止 lost update 和不可重复读，但允许 write skew；serializable 才防止 write skew。</p>
+      <p><strong>越高级越贵：</strong>原笔记的判断“越高级的性能越差”在多数场景成立，但具体还要看负载（读多写少 / 冲突少时 SSI 可能很好；高冲突时 serializable 会大量 abort）。先确认业务不变式需要哪一种隔离，再选最低满足要求的级别。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-sqlserver" role="tabpanel" aria-labelledby="tab-sqlserver" tabindex="0" hidden>
+    <h2>SQL Server 隔离级别实验</h2>
+    <p>原笔记用 SQL Server 做了四个隔离级别的实验，每个例子前重置数据。下面的表是初始数据：ID 1–3 的 David、Steve、Chris，薪资 1000 / 2000 / 3000。实验截图保留原样，说明按事务隔离语义整理；不同 SQL Server 版本和 <code>READ_COMMITTED_SNAPSHOT</code> 等配置会影响具体加锁 / 读版本行为。</p>
+    <figure class="fig narrow">
+      <img src="../../assets/single-node-transactions/06.png" alt="初始数据表 Emp：ID 1 David 1000，ID 2 Steve 2000，ID 3 Chris 3000。">
+      <figcaption>初始 Emp 表。</figcaption>
+    </figure>
+
+    <h3>Read committed</h3>
+    <p>Read committed 下，写锁会阻塞要读同一行的 SELECT；普通 SELECT 只持有语句级共享锁，读取已提交数据，不会在整个事务期间锁表。</p>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/07.png" alt="Session 1：begin tran，update emp set Salary=999 where ID=1，waitfor delay 15 秒，commit；Session 2：设置 read committed，select Salary from Emp where ID=1。">
+      <figcaption>Session 1 更新 ID=1 的薪资但未提交并等待 15 秒；Session 2 在 read committed 下查询该行，会被写锁阻塞，直到 Session 1 提交后再读取（得到提交后的值）。</figcaption>
+    </figure>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/08.png" alt="Session 1：begin tran，select * from Emp，waitfor delay 15 秒，commit；Session 2：设置 read committed，select * from Emp。">
+      <figcaption>Session 1 只做 SELECT 时，不会像 UPDATE 那样长期持有排他锁；Session 2 的 SELECT 不会被阻塞，读取当前已提交数据。</figcaption>
+    </figure>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/09.png" alt="Session 1：begin tran，select * from emp，waitfor delay 15 秒，update emp set Salary=999 where ID=1，commit；Session 2：设置 read committed，select Salary from Emp where ID=1。">
+      <figcaption>Session 1 先查询、再更新；在查询后的等待期间尚未持有更新锁，Session 2 的 SELECT 不被阻塞；真正执行到 UPDATE 时才会对行加排他锁，影响随后想读该行的事务。</figcaption>
+    </figure>
+
+    <h3>Repeatable read</h3>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/10.png" alt="Session 1：设置 repeatable read，begin tran，select * from emp where ID in(1,2)，waitfor delay 15 秒，再执行一次 select，rollback；Session 2：update emp set Salary=999 where ID=1。">
+      <figcaption>Session 1 在 repeatable read 下查询 ID 1、2 并持有共享锁；Session 2 更新 ID=1 会等待到 Session 1 结束，因为该行在 Session 1 事务中被锁定。</figcaption>
+    </figure>
+    <div class="fig-pair">
+      <figure class="fig">
+        <img src="../../assets/single-node-transactions/11.png" alt="Session 1：设置 repeatable read，begin tran，select * from emp，waitfor delay 15 秒，再执行 select，rollback；Session 2：insert into Emp(ID,Name,Salary) values(11,'Stewart',11000)。">
+        <figcaption>Repeatable read 下 Session 2 插入新行（ID=11）不会被阻塞。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../../assets/single-node-transactions/12.png" alt="Session 1 的两次查询结果：第一次 1 David 1000、2 Steve 2000、3 Chris 3000；第二次多了 4 11 Stewart 11000，说明读到了新插入的行。">
+        <figcaption>输出：Session 1 的第二次 SELECT 能看到新插入的 ID=11——标准 repeatable read 允许幻读。</figcaption>
+      </figure>
+    </div>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/13.png" alt="Session 1：设置 repeatable read，查询 ID in(1,2)，等待 15 秒，再查一次，rollback；Session 2：update emp set Salary=999 where ID=3。">
+      <figcaption>Session 2 更新未被 Session 1 查询的 ID=3，不被阻塞；repeatable read 只锁定 / 保护它实际读到的行。</figcaption>
+    </figure>
+
+    <h3>Serializable</h3>
+    <div class="fig-pair">
+      <figure class="fig">
+        <img src="../../assets/single-node-transactions/14.png" alt="Session 1：设置 serializable，begin tran，select * from emp，waitfor delay 15 秒，再查一次，rollback；Session 2：insert into Emp(ID,Name,Salary) values(11,'Stewart',11000)。">
+        <figcaption>Serializable 下 Session 1 查询全表；Session 2 插入新行 11 会被阻塞，因为表 / 索引范围被锁住。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../../assets/single-node-transactions/15.png" alt="Session 1 两次查询结果都只有 1 David、2 Steve、3 Chris 三行。">
+        <figcaption>输出：Session 1 两次查询都只看到原来的 3 行；新行 11 未进入结果。</figcaption>
+      </figure>
+    </div>
+    <figure class="fig">
+      <img src="../../assets/single-node-transactions/16.png" alt="Session 1：设置 serializable，查询 ID between 1 and 3，等待 15 秒，再查一次，rollback；Session 2：insert into Emp(ID,Name,Salary) values(11,'Stewart',11000)。">
+      <figcaption>Serializable 的锁基于查询条件 / 索引范围：ID 在 1–3 之间的范围被锁，但 ID=11 不在范围内，不会被阻塞；如果表没有合适索引，锁的范围可能扩大到全表。</figcaption>
+    </figure>
+
+    <h3>Snapshot</h3>
+    <div class="fig-pair">
+      <figure class="fig">
+        <img src="../../assets/single-node-transactions/17.png" alt="Session 1：设置 snapshot，begin tran，select * from Emp，等待 15 秒，再查一次，rollback；Session 2：插入 ID=11 的 Stewart，更新 ID=4 的薪资，并查询 Emp。">
+        <figcaption>Snapshot 隔离下 Session 1 不锁表，Session 2 可以并发插入 / 更新；Session 1 两次查询看到同一快照。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../../assets/single-node-transactions/18.png" alt="输出：Session 1 两次查询仍是 1 David、2 Steve、3 Chris；Session 2 查询包含新增的 11 Stewart 11000。">
+        <figcaption>输出：Session 1 仍看到旧快照的 3 行；Session 2 看到新插入的 ID=11。Snapshot 读不阻塞写，但写冲突仍需检测。</figcaption>
+      </figure>
+    </div>
+
+    <h2>实验说明了什么</h2>
+    <ul class="plain">
+      <li><strong>Read committed：</strong>阻止 dirty read；同一条 SELECT 在不同语句 / 事务之间可能看到新提交。普通 SELECT 不长期阻塞写，但写锁会阻塞后续读同一行。</li>
+      <li><strong>Repeatable read：</strong>Session 1 读到的行被锁住，其他事务更新这些行要等待；但允许插入新行（phantom read）。</li>
+      <li><strong>Serializable：</strong>用范围锁防止幻读；范围的粒度取决于查询谓词、索引和表结构，没有索引时可能锁更多行 / 整表。</li>
+      <li><strong>Snapshot：</strong>通过版本（SQL Server 的 tempdb 版本存储）给每个事务提供一致快照；读不阻塞写、写不阻塞读，但快照隔离仍允许 write skew，写写冲突要检测。</li>
+    </ul>
+    <div class="note">
+      <p><strong>隔离级别是最低保证：</strong>具体锁行为还取决于语句、索引、锁提示、版本和 <code>READ_COMMITTED_SNAPSHOT</code> 等配置；不能只用 SQL-99 表格推断某条语句一定加什么锁。上面的说明按实验现象和一般语义写，实际使用时查对应版本的文档。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-engineering" role="tabpanel" aria-labelledby="tab-engineering" tabindex="0" hidden>
+    <h2>架构设计要回答的问题</h2>
+    <ol>
+      <li>事务什么时候开始、什么时候结束？粒度是否太大？</li>
+      <li>业务需要什么隔离级别？所选数据库是否真的支持它、实际行为是什么？</li>
+      <li>当前用例可能出现 lost update、write skew、phantom read 中的哪一种？</li>
+      <li>应用不变式（C）由哪些约束、锁、原子操作或重试来保证？</li>
+      <li>如果使用 ORM / Hibernate，缓存和数据库隔离如何组合？</li>
+    </ol>
+
+    <h2>Hibernate 的隔离与缓存</h2>
+    <ul class="plain">
+      <li><strong>隔离级别：</strong>Hibernate 可以通过 <code>hibernate.connection.isolation</code> 指定 JDBC 隔离级别，映射到数据库的 isolation level；默认继承数据库 / 连接池设置。具体能否生效取决于驱动和数据库。</li>
+      <li><strong>Session cache（一级缓存）：</strong>属于单个 Session / 事务，重复查询同一实体可能直接命中内存对象，不访问数据库；因此“另一个事务提交了更新”不一定立刻反映到当前 Session 的读里。它不改变数据库的隔离语义，但会掩盖跨事务的可见性变化。</li>
+      <li><strong>Second-level cache（二级缓存）：</strong>跨 Session 共享，过期 / 失效策略不当会让应用读到旧数据；应用层缓存要给一致性模型单独定位，不能把它当作数据库隔离级别。</li>
+      <li><strong>Flush 与回滚：</strong>Flush 只是把 Session 的改动同步到数据库（仍在事务内），不等于提交；Flush 之后仍可 rollback。要实现数据库层面的全局锁 / 唯一性检查，需要先把相关变更 flush 到数据库，否则另一个会话看不到。</li>
+      <li><strong>事务边界：</strong>Spring 的 <code>@Transactional</code> / Hibernate 事务边界要和数据库事务一致；长事务会持有连接、锁和快照，影响并发。</li>
+    </ul>
+
+    <h2>选型与实现建议</h2>
+    <ul class="plain">
+      <li><strong>先明确不变式：</strong>余额不能为负、计数不能丢、同一时间只能有一个值班医生……这些决定需要哪种隔离和锁，而不是先选一个“高级别”。</li>
+      <li><strong>用最低够用的隔离级别：</strong>read committed 适合多数默认场景；repeatable read / snapshot 适合需要一致快照的读；serializable / SSI 适合对 write skew 等不变式敏感的场景。</li>
+      <li><strong>计数器 / 库存扣减：</strong>优先数据库原子更新和条件更新（<code>UPDATE ... WHERE stock &gt;= 1</code>），避免应用层 read-modify-write 造成 lost update；必要时版本号 / CAS。</li>
+      <li><strong>唯一性与范围约束：</strong>用唯一索引 / 约束把不变式下沉到数据库，减少依赖应用层检查；范围条件（不能多个人同时在岗）需要 serializable、范围锁或预留 / 物化策略。</li>
+      <li><strong>serializable 的重试：</strong>SSI / 2PL 都可能让事务 abort；应用要有重试循环、幂等和退避，不能把“serialization failure”当成致命错误。</li>
+      <li><strong>长事务与锁：</strong>尽量把大事务拆短，避免在事务里做网络调用、用户等待或大批量处理；读多写少场景用快照 / 只读事务减少阻塞。</li>
+      <li><strong>与 ORM 缓存配合：</strong>明确一级 / 二级缓存的生命周期和 flush 时机；外部修改数据或直接 SQL 更新后，要清理 / 失效缓存，避免“数据库已变、应用读旧值”。</li>
+      <li><strong>事务不是缓存：</strong>事务带来隔离和回滚，但不是性能优化手段；不要用长事务保护“先查再写”的业务逻辑，而应使用约束 / 锁 / 原子操作。</li>
+    </ul>
+
+    <h2>单机与分布式的边界</h2>
+    <p>这里的所有保证都限定在单个数据库 / 存储引擎内。多个服务、多个数据库、多个分片之间，本地事务不会自动变成全局事务：原子提交要看 2PC / saga / outbox；副本之间的一致性看复制与共识；跨节点的并发隔离要看全局并发控制。详见<a href="../problems/transactions.html">分布式事务</a>、<a href="../problems/replication.html">复制</a>和<a href="../problems/consistency-and-consensus.html">一致性与共识</a>。</p>
+
+    <h2>常见错误</h2>
+    <ul class="plain">
+      <li><strong>把 ACID 的 C 当成 CAP 的 C：</strong>一个是应用不变式，一个是分布式一致性 / 可用性里的术语。</li>
+      <li><strong>把隔离级别名字当成跨数据库通用保证：</strong>同名级别在不同数据库、不同配置下的实现不同；read committed / repeatable read 的锁和快照行为必须查文档。</li>
+      <li><strong>以为 snapshot isolation 等于 serializable：</strong>快照隔离防止 lost update / 不可重复读，但允许 write skew；PostgreSQL 的 Repeatable Read 是快照隔离，Serializable 才用 SSI。</li>
+      <li><strong>以为 repeatable read 一定没有幻读：</strong>SQL 标准允许，SQL Server 的实现也允许；PostgreSQL 的快照实现通常不出现幻读，但仍有 write skew。</li>
+      <li><strong>把 lost update 当成 phantom read，或把 write skew 当成 lost update：</strong>三者分别是覆盖已提交写、谓词范围出现新行、基于过期读更新不同对象。</li>
+      <li><strong>用应用层 read-modify-write 更新计数器：</strong>没有原子操作、版本 / 锁或 serializable 冲突检测时，并发下会丢更新。</li>
+      <li><strong>把 Hibernate Session 缓存当成数据库隔离：</strong>缓存可能让应用看不到其他事务已提交的更新；Flush 不等于 Commit，Commit 前仍可回滚。</li>
+      <li><strong>把 2PL 和 2PC 混淆：</strong>2PL 是锁 / 隔离协议，2PC 是分布式原子提交协议；一个负责并发，一个负责提交。</li>
+      <li><strong>用事务回滚解决外部副作用：</strong>已调用的支付、邮件、物流等不随数据库 rollback 撤销；需要补偿 / 幂等 / 对账。</li>
+      <li><strong>事务中做远程调用 / 等用户：</strong>长事务持锁、持连接、持快照，会显著降低并发；把外部调用移出事务或用 outbox。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>一句话：</strong>单机事务的核心是“原子性 + 隔离性 + 持久性”，一致性主要靠应用不变式；隔离级别是在并发可见性和性能之间的选择，具体实现（锁 / MVCC / SSI）决定能防住哪些异常。先写清楚业务不变式，再选级别和冲突处理方式。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《事务与隔离总结》（有道云笔记 · 链接所在目录）；18 张原图按正文出现顺序放在 <code>assets/single-node-transactions/</code>（分布式事务部分的那张原图放在<a href="../problems/transactions.html">分布式事务</a>篇的 <code>assets/transactions/</code>）。</p>
+    <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://www.postgresql.org/docs/current/transaction-iso.html" target="_blank" rel="noopener">PostgreSQL Transaction Isolation</a>、<a href="https://www.postgresql.org/docs/current/sql-prepare-transaction.html" target="_blank" rel="noopener">PostgreSQL PREPARE TRANSACTION</a>、<a href="https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql" target="_blank" rel="noopener">SQL Server SET TRANSACTION ISOLATION LEVEL</a>、<a href="https://dev.mysql.com/doc/refman/8.0/en/innodb-transaction-isolation-levels.html" target="_blank" rel="noopener">MySQL InnoDB isolation levels</a>、<a href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html" target="_blank" rel="noopener">Hibernate User Guide</a>。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

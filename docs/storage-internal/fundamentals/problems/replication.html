@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>复制：副本、日志、quorum 与冲突处理 — 存储内核</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../overview.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>分布式问题</span>
+    </nav>
+    <h1>复制</h1>
+    <p class="lede">复制把同一份数据放在多个节点上：地理上更近以降低延迟、机器故障后继续服务、扩展读吞吐。代价是所有副本都要回答同一类问题——写以什么顺序传播、什么时候算成功、副本落后或同时被写时怎么办。本文按“目标 → 日志 → 单主 / 多主 / 无主 → 延迟与冲突 → 系统选择”整理《replication专题》，并吸收《一致性和共识专题》里属于复制部分的延迟与冲突内容。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB3c8837c26ad95bcdc4c3c25d3ae941c3/" target="_blank" rel="noopener"><span class="ref-title">replication专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/D28C3C1BBA184388A44FCA2D2BC14255/" target="_blank" rel="noopener"><span class="ref-title">一致性和共识专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="复制" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">目标与模式</button>
+    <button type="button" class="tab" id="tab-logs" role="tab" aria-controls="panel-logs" aria-selected="false" tabindex="-1">复制日志</button>
+    <button type="button" class="tab" id="tab-single" role="tab" aria-controls="panel-single" aria-selected="false" tabindex="-1">单主复制</button>
+    <button type="button" class="tab" id="tab-lag" role="tab" aria-controls="panel-lag" aria-selected="false" tabindex="-1">复制延迟</button>
+    <button type="button" class="tab" id="tab-multi" role="tab" aria-controls="panel-multi" aria-selected="false" tabindex="-1">多主复制</button>
+    <button type="button" class="tab" id="tab-leaderless" role="tab" aria-controls="panel-leaderless" aria-selected="false" tabindex="-1">无主复制</button>
+    <button type="button" class="tab" id="tab-conflicts" role="tab" aria-controls="panel-conflicts" aria-selected="false" tabindex="-1">冲突解决</button>
+    <button type="button" class="tab" id="tab-systems" role="tab" aria-controls="panel-systems" aria-selected="false" tabindex="-1">系统选择</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>为什么复制</h2>
+    <ul class="plain">
+      <li><strong>降低延迟：</strong>把副本放到地理上更近的机房或边缘，让读请求近本地完成；写请求可能需要跨地域。</li>
+      <li><strong>高可用：</strong>某些机器或机房挂了，其他副本还能正常服务。可用性有多高，取决于故障模型和切换机制。</li>
+      <li><strong>提高读吞吐：</strong>读请求分散到多个副本；写仍然受 leader / 复制协议限制。</li>
+      <li><strong>持久性与容灾：</strong>多一份副本多一层保障，但前提是副本真的落盘、故障域隔离，而且在确认写之前已经持久化。复制不等于持久性，见<a href="../single-node/responsibilities.html">单机职责</a>。</li>
+    </ul>
+    <p>复制也有成本：写放大（一次写要传播到多份）、网络与存储开销、副本之间的延迟和冲突，以及故障切换时的一致性风险。原笔记开头提到的三条目的——降低延迟、故障后仍可用、提高读吞吐——是后面所有模式选择的出发点。</p>
+
+    <h2>复制与分区是正交的</h2>
+    <p>分区决定“数据切到哪一片”，复制决定“每片保留几份、写如何传播”。生产中通常先按 key 分区，再为每个分区选若干副本并决定它们的角色（单主、多主、无主）。同一个系统里不同数据可以有不同的复制配置；分区篇讲的 routing 与重平衡管的是副本组之间的划分，复制篇管的是副本组内部。</p>
+
+    <h2>写什么时候算成功</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>方式</th><th>写路径</th><th>优点</th><th>代价 / 风险</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>同步写所有副本</td><td>所有副本都写成功，才向客户端返回</td><td>只要不是全部副本同时坏，已确认的写通常不会丢</td><td>最慢的副本决定延迟；任一副本慢或挂就阻塞写入；可用性差，现代系统很少真的等“所有”副本</td></tr>
+          <tr><td>异步复制</td><td>leader 本地提交后立即返回，后台再复制给 follower</td><td>低延迟、写可用性好</td><td>leader 在复制完成前宕机，可能丢掉已向客户端确认的写；follower 上的读可能落后</td></tr>
+          <tr><td>半同步</td><td>至少一个 follower（或配置的一组）确认后返回</td><td>在延迟、持久性和可用性之间折中</td><td>仍需定义哪个 follower 算数、leader 故障时如何选择新 leader；不是所有副本都保证有数据</td></tr>
+          <tr><td>Quorum</td><td>写成功 w 个副本即返回；读至少询问 r 个副本</td><td>读写延迟和可用性可调；w + r &gt; n 时读写集合相交</td><td>需要版本和冲突处理；sloppy quorum、成员变化和并发写都会破坏简单结论</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>三种基本的复制模式</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>模式</th><th>谁接受写</th><th>优点</th><th>主要问题</th><th>例子</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>单主（single-leader）</td><td>只有 leader 接受写，其他副本按顺序应用日志</td><td>写由 leader 排序，没有写冲突；模型简单，大多数数据库内置支持</td><td>leader 故障要切换；异步复制可能丢写；需要选主和防止脑裂</td><td>PostgreSQL / MySQL 主从、MongoDB replica set、Kafka 分区 leader/follower</td></tr>
+          <tr><td>多主（multi-leader）</td><td>多个 leader 都能接受写</td><td>多机房本地写延迟低；离线客户端可以本地写后再同步</td><td>同一个记录可能被并发写，需要冲突检测和解决；依赖因果顺序</td><td>多机房 active-active、离线客户端、协作编辑</td></tr>
+          <tr><td>无主（leaderless）</td><td>多个副本都能接受写，客户端直接写多个副本</td><td>高可用、低延迟；可调 quorum</td><td>没有全局写顺序，读可能返回多个版本；需要 read repair、anti-entropy 和冲突解决</td><td>Dynamo（2007）、Cassandra、Riak</td></tr>
+          <tr><td>链式复制（chain replication）</td><td>写从链头沿链传到链尾，确认后返回</td><td>读写路径清晰，强一致；适合对一致性有要求的复制</td><td>链上任意节点故障都要处理；读写都要经过/确认链状态</td><td>CRAQ 等链式复制实现</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>几个容易混的对应关系：</strong>HDFS 的数据写入走 <strong>DataNode pipeline</strong>：客户端把 block 发给第一个 DataNode，后者转发给下一个，ack 沿流水线返回；数据块的放置由 NameNode 管理。这和严格的 chain replication（写从 head 到 tail、读通常从 tail、故障时切换链头尾）形似但不等价。</p>
+      <p>同样，Raft 不是“广播复制”的同义词：Raft / Paxos / Zab 是共识协议，包含 leader 选举、term / epoch、日志复制到多数派和提交规则；Cassandra 的 gossip 主要用于成员和状态传播，不是数据复制的共识协议。复制负责“有几份”，共识负责“多个节点对顺序 / 值达成一致”，两者经常一起用但概念不同。</p>
+    </div>
+
+    <h2>复制的代价与一致性</h2>
+    <p>复制本身不承诺某种一致性模型。单主 + 异步复制通常只能提供最终一致性；加 quorum 或共识可以把保证做强，但会增加读写延迟、协调成本和故障时的可用性约束。原笔记的核心判断是：<strong>复制的核心问题是保证多个副本的一致性</strong>，而解决一致性问题常用 viewstamp replication、state machine replication（以及后来的 Raft / Paxos 等）——这些内容在<a href="consistency-and-consensus.html">一致性与共识</a>篇展开。</p>
+  </section>
+
+  <section class="panel" id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" tabindex="0" hidden>
+    <h2>复制的不只是数据，还有顺序</h2>
+    <p>复制协议要把变更传到其他副本，并让它们以相同顺序应用。常见载体是有序日志：leader 追加日志，follower 按位置依次应用。日志里究竟记什么，是复制实现的关键区别。</p>
+
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>方式</th><th>传什么</th><th>优点</th><th>缺点 / 注意点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Statement-based</td><td>把 SQL 语句（INSERT / UPDATE / DELETE）直接发给 follower 执行</td><td>日志紧凑；实现直接</td><td>非确定性函数（如 <code>NOW()</code>、<code>RAND()</code>、<code>UUID()</code>）在 follower 上可能得到不同结果；触发器、存储过程、会话变量也会造成差异</td></tr>
+          <tr><td>Write-ahead log（物理日志）</td><td>发送 leader 的 WAL，记录哪些字节 / 页被改</td><td>精确、开销小，和存储引擎的持久化日志复用</td><td>和存储引擎 / 版本强耦合；日志是低层物理格式，跨版本、热升级和异构副本不方便</td></tr>
+          <tr><td>Row-based / 逻辑日志</td><td>记录每一行插入 / 删除 / 更新的前后值，或逻辑变更事件</td><td>不依赖物理页格式；跨版本、跨引擎更容易；主流数据库常用</td><td>批量更新时日志可能更大；需要处理 schema 变化、冲突和幂等；逻辑解码仍有边界</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p><strong>复制日志不只是 Raft 的那种 WAL</strong>：复制日志可以是“语句、WAL、行级”三类。Raft 复制的是共识日志条目（通常由状态机应用）；数据库还可以直接传 SQL、物理 WAL 或行变更。MySQL 支持 statement-based 与 row-based（以及 mixed），PostgreSQL 有物理 WAL 流复制和基于逻辑解码的逻辑复制，这些都属于不同的日志层次。</p>
+
+    <h2>快照 + 日志</h2>
+    <p>新副本如果从日志起点开始重放，可能既慢又需要保留完整历史。常见做法是先生成一致快照，再从快照对应的日志位置继续复制：</p>
+    <ul class="plain">
+      <li>快照提供某个时刻的完整状态，日志提供该时刻之后的增量。</li>
+      <li>快照传输期间可能还有新写入，所以必须记录快照对应的 LSN / offset / term，避免漏掉或重复应用。</li>
+      <li>日志需要截断 / compaction / 段管理；恢复时校验快照与日志的衔接。</li>
+      <li>全量重同步（例如副本长时间落后、日志已被清理）会带来带宽和 I/O 尖峰，需要限速。</li>
+    </ul>
+
+    <h2>日志顺序与因果顺序</h2>
+    <p>单主模式下，leader 把写排进日志，follower 按相同顺序 apply，因此副本之间容易保持一致。多主 / 无主模式下，不同节点可能独立产生写，日志的合并顺序并不自然存在；这正是冲突和因果顺序问题的来源（见后面的多主、无主和冲突解决）。</p>
+
+    <div class="note">
+      <p><strong>日志复制与状态机复制：</strong>如果状态机是确定性的，并且所有副本以相同顺序应用相同的日志条目，它们就得到相同状态。这是 state machine replication 的基础。实际系统要额外处理快照、成员变更、日志压缩、客户端重试和幂等；Raft / Paxos 等协议把这些部分放进共识与复制流程中。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-single" role="tabpanel" aria-labelledby="tab-single" tabindex="0" hidden>
+    <h2>一条写怎么走到副本</h2>
+    <ol>
+      <li><strong>客户端 → leader：</strong>写请求只能发给 leader（或发给任意节点后由它转发 / 重定向）。</li>
+      <li><strong>leader 定序并记录：</strong>leader 把写追加到本地日志（WAL / replication log），得到日志位置。</li>
+      <li><strong>复制给 follower：</strong>follower 拉取或 leader 推送日志，按相同顺序应用到本地状态。</li>
+      <li><strong>回复客户端：</strong>异步模式在本地提交后回复；同步 / 半同步 / quorum 模式要等约定的 follower 确认。具体在哪个点回复，决定了故障时会丢多少已确认写。</li>
+    </ol>
+    <p>因为只有 leader 接受写，leader 给所有写确定了顺序，<strong>单主模式下没有写冲突</strong>。读可以走 leader，也可以走 follower；走 follower 就要接受复制延迟带来的读异常（下一 tab）。</p>
+
+    <h2>读 leader 不一定等于线性一致</h2>
+    <p>读 leader 避免了“读到一个落后的 follower”，但还有一个问题：leader 可能已经因为网络分区或选主而失去领导权，自己却还不知道。要做到线性一致读，系统通常还需要：</p>
+    <ul class="plain">
+      <li>用租约（lease）证明自己在一段时间内仍是合法 leader；</li>
+      <li>或者走 quorum 读 / ReadIndex：先用多数派确认当前 leader 和已经提交的日志位置，再读已提交状态。</li>
+      <li>写和选主使用 term / epoch；旧 leader 的写要被拒绝或 fencing。</li>
+    </ul>
+
+    <h2>leader 故障：切换的四个问题</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>问题</th><th>会发生什么</th><th>常见处理</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>选谁当新 leader</td><td>不同 follower 的日志进度不同；如果选了落后的节点，会丢掉已确认写</td><td>选日志最新的节点；用 Raft / Paxos 之类的共识，或外部故障切换工具；要求新 leader 拥有已提交日志</td></tr>
+          <tr><td>脑裂（split brain）</td><td>旧 leader 不知道已被替换，仍接受写；两个 leader 同时写同一分区</td><td>epoch / term、 fencing token、租约、多数派确认；客户端只接受当前 epoch 的响应；切换前确认旧 leader 被隔离或降级</td></tr>
+          <tr><td>丢写</td><td>异步复制时 leader 在复制前宕机，已向客户端确认的写随 leader 丢失；切到 follower 后这些写消失</td><td>接受较小概率的丢写，或用同步 / 半同步 / quorum 提交；明确写入确认点在持久化之后</td></tr>
+          <tr><td>旧 leader 回归</td><td>它可能带着自己未复制的写回来，和当前 leader 分叉</td><td>作为 follower 重新加入；按新 leader 的日志截断 / 回滚未提交部分；不能直接接受旧 leader 的写</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>同步、异步、半同步怎么选</h2>
+    <ul class="plain">
+      <li><strong>异步：</strong>写延迟最低、leader 故障时仍可写；代价是丢写窗口和 follower 读滞后。适合能容忍少量丢写、更看重可用性的场景。</li>
+      <li><strong>同步 / 半同步：</strong>至少等一个有代表性的 follower（或配置的 quorum）确认；降低丢写窗口，但慢 follower 或机房故障会让写变慢甚至阻塞。MySQL 的半同步复制、PostgreSQL 的同步复制属于这一类。</li>
+      <li><strong>同步等待所有副本：</strong>原笔记指出代价太大，主流系统较少真的等所有副本；多数系统选择“至少一个 / 多数派”或可配置的 quorum。</li>
+    </ul>
+
+    <h2>单主 + 复制的典型系统</h2>
+    <ul class="plain">
+      <li><strong>PostgreSQL / MySQL：</strong>经典主从；可配置异步、半同步或基于 quorum 的提交。故障切换通常需要额外组件或共识层（例如 Group Replication / Patroni 等方案）。</li>
+      <li><strong>MongoDB replica set：</strong>一个 primary 接受写，secondaries 从 oplog 复制；可配置多数写关注（majority write concern）；选主由副本集选举完成。</li>
+      <li><strong>Kafka 分区：</strong>每个 partition 有 leader 和 followers，ISR 记录同步中的副本；<code>acks=all</code> 配合 <code>min.insync.replicas</code> 控制确认窗口。Kafka 的元数据由 controller 管理（新版本用 KRaft），数据复制仍是 partition leader/follower。</li>
+      <li><strong>HDFS / GFS：</strong>元数据由 NameNode / master 管理；数据块用 DataNode / chunk server pipeline 复制，默认多副本并做机架感知；这属于数据 pipeline，不是严格意义的 chain replication。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-lag" role="tabpanel" aria-labelledby="tab-lag" tabindex="0" hidden>
+    <h2>复制延迟带来的三种读异常</h2>
+    <p>异步或半同步复制下，follower 可能还没应用 leader 上已经完成的写。客户端如果碰到不同进度的副本，会看到下面三类典型问题。它们都是<strong>会话保证</strong>层面的问题，不一定要把复制改成强一致，可以在读路径上解决。</p>
+
+    <figure class="fig">
+      <img src="../../assets/replication/01.png" alt="单主复制示意图：用户 1234 向 leader 写入新的 profile picture，leader 通过复制流把变更同步给两个 follower，用户 2345 从 follower 读取。">
+      <figcaption>单主复制下的写与读：写经过 leader，读可能落在尚未同步的 follower。原《replication专题》图。数据变更日志包含表、主键、列、旧值、新值和事务号。</figcaption>
+    </figure>
+
+    <h3>1. Read-your-writes（read-after-write）</h3>
+    <ul class="plain">
+      <li><strong>现象：</strong>用户向 leader 写完，马上去读，请求落到了一个还没同步这次更新的 follower，看到旧值。</li>
+      <li><strong>解决：</strong>对“自己的写”从 leader 读；或者记录用户最后一次写的位置（LSN / 事务号 / 版本），要求读的副本至少应用到该位置；多设备场景下，写入信息需要集中保存（例如服务端记录每个用户的写位置），不能只靠单台设备的 session。</li>
+      <li><strong>适用：</strong>用户更新完资料、下单后立刻查看订单等场景。</li>
+    </ul>
+
+    <h3>2. Monotonic reads（单调读）</h3>
+    <ul class="plain">
+      <li><strong>现象：</strong>同一个用户先从一个同步较快的 follower 读到新值，下一次请求被路由到同步较慢的 follower，又读到旧值，像是“时间倒退”。</li>
+      <li><strong>解决：</strong>保证同一个用户总是从同一个副本读；或在客户端 / 网关记录已见版本，拒绝比已见版本更旧的读结果；或按进度选择至少同样新的副本。</li>
+    </ul>
+
+    <h3>3. Consistent prefix reads（一致前缀读）</h3>
+    <ul class="plain">
+      <li><strong>现象：</strong>写操作有先后依赖，但经过不同分区 / 复制流时，后发生的写先被读到。读者看到了“果”却没看到“因”，或看到文件先创建后删除的倒序。</li>
+      <li><strong>解决：</strong>把有因果依赖的写放在同一个分区 / 同一条日志；使用因果顺序跟踪（版本向量、逻辑时间戳、事务 ID）让副本按因果顺序应用；必要时使用全局事务或强一致读。</li>
+      <li><strong>关键：</strong>“前缀”指读取看到的是写序列的一个前缀，不会跳过中间的写。它比线性一致弱，但比只保证最终一致强。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>为什么会跨分区乱序：</strong>每个分区独立复制，各自只保证本地顺序；两个分区的复制进度不同，跨分区的因果依赖没有自动保留。原笔记里的“先发生的写可能后同步，后发生的写反而先更新”就是这个问题。解决办法不是简单增加副本，而是恢复因果顺序：把相关写串到同一日志，或显式传递依赖的版本信息。</p>
+      <p><strong>放在用户层面看：</strong>复制延迟问题最终表现为“读到的数据是否符合这个用户刚做过的事”。read-your-writes、单调读、前缀读和单调写可以组合；例如 read-your-writes + 单调读能同时保证用户看到自己的更新，并且之后不会退回旧版本。</p>
+    </div>
+
+    <p>这三类保证属于<a href="consistency-and-consensus.html">一致性与共识</a>篇的会话保证；复制篇关心的是它们由复制延迟引起，以及读路径上可以怎么规避。</p>
+  </section>
+
+  <section class="panel" id="panel-multi" role="tabpanel" aria-labelledby="tab-multi" tabindex="0" hidden>
+    <h2>什么时候需要多主</h2>
+    <ul class="plain">
+      <li><strong>多个数据中心：</strong>每个机房有一个 leader，本机房内写延迟低；跨机房异步 / 同步复制。原笔记建议：如果不是多机房，不建议用多主。</li>
+      <li><strong>离线客户端：</strong>每个客户端在本地接受写，联网后再同步；可以看成每个客户端 / 设备都有自己的 leader，例如 Git 的提交。</li>
+      <li><strong>协作编辑：</strong>多个用户同时编辑，网络延迟下不能都等一个中心 leader；冲突解决是核心。</li>
+    </ul>
+
+    <h2>多主的架构与问题</h2>
+    <p>每个机房或区域有自己的 leader，机房内 leader → follower 复制，机房之间 leader ↔ leader 复制。好处是本地写低延迟和跨机房读写；代价是<strong>同一个记录可能同时被两个 leader 修改</strong>，而且各机房看到的写顺序可能不同。</p>
+
+    <figure class="fig">
+      <img src="../../assets/replication/02.png" alt="DDIA 图 5-9：多主复制中写可能以错误顺序到达副本。客户端 A 向 Leader 1 插入值 1，客户端 B 向 Leader 3 更新为 2，依赖该 update 的变更在 Leader 2 上先于 insert 到达。">
+      <figcaption>多主复制中的顺序问题（DDIA 图 5-9）：客户端 A 先 insert、客户端 B 后 update，但 update 依赖 insert；在另一个 leader 上，update 可能先于 insert 到达。仅做复制不会自动保留跨 leader 的因果顺序。</figcaption>
+    </figure>
+
+    <h2>冲突来自哪里</h2>
+    <ul class="plain">
+      <li><strong>并发写同一记录：</strong>两个 leader 各自接受了对同一 key 的写，彼此都不知道对方，复制后出现两个版本。</li>
+      <li><strong>因果乱序：</strong>即使两个写不是并发，某个 leader 也可能先收到 update、后收到它依赖的 insert（上图）；这需要因果顺序，不只是“选一个赢家”。</li>
+      <li><strong>离线写：</strong>设备离线时各自写本地数据，重新联网后合并；同一记录地址、字段可能被分别修改。</li>
+    </ul>
+    <p>原笔记把多主的核心问题总结为“写冲突”和“写乱序”，并指出要在用户角度保证一致性，首先得定义什么是 concurrent 写、什么有 happens-before 关系（详见下一个 tab）。</p>
+
+    <h2>减少冲突：冲突避免</h2>
+    <ul class="plain">
+      <li><strong>按记录选 leader：</strong>如果同一个记录的写总是经过同一个 leader，就不会有写冲突。例如按用户把请求粘到某个机房的 leader。</li>
+      <li><strong>限制冲突范围：</strong>把需要原子更新的字段 / 记录放在同一个 leader 管辖范围，减少跨 leader 的并发写。</li>
+      <li><strong>但无法完全避免：</strong>如果该 leader 所在的机房整体故障，写必须转到其他 leader；离线客户端和跨机房 active-active 也没有“唯一合法 leader”可用。原笔记也指出冲突避免不能解决所有问题。</li>
+    </ul>
+
+    <h2>多主的代价</h2>
+    <ul class="plain">
+      <li>冲突检测和解决需要业务或协议支持；简单系统容易“看起来最终一致，实际丢数据”。</li>
+      <li>异步复制下延迟和乱序更难推理；想更可靠就要付出同步 / 协调的延迟。</li>
+      <li>运维复杂：多机房、副本拓扑、故障切换、时钟和版本管理。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-leaderless" role="tabpanel" aria-labelledby="tab-leaderless" tabindex="0" hidden>
+    <h2>没有 leader：写多个、读多个</h2>
+    <p>无主复制中，每个副本都能接受写；客户端（或协调节点）把写并发发给多个副本，达到写 quorum 即返回；读时也从多个副本并发读取，按版本选出最新值并修复落后的副本。Dynamo（2007）、Cassandra、Riak 使用这种模式。可写节点由分区 / sharding 算法决定：一个 key 有一组负责的副本，客户端通常只写这组副本。</p>
+
+    <h2>Quorum 的定义</h2>
+    <div class="formula">
+      <span class="formula-main">w + r &gt; n</span>
+      <span class="formula-op">⇒</span>
+      <span class="formula-part">写集合与读集合至少重叠一个副本<small>前提：成员稳定、没有 sloppy quorum、读写都按版本判断新旧</small></span>
+    </div>
+    <ul class="plain">
+      <li><strong>n：</strong>副本数。</li>
+      <li><strong>w：</strong>一次写需要多少个副本确认才算成功。</li>
+      <li><strong>r：</strong>一次读需要询问多少个副本。</li>
+      <li>如果可用的副本少于 w 或 r，写 / 读会失败。这是用可用性换一致性 / 延迟的可调参数。</li>
+      <li><strong>w 小、r 大：</strong>写更容易成功（写可用性高），读要问更多副本；<strong>w 大、r 小：</strong>写等待更多副本，读更快。原笔记里“writes never fail / block for all replicas”说的就是这个权衡。</li>
+    </ul>
+
+    <figure class="fig">
+      <img src="../../assets/replication/04.png" alt="DDIA 图 5-11：n=5 个副本，写成功 w=3 个、读 r=3 个，虚线框显示读写集合有重叠，因此读至少会碰到一个持有最新写成功的副本。">
+      <figcaption>Quorum 交集（DDIA 图 5-11）：n = 5、w = 3、r = 3 时，任何大小为 3 的读集合都与成功写入的 3 个副本重叠。原《replication专题》图；实际系统还要处理版本、并发写和成员变化。</figcaption>
+    </figure>
+
+    <div class="note">
+      <p><strong>w + r &gt; n 不是“线性一致性保证”。</strong>它只说明在固定成员、没有 sloppy quorum 的前提下，读集合会和写集合相交；还需要版本号 / 时间戳判断哪个值更新，并发写时还需要冲突解决。如果写成功在 w 个节点上，但其中一个节点随后故障，剩下的最新副本可能少于交集所需的数量；读可能落到一组尚未更新的副本上。成员变化、临时代理节点和部分写都会让“交集”论证失效。</p>
+    </div>
+
+    <h2>Sloppy quorum 与 hinted handoff</h2>
+    <p>当客户端能连上的副本少于 w 时，一些系统为了保持写可用，会把写暂存到本不属于该 key 的其他节点（代理节点），并记录一个 hint；等真正负责的副本恢复后，再把这些写交还。这提高了可用性，但这批写不再满足“只写在负责副本集合上”的 quorum 条件：读请求如果只问原本的负责副本，可能看不到它们。</p>
+    <ul class="plain">
+      <li><strong>Sloppy quorum：</strong>写可以落在临时节点上，接受写时仍返回成功。</li>
+      <li><strong>Hinted handoff：</strong>临时节点负责保存 hint，并在目标节点恢复后转发 / 移交。</li>
+      <li><strong>代价：</strong>配置成员的恢复时间、hint 保存时长和读写 quorum 需要一起设计；它换的是可用性，不是更强的一致性。</li>
+    </ul>
+
+    <h2>副本修复</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>机制</th><th>怎么做</th><th>优点</th><th>局限</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Read repair</td><td>读时比较各副本返回的版本，把最新值写回落后的副本</td><td>顺带修复，延迟低；对常读的数据很有效</td><td>很少被读的数据可能长期不修复；与并发写、重试交互时要避免把旧值写回</td></tr>
+          <tr><td>Anti-entropy</td><td>后台进程周期性比较副本（例如用 Merkle tree 找差异），同步缺少的数据</td><td>覆盖冷数据，最终收敛</td><td>有延迟；全量比较消耗 I/O 和网络；需要在后台限速</td></tr>
+          <tr><td>Hinted handoff</td><td>暂存写到临时节点，目标恢复后移交</td><td>故障期间保持写可用</td><td>临时节点与目标节点的状态要一致；可能形成“读完才发现”的旧值</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <figure class="fig">
+      <img src="../../assets/replication/03.png" alt="DDIA 图 5-10：一次 quorum 写、quorum 读，以及节点停机后的 read repair。节点 3 离线导致写只到达部分副本，后续读从多个副本读并按版本号修复旧值。">
+      <figcaption>Quorum 写、quorum 读与 read repair（DDIA 图 5-10）：写成功到部分副本，节点离线期间旧值仍在；读时比较版本，把最新值写回落后的副本。</figcaption>
+    </figure>
+
+    <h2>多机房的 leaderless 复制</h2>
+    <p>副本分布在不同数据中心时，客户端同时向各机房的副本发写请求，并在本地 / 全局 quorum 之间权衡。原笔记的观察是：在多数中心场景下，多主 / 无主可能比 single-leader 更适合低延迟写入，但会把冲突和一致性问题带到应用层。是否值得，要看业务能否容忍旧读和冲突合并。</p>
+
+    <h2>无主复制的特点</h2>
+    <ul class="plain">
+      <li><strong>适合：</strong>高可用、低延迟、能容忍偶发旧读（eventually consistent reads）的场景；原笔记引用的描述是“makes databases with leaderless replication appealing for use cases that require high availability and low latency, and that can tolerate occasional stale reads”。</li>
+      <li><strong>不适合：</strong>想避免冲突、需要简单的主从模型或线性一致读的场景；这些需要额外协议（版本、quorum 规则、LWT / 共识）或直接选单主 / 共识复制。</li>
+      <li><strong>与分区的关系：</strong>无主的每个 key 仍然由分片算法分配到一组副本；客户端只是对这组副本做多写多读，不会真的写到任意节点。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-conflicts" role="tabpanel" aria-labelledby="tab-conflicts" tabindex="0" hidden>
+    <h2>先定义并发：concurrent 与 happens-before</h2>
+    <p>多主和无主都可能产生写冲突；没有冲突解决，副本可能保留不同版本，读到的结果不一致，也就谈不上最终收敛。原笔记强调首先要把“并发写”定义清楚：</p>
+    <ul class="plain">
+      <li><strong>Happens-before：</strong>如果操作 B 知道 A、依赖 A 或建立在 A 的结果上，则 A happened before B。例如先 insert 一条记录、再 update 这条记录：update 依赖 insert，二者不是并发。</li>
+      <li><strong>Concurrent：</strong>两个操作之间不存在 happens-before 关系。例如两个客户端各自 update 同一条记录，彼此都没看到对方的写，它们就是并发写。</li>
+      <li><strong>不要用墙上时间判断：</strong>不同节点的时钟有偏差，而且网络延迟会让“实际发生时间”和“副本看到的时间”不一致。判断并发要靠逻辑因果关系（版本、版本向量 / 版本时钟），不是简单比较本地时间。</li>
+    </ul>
+
+    <figure class="fig">
+      <img src="../../assets/replication/05.png" alt="DDIA 图 5-12：Dynamo 风格数据存储中的并发写。客户端 A 设置 X=A，客户端 B 设置 X=B，节点 1 暂时不可达；读 X 时不同节点返回不同版本，没有明确的全局顺序。">
+      <figcaption>Dynamo 风格存储中的并发写（DDIA 图 5-12）：两个客户端几乎同时写同一 key，部分节点不可达；读不同副本可能得到 A 或 B。没有全局顺序时，只能靠版本信息判断并发，再决定如何合并。</figcaption>
+    </figure>
+
+    <h2>解决冲突的四种常见办法</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>办法</th><th>怎么做</th><th>优点</th><th>问题</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>冲突避免</td><td>让同一个记录的写总是经过同一个 leader / 节点；按用户或 key 固定归属</td><td>没有冲突需要解决，实现简单</td><td>机房故障、离线写、跨机房 active-active 时无法保证；原笔记称它“不能解决所有问题”</td></tr>
+          <tr><td>Last write wins（LWW）</td><td>每个写带时间戳 / 版本，保留最大的那个，丢弃较老的写</td><td>实现简单，所有副本最终容易收敛；很多系统默认这样做</td><td>会丢写：并发写会被丢掉一个，时钟偏差还可能丢掉因果上更晚的写；只适合可丢数据的场景</td></tr>
+          <tr><td>Version vector + 合并 / 冲突回传</td><td>用版本向量检测并发；无冲突则取新版本，并发则合并（业务合并 / CRDT）或保留多个版本交给用户</td><td>不静默丢数据，能区分覆盖和并发</td><td>需要保存版本元数据、处理多个版本；合并规则依赖业务；客户端要参与解决</td></tr>
+          <tr><td>自定义解决方案</td><td>借助版本信息在应用层或系统层写合并逻辑（如购物车取并集、计数器求和）</td><td>贴合业务语义，合并结果可预期</td><td>每个数据类型都要设计；合并逻辑写错会制造不一致</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>LWW：简单但会丢数据</h2>
+    <p>LWW 用时间戳或其他全序值选出“最后”的写，其余写被丢弃。它保证副本最终选择同一个赢家，但代价是并发写中至少有一个被丢掉；如果时钟不可靠，还可能丢掉一个在因果上更晚的写。原笔记的提醒是：<strong>“丢掉老的写”有时会丢掉不是并发写的请求</strong>，所以选 LWW 之前要确认业务能接受丢数据。DynamoDB 的 global tables 就使用 LWW 来处理跨区域冲突；Cassandra 通常在 cell 级用时间戳解决冲突。</p>
+
+    <h2>Version vector：检测并发</h2>
+    <p>版本向量为每个副本（或每个写者）记录它见过的版本计数，两个版本比较时：</p>
+    <ul class="plain">
+      <li>如果一个版本逐一 ≥ 另一个版本，且至少一个分量更大，则前者更新，后者是旧值。</li>
+      <li>如果两个版本各有领先的分量，它们就是并发版本——需要合并或让用户决定。</li>
+      <li>为每个记录保存版本向量，可以区分“覆盖”和“并发”；更精细的 dotted version vector 能避免版本号回收、并发删除等问题。</li>
+    </ul>
+
+    <figure class="fig">
+      <img src="../../assets/replication/06.png" alt="用版本检测并发写的购物车例子：Client 1 依次写入 version 1、3、5，Client 2 写入 version 2、4；两个客户端的写彼此未看到，合并时不能简单丢弃某一方添加的商品。">
+      <figcaption>原《一致性和共识专题》图：两个客户端并发修改同一个购物车。Client 1 在 milk / flour 的基础上加 eggs、bacon；Client 2 在不同版本上加 eggs、ham。合并（例如取商品并集）不能丢掉任何一方的添加；版本 / 版本向量用于检测这种并发。</figcaption>
+    </figure>
+
+    <h2>On-write 还是 on-read</h2>
+    <ul class="plain">
+      <li><strong>On-write：</strong>写到达时检测冲突并立即按规则解决，例如 LWW、自动合并；不需要用户介入，但可能自动丢掉一方。</li>
+      <li><strong>On-read：</strong>系统保留所有冲突版本；用户读到多个版本时，把冲突返回给客户端 / 用户解决，再写回。Git 的冲突解决、Dynamo / Riak 的 sibling 对象是常见例子。</li>
+      <li><strong>自动合并（CRDT）：</strong>选择可交换、可结合、幂等的合并操作（集合取并集、计数器按增量合并等），让并发写无需中心协调就能收敛；适用于能表达成 CRDT 的数据，具体见<a href="consistency-and-consensus.html">一致性与共识</a>篇。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>版本 / 版本向量不能自动解决冲突，它只负责检测。</strong>检测到并发后，必须有合并规则或让用户解决。没有冲突解决时，不同副本可能长期保留不同版本，读结果也会随副本不同，最终一致也就无从保证。</p>
+      <p><strong>不同系统的选择：</strong>Dynamo（2007）用 vector clock / hinted handoff / read repair 让应用处理冲突；Riak 保存 sibling 对象并返回给客户端；Cassandra 用 cell 时间戳做 LWW，Lightweight Transactions 用 Paxos 处理需要读取-修改-写的场景；DynamoDB 的 global tables 跨区域用 LWW。第 2 层只做高层面选择，第 3 层再展开。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
+    <h2>系统速览</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>系统</th><th>复制模式</th><th>写确认 / 一致性</th><th>冲突 / 失败处理</th><th>备注</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>PostgreSQL / MySQL</td><td>单主</td><td>异步、半同步或同步复制可配置；可调提交等待的副本</td><td>无写冲突；故障切换依赖外部工具或共识机制；异步切换可能丢写</td><td>关系数据库最常见的复制方式；读副本会滞后</td></tr>
+          <tr><td>MongoDB replica set</td><td>单主</td><td>primary 接受写，secondaries 从 oplog 复制；可用 majority write concern</td><td>自动选举新 primary；旧 primary 降级；有回滚 / 重试机制</td><td>read preference 决定读 primary 还是 secondary</td></tr>
+          <tr><td>Kafka</td><td>每 partition 的 leader / follower</td><td>ISR + <code>acks</code> + <code>min.insync.replicas</code>；<code>acks=all</code> 才等所有 ISR 确认</td><td>leader 故障后从 ISR 选新 leader；controller 管元数据；<code>acks=1</code> 可能丢消息</td><td>副本数 / ISR 配置影响持久性；分区数不能减少</td></tr>
+          <tr><td>HDFS / GFS</td><td>元数据主节点 + 数据块 pipeline 复制</td><td>block 通过 DataNode pipeline 写入多个副本；默认多副本、机架感知</td><td>NameNode / master 负责放置和恢复；NameNode HA 需要额外机制（如 QJM）</td><td>数据 pipeline 不等同于严格的 chain replication</td></tr>
+          <tr><td>CRAQ / chain replication</td><td>链式复制</td><td>写沿 head → tail，tail 确认后提交；CRAQ 允许从 clean 节点按版本读</td><td>链头 / 链尾故障时重配链；节点标记 clean / dirty</td><td>更偏研究 / 专用系统；与 HDFS pipeline 形似但语义不同</td></tr>
+          <tr><td>Cassandra</td><td>无主（每分区多副本，coordinator 协调）</td><td>可调 quorum（ONE / QUORUM / ALL 等）；coordinator 读取多副本并按版本 / 时间戳选择</td><td>hinted handoff、read repair、anti-entropy；cell 级 LWW；LWT 用 Paxos</td><td>适合高可用和低延迟；旧读和冲突需要业务设计</td></tr>
+          <tr><td>Dynamo（2007）</td><td>无主</td><td>可调 w / r / n；Dynamo 风格 quorum</td><td>vector clock、sibling、read repair、hinted handoff</td><td>无主的经典设计；完整系统实现见第 3 层</td></tr>
+          <tr><td>DynamoDB（2022）</td><td>每分区 Multi-Paxos 复制组</td><td>服务端提供最终一致 / 强一致读选项；写入由复制组提交</td><td>服务端处理选主和复制；global tables 跨区域冲突用 LWW</td><td>与 2007 Dynamo 的无主设计已不同；不要混为一谈</td></tr>
+          <tr><td>etcd / Raft 类系统</td><td>共识日志（单 leader）</td><td>多数派提交，commit index 应用；线性一致读需要 ReadIndex / lease 等协议</td><td>term / 选举 / 日志匹配；成员变更也走共识</td><td>常用于元数据、协调和配置，不是大容量数据复制</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>怎么选</h2>
+    <ul class="plain">
+      <li><strong>不想处理冲突：</strong>选单主。写由 leader 排序，模型最简单；代价是故障切换和 leader 的可用性约束。原笔记也说 single-leader 被很多关系数据库内置支持。</li>
+      <li><strong>多机房要求本地写：</strong>考虑多主或无主，但必须明确冲突语义：能丢写就用 LWW，不能丢就用 CRDT / 合并 / 让用户解决；同时要处理因果乱序。</li>
+      <li><strong>读写延迟与可用性可调：</strong>无主 + quorum 很灵活；w / r 的选择决定写可用性、读延迟和一致性强度，但 quorum 不是线性一致的证明。</li>
+      <li><strong>需要强一致 / 自动选主：</strong>使用共识协议（Raft / Paxos / Zab）复制日志，或同步 / 多数派复制 + 完善的选主协议；单主 + 同步等多数派、链式复制也是选项之一。</li>
+      <li><strong>读多写少：</strong>异步 follower / 只读副本能扩展读；若业务对旧读敏感，至少组合 read-your-writes、单调读，或把关键读路由到 leader。</li>
+    </ul>
+
+    <h2>常见错误</h2>
+    <ul class="plain">
+      <li><strong>“有 3 个副本就不会丢”：</strong>如果确认发生在持久化之前、副本共享故障域、或主从都是异步，三副本仍然可能丢已确认写。</li>
+      <li><strong>“w + r &gt; n 就是线性一致”：</strong>它只保证一定条件下读写集合相交；并发写、sloppy quorum、成员变化和版本比较仍要处理。</li>
+      <li><strong>“LWW 就是冲突解决”：</strong>LWW 只保留一个赢家，适合可丢数据的场景；时钟不可靠时还可能丢掉因果上更晚的写。</li>
+      <li><strong>“HDFS 就是 chain replication”：</strong>HDFS 数据复制是 DataNode pipeline、块放置由 NameNode 管理；chain replication 是另一套明确的读写与故障切换协议。</li>
+      <li><strong>“Raft 只是复制日志”：</strong>Raft 同时包含 leader 选举、term、日志一致性检查和成员变更；复制日志只是其中一个方面。</li>
+      <li><strong>“复制能解决扩容”：</strong>复制增加副本和读吞吐，不增加写分片；扩容还需要分区（见<a href="routing-and-partitioning.html">Routing 与分区</a>）。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>一句话：</strong>复制是在“延迟、可用性、读写吞吐和一致性”之间做选择。单主让写有全局顺序但依赖故障切换；多主/无主降低写延迟和单点依赖，却把冲突与因果顺序带到协议和应用层；日志格式决定变更怎样被传播，quorum 和共识决定什么时候、按什么顺序算提交。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《replication专题》与《一致性和共识专题》（有道云笔记 · 链接所在目录）；6 张原图按正文出现顺序放在 <code>assets/replication/</code>（其中两张来自《一致性和共识专题》，内容属于复制延迟 / 冲突部分）。</p>
+    <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://link.springer.com/book/10.1007/978-3-642-11294-2" target="_blank" rel="noopener">Replication: Theory and Practice</a>、<a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener">Raft 论文</a>、<a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf" target="_blank" rel="noopener">Dynamo 2007</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Cassandra guarantees</a>、<a href="https://www.usenix.org/legacy/events/osdi04/tech/full_papers/renesse/renesse.pdf" target="_blank" rel="noopener">Chain Replication</a>、<a href="https://www.usenix.org/legacy/events/usenix09/tech/full_papers/terrace/terrace.pdf" target="_blank" rel="noopener">CRAQ</a>、<a href="https://kafka.apache.org/documentation/#design" target="_blank" rel="noopener">Kafka design</a>、<a href="https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html" target="_blank" rel="noopener">HDFS design</a>、<a href="https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html" target="_blank" rel="noopener">HDFS HA</a>、<a href="https://www.mongodb.com/docs/manual/replication/" target="_blank" rel="noopener">MongoDB replication</a>、<a href="https://www.postgresql.org/docs/current/warm-standby.html" target="_blank" rel="noopener">PostgreSQL warm standby</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/replication/" target="_blank" rel="noopener">Redis replication</a>。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>分布式存储：单机的问题，分布式的问题 — 存储内核</title>
+<title>通用原理总览：单机的问题，分布式的问题 — 存储内核</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -11,7 +11,7 @@
 
   <header class="doc-head">
     <nav class="topnav">
-      <a href="../index.html">存储内核</a><span class="sep">/</span><span>第 2 层 · 通用原理</span>
+      <a href="../overview.html">存储内核</a><span class="sep">/</span><span>第 2 层 · 通用原理</span>
     </nav>
     <h1>分布式存储：单机的问题，分布式的问题</h1>
     <p class="lede">分布式系统不是把单机存储换掉，而是在它上面叠加新问题：网络、部分失败、多副本、路由、协调和规模。第 2 层按“先分清问题 → 按问题类别给方案 → 回到单机职责”组织；同一套笔记也按这个顺序重排。</p>
@@ -299,7 +299,7 @@
     <h2>阅读顺序</h2>
     <p>第 2 层按“问题 → 方案 → 单机职责”阅读：</p>
     <ol>
-      <li><strong>导论（本页）</strong>：单机问题和分布式问题怎么分界。</li>
+      <li><strong>通用原理总览（本页）</strong>：单机问题和分布式问题怎么分界。</li>
       <li><strong>分布式问题</strong>：routing 与分片、复制、一致性与共识、事务与隔离、成员与故障检测、缓存、扩展性、性能。</li>
       <li><strong>单机问题</strong>：介质 / 文件格式 / 存储引擎 / WAL / 恢复、单机事务与隔离、单机职责（强一致性、事务、持久化的分工）。</li>
     </ol>
@@ -308,13 +308,13 @@
       <div class="page-row">
         <span class="page-group">分布式问题</span>
         <span class="page-items">
-          <span>routing 与分区</span><span class="badge pending">待迁</span>
+          <a href="problems/routing-and-partitioning.html">Routing 与分区</a><span class="badge">已出</span>
           <span class="from">一致性哈希、范围 / 哈希分区、重平衡、路由与热点</span>
-          <span>复制</span><span class="badge pending">待迁</span>
+          <a href="problems/replication.html">复制</a><span class="badge">已出</span>
           <span class="from">单主 / 多主 / 无主、同步 / 异步、quorum、副本修复、冲突处理</span>
-          <span>一致性与共识</span><span class="badge pending">待迁</span>
+          <a href="problems/consistency-and-consensus.html">一致性与共识</a><span class="badge">已出</span>
           <span class="from">一致性模型、会话保证、Paxos / Raft / Zab、CRDT</span>
-          <span>事务与隔离</span><span class="badge pending">待迁</span>
+          <a href="problems/transactions.html">分布式事务</a><span class="badge">已出</span>
           <span class="from">2PC / 3PC、MVCC、2PL / SSI、saga、outbox、事务协调</span>
           <span>成员与故障检测</span><span class="badge pending">待迁</span>
           <span class="from">心跳 / 租约、gossip、成员变更、逻辑时钟 / TrueTime</span>
@@ -331,7 +331,7 @@
         <span class="page-items">
           <a href="single-node/storage.html">单机存储：介质、文件格式与引擎</a><span class="badge">已出</span>
           <span class="from">介质、文件格式、B-tree / LSM、WAL、单机事务边界、单机到分布式</span>
-          <span>单机事务与隔离</span><span class="badge pending">待迁</span>
+          <a href="single-node/transactions.html">单机事务与隔离</a><span class="badge">已出</span>
           <span class="from">ACID、并发异常、隔离级别、SQL Server / PostgreSQL 实例、Hibernate</span>
           <a href="single-node/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a><span class="badge">已出</span>
           <span class="from">强一致写时间线、持久性 / 恢复、事务 / 隔离、分片 / 缓存 / 幂等的职责边界</span>
@@ -365,7 +365,7 @@
         </thead>
         <tbody>
           <tr><td>内存和存储基础</td><td>单机存储 → 介质与层次</td><td>保留原图，补介质层次与访问粒度</td></tr>
-          <tr><td>基于单机构建分布式存储的范式</td><td>导论 + 单机存储 → 从单机到分布式</td><td>保留“单机引擎 + 分布式中间层”主线，作为单机与分布式的桥</td></tr>
+          <tr><td>基于单机构建分布式存储的范式</td><td>通用原理总览 + 单机存储 → 从单机到分布式</td><td>保留“单机引擎 + 分布式中间层”主线，作为单机与分布式的桥</td></tr>
           <tr><td>replication专题</td><td>分布式问题 → 复制</td><td>主体迁入；复制延迟、多主 / 无主冲突一并归此篇</td></tr>
           <tr><td>一致性和共识专题</td><td>分布式问题 → 一致性与共识；复制</td><td>一致性模型 / 共识归本组；复制延迟与多主 / 无主冲突并入复制篇</td></tr>
           <tr><td>分布式数据最终一致性实现</td><td>分布式问题 → 一致性与共识</td><td>CRDT、state-based、客户端合并、LWW 统一放进最终一致性</td></tr>
@@ -382,19 +382,19 @@
 
     <h2>当前状态</h2>
     <ul class="plain">
-      <li>本页：第 2 层导论（单机 vs 分布式、问题—方案地图、系统速览、分工）。</li>
-      <li>已出：<a href="single-node/storage.html">单机存储</a>、<a href="single-node/responsibilities.html">单机职责</a>。</li>
-      <li>待迁：上面列出的分布式问题各篇，以及单机事务与隔离。</li>
+      <li>本页：第 2 层通用原理总览（单机 vs 分布式、问题—方案地图、系统速览、分工）。</li>
+      <li>已出：<a href="single-node/storage.html">单机存储</a>、<a href="single-node/responsibilities.html">单机职责</a>、<a href="single-node/transactions.html">单机事务与隔离</a>、<a href="problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="problems/replication.html">复制</a>、<a href="problems/consistency-and-consensus.html">一致性与共识</a>、<a href="problems/transactions.html">分布式事务</a>。</li>
+      <li>待迁：上面列出的其余分布式问题各篇（成员与故障检测、缓存、扩展性、性能）。</li>
       <li>第 3 层：系统案例会展开本页“系统速览”的每一行；第 1 层 Linux 已暂停。</li>
     </ul>
 
     <div class="callout">
-      <p><strong>本页是导论，不是最终目录。</strong>如果某个问题类别需要再拆（例如把“共识”和“一致性模型”分开，或把“成员 / 故障检测”并入共识），以各问题篇的边界为准；本页会跟着更新。</p>
+      <p><strong>本页是通用原理总览，不是最终篇目。</strong>如果某个问题类别需要再拆（例如把“共识”和“一致性模型”分开，或把“成员 / 故障检测”并入共识），以各问题篇的边界为准；本页会跟着更新。</p>
     </div>
   </section>
 
   <footer class="doc-foot">
-    <p>本页为第 2 层导论，不对应单篇有道笔记；旧笔记的来源见各问题篇和单机篇。</p>
+    <p>本页为第 2 层通用原理总览，不对应单篇有道笔记；旧笔记的来源见各问题篇和单机篇。</p>
     <p>重点核对来源：Raft、Paxos、Dynamo / DynamoDB、Cassandra、HDFS、Kafka、etcd、Redis Cluster、Spanner / CockroachDB / TiDB 的公开文档与论文。</p>
   </footer>
 
