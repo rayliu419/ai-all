@@ -16,3 +16,4 @@
 3. 数学公式用 LaTeX（html 用 KaTeX）；数学图的图用 matplotlib 生成，不用 ASCII art。
 4. 新增笔记后记得更新 `docs/index.html`。
 5. 新建 `docs-for-ai/<slug>/` 时，同步把 slug + 触发词加进 `recall-memory` skill 的 Active tasks。
+6. 列举多个问题或要点时，逐条分行并用缩进列表（每条一个要点，子项再缩进一级），不要把多个独立要点挤在同一行。
