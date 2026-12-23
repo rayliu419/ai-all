@@ -121,6 +121,14 @@ blockquote p{margin:0}
   .refs{flex-direction:column;gap:.35rem}
   table{font-size:.82rem}
 }
+
+.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+th{background:var(--panel)}
+th + th, td + td { border-left: 1px solid var(--rule); padding-left: .75rem; }
+.table-fixed { table-layout: fixed; min-width: 720px; }
+.table-fixed th, .table-fixed td { overflow-wrap: anywhere; }
+.table-fixed td:first-child { white-space: normal; }
+
 </style>
 </head>
 <body>
@@ -290,7 +298,10 @@ blockquote p{margin:0}
 
       <h2>六张操作表</h2>
       <p>VFS 到具体文件系统之间没有 if/else，只有这些函数指针。请求走到哪一层，就调用挂在那个对象上的表：</p>
-      <table>
+      <div class="table-wrap">
+<table class="table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>操作表</th><th>挂在谁身上</th><th>什么时候用</th><th>代表方法</th></tr>
         </thead>
@@ -303,6 +314,7 @@ blockquote p{margin:0}
           <tr><td><code>address_space_operations</code></td><td>address_space</td><td>页缓存与底层存储之间搬运数据</td><td><code>read_folio</code>、<code>readahead</code>、<code>writepages</code>、<code>write_begin</code> / <code>write_end</code>、<code>direct_IO</code></td></tr>
         </tbody>
       </table>
+</div>
 
       <h2>挂载建立的是哪几根指针</h2>
       <ol class="steps">
@@ -384,7 +396,10 @@ blockquote p{margin:0}
       <p>页缓存的核心对象是 <code>inode-&gt;i_mapping</code> 这个 <code>address_space</code>。缓存单位是 folio，按文件内偏移索引，存在 <code>i_pages</code>（xarray）里；<code>a_ops</code> 决定缺页时怎么去底层存储取数据、写回时怎么落盘。</p>
 
       <h2>几条常见路径</h2>
-      <table>
+      <div class="table-wrap">
+<table class="table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>操作</th><th>路径</th><th>落点</th></tr>
         </thead>
@@ -416,6 +431,7 @@ blockquote p{margin:0}
           </tr>
         </tbody>
       </table>
+</div>
 
       <h2>ext4 与 FUSE 的分叉点</h2>
       <ul class="plain">
@@ -527,7 +543,10 @@ blockquote p{margin:0}
 
       <h2>FUSE 内核侧提供的「接口面」</h2>
       <p>从 VFS 的角度，3FS 和任何其他 FUSE 文件系统没有区别，看到的都是 fuse 模块填好的表和函数。对应关系大致是：</p>
-      <table>
+      <div class="table-wrap">
+<table class="table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>VFS 这一侧</th><th>FUSE 内核侧</th><th>3FS 用户态</th></tr>
         </thead>
@@ -564,6 +583,7 @@ blockquote p{margin:0}
           </tr>
         </tbody>
       </table>
+</div>
 
       <h2>请求怎样从 VFS 到 3FS</h2>
       <ol class="steps">
@@ -616,7 +636,10 @@ close(fd)
   最后一次 fput → file->f_op->release() # fuse_release → FUSE_RELEASE</pre>
 
       <h2>VFS 只在这四处切换</h2>
-      <table>
+      <div class="table-wrap">
+<table class="table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>VFS 调用点</th><th>FUSE 内核侧</th><th>3FS 侧发生什么</th></tr>
         </thead>
@@ -643,6 +666,7 @@ close(fd)
           </tr>
         </tbody>
       </table>
+</div>
 
       <h2>按步骤看</h2>
       <ol class="steps">
@@ -697,7 +721,10 @@ close(fd)
       <p>这张 2.6 时代的图仍然值得看：它把「进程的 fd → file → dentry → inode → super_block」串了起来。变化在于：图中的 <code>f_dentry</code> 在 2.6.32 里已经是 <code>f_path.dentry</code> 的宏，后来统一写成 <code>f_path</code>；<code>d_mounted</code>、<code>d_subdirs</code>、<code>d_count</code> 等 dentry 字段被 RCU 查找、<code>d_lockref</code> 和新的子项结构替代；inode 上的 <code>i_op</code> / <code>i_fop</code> 指针在 2.6.32 已经存在，后来 <code>inode_operations</code> 又增加了 <code>atomic_open</code>、带 <code>mnt_idmap</code> 的 <code>getattr</code> / <code>permission</code> 等入口。原图也没有 <code>fs_struct</code> 和 <code>address_space</code>，原笔记文字里已经补过，这两者在现代对象图里各就各位。</p>
 
       <h2>名字对照</h2>
-      <table>
+      <div class="table-wrap">
+<table class="table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>主题</th><th>2.6 原稿</th><th>7.x 现在</th></tr>
         </thead>
@@ -739,6 +766,7 @@ close(fd)
           </tr>
         </tbody>
       </table>
+</div>
 
       <div class="note">
         <p><strong>读老资料的提醒</strong>：函数名在 7.x 仍可能继续变化（例如 7.3 把 <code>do_filp_open</code> 改成了 <code>do_file_open</code>）。判断「这条路径还成不成立」时，先看对象和操作表这一层；那些才是 VFS 长期稳定的部分。</p>

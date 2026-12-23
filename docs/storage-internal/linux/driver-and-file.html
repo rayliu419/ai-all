@@ -125,6 +125,14 @@ blockquote p{margin:0}
   .refs{flex-direction:column;gap:.35rem}
   table{font-size:.82rem}
 }
+
+.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+th{background:var(--panel)}
+th + th, td + td { border-left: 1px solid var(--rule); padding-left: .75rem; }
+.table-fixed { table-layout: fixed; min-width: 720px; }
+.table-fixed th, .table-fixed td { overflow-wrap: anywhere; }
+.table-fixed td:first-child { white-space: normal; }
+
 </style>
 </head>
 <body>
@@ -168,7 +176,10 @@ blockquote p{margin:0}
       </ul>
 
       <p><code>init_special_inode()</code> 按 inode 类型选择初始的 <code>i_fop</code>：</p>
-      <table>
+      <div class="table-wrap">
+<table class="table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>类型</th><th>初始 <code>i_fop</code></th><th>打开时先做什么</th></tr>
         </thead>
@@ -179,6 +190,7 @@ blockquote p{margin:0}
           <tr><td>socket <code>S_IFSOCK</code></td><td><code>no_open_fops</code></td><td>由 socket 路径处理，不走普通文件 open</td></tr>
         </tbody>
       </table>
+</div>
 
       <div class="note">
         <p><strong>一句话</strong>：设备文件给 VFS 的是一个 inode 和一个初始 <code>file_operations</code>；它把「路径」翻译成「设备号」，具体能力由驱动提供。</p>
@@ -358,7 +370,10 @@ misc_register(&amp;hello_misc);</pre>
       </ul>
 
       <h2>同样是「驱动」，接入点不同</h2>
-      <table class="tight">
+      <div class="table-wrap">
+<table class="tight table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>类型</th><th>用户入口</th><th>驱动注册的核心对象</th><th>VFS 直接调 fops？</th></tr>
         </thead>
@@ -369,6 +384,7 @@ misc_register(&amp;hello_misc);</pre>
           <tr><td>网络设备</td><td>socket / 协议栈</td><td><code>net_device</code> + <code>net_device_ops</code></td><td>否；走网络栈</td></tr>
         </tbody>
       </table>
+</div>
 
       <p>所以，字符设备确实是「实现一组 VFS 的 <code>file_operations</code>，再把它注册到 <code>cdev</code>」；但驱动本身还要完成设备发现、资源管理和硬件交互。文件系统驱动虽然也叫 driver，它接入的是 <code>file_system_type</code> 和文件系统操作表，不是 <code>cdev</code>。</p>
 

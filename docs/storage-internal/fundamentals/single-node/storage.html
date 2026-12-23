@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>单机存储：介质、文件格式与引擎 — 存储内核</title>
-<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../style.css?v=20261223">
 </head>
 <body>
 <main class="page">
@@ -44,7 +44,9 @@
     </figure>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:12%"><col style="width:15%"><col style="width:17%"><col style="width:18%"><col style="width:19%"><col style="width:19%"></colgroup>
+
         <thead>
           <tr><th>层级</th><th>典型介质</th><th>访问粒度</th><th>延迟量级</th><th>掉电后</th><th>在存储系统里的角色</th></tr>
         </thead>
@@ -131,7 +133,9 @@
     </ul>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:18%"><col style="width:20%"><col style="width:21%"><col style="width:27%"></colgroup>
+
         <thead>
           <tr><th>格式 / 结构</th><th>布局</th><th>擅长的访问</th><th>写入方式</th><th>常见例子</th></tr>
         </thead>
@@ -226,7 +230,9 @@
     <p><strong>删除</strong>：LSM 里删除通常是写一个 tombstone（删除标记），等 compaction 到最底层才真正丢掉；更新也是追加新版本。这解释了为什么 LSM 的“写快”往往伴随“空间暂时放大”和后台 compaction 开销。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:41%"><col style="width:41%"></colgroup>
+
         <thead>
           <tr><th>维度</th><th>B-tree / B+tree</th><th>LSM-tree</th></tr>
         </thead>
@@ -262,7 +268,9 @@
     <p>单机事务保证的是“同一台机器上的多条记录 / 多个页”要么一起生效、要么一起不生效，以及对并发读写提供某种隔离。它的底座通常是 WAL（原子性、持久性）+ 锁或 MVCC（隔离性）+ 恢复流程。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>保证</th><th>单机常见机制</th><th>复制 / 分片后新增的问题</th></tr>
         </thead>
@@ -286,7 +294,9 @@
     <p>从底层直接构建一个分布式存储很难，工作量也大。大多数系统采用一个更现实的范式：<strong>底层选一个成熟的单机存储引擎，上层实现分布式语义</strong>。分布式层不是替代单机引擎，而是在它之上补上复制、成员、路由、一致性和冲突处理。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>系统</th><th>单机引擎</th><th>为什么这样选</th><th>分布式层补什么</th></tr>
         </thead>

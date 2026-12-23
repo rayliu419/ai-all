@@ -3,149 +3,40 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>性能优化 — 系统设计</title>
-<style>
-body {
-  background: #f5faf6;
-  color: #2d3a31;
-  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
-  max-width: 960px;
-  margin: 20px auto;
-  padding: 0 24px;
-}
-h1 { font-size: 1.35em; color: #1a4f2e; border-bottom: 2px solid #c3dbcc; padding-bottom: 6px; margin: 20px 0 10px; }
-h2 { font-size: 1.2em; color: #236b3e; margin: 20px 0 8px; padding: 8px 12px; background: #e8f5ec; border-radius: 6px; border-left: 4px solid #4caf50; }
-h3 { font-size: 1.02em; color: #2d7a4a; margin: 14px 0 6px; }
-h4 { font-size: 0.95em; color: #3a8b55; margin: 10px 0 4px; }
-p { margin: 6px 0; }
-li { margin: 2px 0; }
-a { color: #1e6b3b; text-decoration: none; }
-a:hover { text-decoration: underline; }
-.back-link {
-  display: inline-block;
-  margin-bottom: 12px;
-  color: #2d8a4e;
-  text-decoration: none;
-  font-size: 0.9em;
-}
-.back-link:hover { text-decoration: underline; }
-code { font-size: 0.88em; background: #e8f5ec; padding: 2px 5px; border-radius: 3px; color: #1a4f2e; }
-pre {
-  font-size: 0.8em;
-  background: #e8f5ec;
-  border: 1px solid #c3dbcc;
-  border-radius: 6px;
-  padding: 12px 16px;
-  overflow-x: auto;
-  line-height: 1.5;
-}
-table {
-  font-size: 0.9em;
-  border-collapse: collapse;
-  width: 100%;
-  margin: 10px 0;
-}
-th, td {
-  border: 1px solid #c3dbcc;
-  padding: 6px 10px;
-  text-align: left;
-}
-th {
-  background: #e8f5ec;
-  color: #1a4f2e;
-  font-weight: 600;
-}
-tr:nth-child(even) { background: #f0f9f3; }
-tr:nth-child(odd) { background: #fff; }
-.card {
-  background: #e8f5ec;
-  border: 1px solid #c3dbcc;
-  border-radius: 8px;
-  padding: 12px 16px;
-  margin: 10px 0;
-}
-.card-title { font-weight: 600; color: #1a4f2e; margin-bottom: 4px; font-size: 1em; }
-.info-box {
-  background: #e3f2fd;
-  border: 1px solid #90caf9;
-  border-left: 4px solid #2196f3;
-  border-radius: 6px;
-  padding: 10px 14px;
-  margin: 10px 0;
-}
-.warning-box {
-  background: #fff3e0;
-  border: 1px solid #ffcc80;
-  border-left: 4px solid #ff9800;
-  border-radius: 6px;
-  padding: 10px 14px;
-  margin: 10px 0;
-}
-.success-box {
-  background: #e8f5e9;
-  border: 1px solid #a5d6a7;
-  border-left: 4px solid #4caf50;
-  border-radius: 6px;
-  padding: 10px 14px;
-  margin: 10px 0;
-}
-.toc {
-  background: #e8f5ec;
-  border: 1px solid #c3dbcc;
-  border-radius: 8px;
-  padding: 14px 20px;
-  margin: 12px 0 16px;
-}
-.toc h2 { font-size: 1em; color: #1a4f2e; margin: 0 0 8px; border: none; padding: 0; background: none; }
-.toc > ol { margin: 0; list-style: none; counter-reset: toc; }
-.toc > ol > li { counter-increment: toc; margin: 3px 0; }
-.toc > ol > li::before { content: counter(toc) ". "; font-weight: 600; color: #1a4f2e; }
-.toc a { color: #236b3e; text-decoration: none; font-size: 0.9em; }
-.toc a:hover { text-decoration: underline; color: #1a4f2e; }
-img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
-.fig-cap { text-align: center; font-size: 0.8em; color: #6a8f78; margin: -6px 0 14px; }
-.footer {
-  margin-top: 30px;
-  padding-top: 12px;
-  border-top: 2px solid #c3dbcc;
-  font-size: 0.85em;
-  color: #6a8f78;
-}
-.tag {
-  display: inline-block;
-  background: #e8f5ec;
-  border: 1px solid #c3dbcc;
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 0.8em;
-  color: #1a4f2e;
-  margin-right: 4px;
-}
-</style>
+<title>性能优化：先找瓶颈，再选手段 — 系统设计</title>
+<link rel="stylesheet" href="../storage-internal/fundamentals/style.css?v=20261223">
 </head>
 <body>
+<main class="page">
 
-<a class="back-link" href="../index.html">&larr; 返回索引</a>
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../index.html">知识库</a><span class="sep">/</span>
+      <span>系统设计</span><span class="sep">/</span>
+      <span>性能</span>
+    </nav>
+    <h1>性能优化</h1>
+    <p class="lede">性能问题往往不是“缺少某个技巧”，而是不知道瓶颈在哪里。先测量端到端延迟、吞吐和资源利用率，再按算法、架构、数据库、应用、浏览器和跨服务协作逐层定位。本文按《系统性能优化总结》的“先找瓶颈 → 方向 → 手段 → 浏览器 / 数据库 → 瓶颈清单”整理，并补上分布式系统的协调成本、fan-out 和尾延迟。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB881ed5b9ccbb5cc4e98bcc24872041c2/" target="_blank" rel="noopener"><span class="ref-title">系统性能优化总结</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+      </ul>
+    </div>
+  </header>
 
-<h1>性能优化：先找瓶颈，再选手段</h1>
-<p>性能问题往往不是“缺少某个技巧”，而是不知道瓶颈在哪里。先测量端到端延迟、吞吐和资源利用率，再按算法、架构、数据库、应用、浏览器和跨服务协作逐层定位。本文按《系统性能优化总结》的“先找瓶颈 → 方向 → 手段 → 浏览器 / 数据库 → 瓶颈清单”整理，并补上分布式系统的协调成本、fan-out 和尾延迟。</p>
-<p><strong>来源：</strong><a href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB881ed5b9ccbb5cc4e98bcc24872041c2/">系统性能优化总结</a>（有道云笔记 · 链接所在目录）。本文已从「存储内核」移入「系统设计」；原图放在 <code>images/performance-browser-network.png</code>。</p>
+  <div class="tabs" role="tablist" aria-label="性能优化" data-hash>
+    <button type="button" class="tab" id="tab-problem" role="tab" aria-controls="panel-problem" aria-selected="true" tabindex="0">先找瓶颈</button>
+    <button type="button" class="tab" id="tab-directions" role="tab" aria-controls="panel-directions" aria-selected="false" tabindex="-1">优化方向</button>
+    <button type="button" class="tab" id="tab-methods" role="tab" aria-controls="panel-methods" aria-selected="false" tabindex="-1">优化手段</button>
+    <button type="button" class="tab" id="tab-browser" role="tab" aria-controls="panel-browser" aria-selected="false" tabindex="-1">浏览器与前端</button>
+    <button type="button" class="tab" id="tab-database" role="tab" aria-controls="panel-database" aria-selected="false" tabindex="-1">数据库优化</button>
+    <button type="button" class="tab" id="tab-distributed" role="tab" aria-controls="panel-distributed" aria-selected="false" tabindex="-1">分布式性能</button>
+    <button type="button" class="tab" id="tab-checklist" role="tab" aria-controls="panel-checklist" aria-selected="false" tabindex="-1">瓶颈清单</button>
+    <button type="button" class="tab" id="tab-mistakes" role="tab" aria-controls="panel-mistakes" aria-selected="false" tabindex="-1">常见错误</button>
+  </div>
 
-<div class="toc">
-  <h2>📖 目录</h2>
-  <ol>
-    <li><a href="#problem">先找瓶颈</a></li>
-    <li><a href="#directions">优化方向</a></li>
-    <li><a href="#methods">优化手段</a></li>
-    <li><a href="#browser">浏览器与前端</a></li>
-    <li><a href="#database">数据库优化</a></li>
-    <li><a href="#distributed">分布式性能</a></li>
-    <li><a href="#checklist">瓶颈清单</a></li>
-    <li><a href="#mistakes">常见错误</a></li>
-  </ol>
-</div>
-
-<section id="problem">
+  <section class="panel" id="panel-problem" role="tabpanel" aria-labelledby="tab-problem" tabindex="0">
 <h2>先找瓶颈</h2>
     <blockquote>
       <p>先要找出性能瓶颈！！</p>
@@ -172,7 +63,8 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
     </ol>
 
     <div class="table-wrap">
-      <table>
+      <table class="thin table-fixed">
+<colgroup><col style="width:30%"><col style="width:27%"><col style="width:43%"></colgroup>
         <thead>
           <tr><th>观察到的信号</th><th>可能的瓶颈</th><th>下一步</th></tr>
         </thead>
@@ -191,19 +83,20 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
     <h3>性能不等于可扩展性</h3>
     <p>性能是当前负载下的效率；可扩展性是负载 / 数据增长时能否通过加资源保持性能。二者相关但不能互相替代：代码里有串行热点时，加机器可能不提升；而单机很快也不代表能承载十倍用户。扩展性问题的讨论见<a href="../storage-internal/fundamentals/problems/scalability.html">可扩展性</a>。</p>
 
-    <div class="info-box">
+    <div class="note">
       <p><strong>缺少 profiling / tracing / logging 本身就是瓶颈。</strong>原笔记在“Programming”中列出了这一点：没有可观测性，只能凭感觉优化；有数据之后，还要区分“某台机器慢”“偶发 GC”“下游 fan-out 尾延迟”“队列积累”这些完全不同的原因。</p>
       <p><strong>优化没有终点，也别用平均值自欺：</strong>一个服务的平均延迟 20ms、p99 500ms，用户感受到的往往是后者；如果请求还 fan-out 到 100 个服务，即使每个依赖 p99 只有 1% 的慢请求，整条请求碰到至少一个慢依赖的概率也会被放大。</p>
     </div>
-  
-</section>
-<section id="directions">
+  </section>
+
+  <section class="panel" id="panel-directions" role="tabpanel" aria-labelledby="tab-directions" tabindex="0" hidden>
 <h2>优化方向</h2>
     <h3>系统优化的三个方向</h3>
     <p>原笔记把优化方向分成：基于一般计算机原理 / 算法 / 架构的通用优化、数据库优化、基于应用程序的优化。它们的共同要求是：先针对瓶颈，不要为了“看起来高级”而改架构。</p>
 
     <div class="table-wrap">
-      <table>
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:36%"><col style="width:18%"><col style="width:30%"></colgroup>
         <thead>
           <tr><th>方向</th><th>典型做法</th><th>收益</th><th>代价 / 风险</th></tr>
         </thead>
@@ -235,19 +128,19 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
       <li><strong>依赖调用：</strong>DNS、RPC、TLS、授权、配置查询都可能阻塞在关键路径上；先看关键路径上的串行依赖，而不是只看本机 CPU。</li>
     </ul>
 
-    <div class="info-box">
+    <div class="note">
       <p><strong>层次顺序：</strong>先优化算法和关键路径，再考虑架构（缓存 / 队列 / 分片 / 副本），再调数据库和应用细节，最后才做低层微优化。反过来先上复杂架构，可能把问题藏得更深。</p>
       <p><strong>性能、成本、复杂度三角：</strong>原笔记在 denormalization 部分也强调，如果没有性能问题，通常不要为了“以防万一”引入冗余数据 / 异步 / 分片；优化同样有维护成本。</p>
     </div>
-  
-</section>
-<section id="methods">
+  </section>
+
+  <section class="panel" id="panel-methods" role="tabpanel" aria-labelledby="tab-methods" tabindex="0" hidden>
 <h2>优化手段</h2>
-    <h3>优化手段</h3>
-    <p>原笔记列出的常见手段是：cache / buffer / CDN、queue、批处理 + 异步、load balance、并行计算、replication、sharding。它们针对的瓶颈不同，不能互相替代。</p>
+        <p>原笔记列出的常见手段是：cache / buffer / CDN、queue、批处理 + 异步、load balance、并行计算、replication、sharding。它们针对的瓶颈不同，不能互相替代。</p>
 
     <div class="table-wrap">
-      <table>
+      <table class="thin table-fixed">
+<colgroup><col style="width:15%"><col style="width:17%"><col style="width:34%"><col style="width:34%"></colgroup>
         <thead>
           <tr><th>手段</th><th>主要针对</th><th>怎么做</th><th>代价 / 注意</th></tr>
         </thead>
@@ -279,16 +172,18 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
       <li><strong>重试要有上限：</strong>无上限重试、同步重试、超时层层叠加会导致重试风暴；用指数退避 + 抖动、熔断、请求预算和幂等。</li>
     </ul>
 
-    <div class="info-box">
+    <div class="note">
       <p><strong>不要一次加很多手段。</strong>先对瓶颈做一次单变量实验：加缓存、加副本、调批大小分别测；否则无法知道收益来自哪里，也容易掩盖新瓶颈。性能优化本质上是一个测量—改变—验证的循环。</p>
     </div>
-  
-</section>
-<section id="browser">
+  </section>
+
+  <section class="panel" id="panel-browser" role="tabpanel" aria-labelledby="tab-browser" tabindex="0" hidden>
 <h2>浏览器与前端</h2>
     <h3>浏览器侧的性能</h3>
-<img src="images/performance-browser-network.png" alt="原笔记的 Chrome DevTools Network 面板截图：显示 23 个请求、21.8 KB transferred，列表中可见来自多个域名的请求。">
-<div class="fig-cap">原《系统性能优化总结》图：Chrome DevTools 的 Network 面板，显示 23 个请求、21.8 KB transferred，列表中能看到多个域名的请求。原笔记用它说明浏览器对同域并发连接数的限制；这是历史截图，现代 HTTP/2 / HTTP/3 的连接复用会改变这一结论，见下文。</div>
+<figure class="fig">
+  <img src="images/performance-browser-network.png" alt="原笔记的 Chrome DevTools Network 面板截图：显示 23 个请求、21.8 KB transferred，列表中可见来自多个域名的请求。">
+  <figcaption>原《系统性能优化总结》图：Chrome DevTools 的 Network 面板，显示 23 个请求、21.8 KB transferred，列表中能看到多个域名的请求。原笔记用它说明浏览器对同域并发连接数的限制；这是历史截图，现代 HTTP/2 / HTTP/3 的连接复用会改变这一结论，见下文。</figcaption>
+</figure>
 
     <h3>原笔记的浏览器优化点</h3>
     <ul>
@@ -309,19 +204,19 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
       <li><strong>测量：</strong>Network / Performance 面板、LCP / INP / CLS 等指标；在生产环境用 RUM（真实用户监控）观测不同设备、网络和地域，而不是只看本地开发机。</li>
     </ul>
 
-    <div class="info-box">
+    <div class="note">
       <p><strong>历史截图要结合协议理解：</strong>图中把请求拆到多个域名，是 HTTP/1.1 时代的常见优化。今天如果使用 HTTP/2 / HTTP/3，盲目做域名分片可能得不偿失；但把静态内容放 CDN、使用缓存头、压缩资源、减少主线程长任务仍然有效。</p>
       <p><strong>浏览器缓存也是缓存：</strong>它和 CDN / Redis 一样有一致性问题——发布新版本要处理缓存失效、哈希文件名、CDN purge 和用户端缓存；不能只配置“长期缓存”却不做版本化。</p>
     </div>
-  
-</section>
-<section id="database">
+  </section>
+
+  <section class="panel" id="panel-database" role="tabpanel" aria-labelledby="tab-database" tabindex="0" hidden>
 <h2>数据库优化</h2>
-    <h3>数据库优化</h3>
-    <p>原笔记把数据库优化分成 SQL、数据库配置、数据模型、应用简化、反范式 / 聚合 / 预计算、多机（分表 / 分片 / 读写分离）和缓存。重点提醒是：<strong>没有性能问题，通常不要为了“可能更快”而做反范式 / 分布式改造</strong>。</p>
+        <p>原笔记把数据库优化分成 SQL、数据库配置、数据模型、应用简化、反范式 / 聚合 / 预计算、多机（分表 / 分片 / 读写分离）和缓存。重点提醒是：<strong>没有性能问题，通常不要为了“可能更快”而做反范式 / 分布式改造</strong>。</p>
 
     <div class="table-wrap">
-      <table>
+      <table class="thin table-fixed">
+<colgroup><col style="width:15%"><col style="width:38%"><col style="width:17%"><col style="width:30%"></colgroup>
         <thead>
           <tr><th>方向</th><th>常见手段</th><th>收益</th><th>代价 / 注意</th></tr>
         </thead>
@@ -358,20 +253,21 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
       <li>连接池大小与数据库容量匹配；连接过多会造成上下文切换 / 锁竞争，过少则排队；监控池等待。</li>
     </ul>
 
-    <div class="info-box">
+    <div class="note">
       <p><strong>反范式的代价：</strong>冗余字段 / 聚合表能减少 join，但会带来写放大、更新异常和一致性问题；如果源数据还在变化，必须同步更新冗余。原笔记说“没有性能问题通常不要做”，因为维护成本可能超过收益。</p>
       <p><strong>配置不是魔法：</strong>PostgreSQL 的性能手册（原笔记链接的是旧版本的 9.1 文档）强调要从查询、索引、内存、连接、WAL / checkpoint 等系统看问题；配置值依赖硬件、数据量和负载，不能直接复制别人的参数。</p>
     </div>
     <p>数据库优化与存储引擎、事务和复制密切相关：buffer pool / page cache / WAL 见<a href="../storage-internal/fundamentals/single-node/storage.html">单机存储</a>，事务 / 锁 / 隔离见<a href="../storage-internal/fundamentals/single-node/transactions.html">单机事务</a>，副本延迟见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>。</p>
-  
-</section>
-<section id="distributed">
+  </section>
+
+  <section class="panel" id="panel-distributed" role="tabpanel" aria-labelledby="tab-distributed" tabindex="0" hidden>
 <h2>分布式性能</h2>
-    <h3>分布式性能：延迟从哪里来</h3>
+    <h3>延迟从哪里来</h3>
     <p>单机性能主要看 CPU、内存、磁盘和连接；分布式系统还要加上网络 RTT、序列化、跨服务调用、协调协议、fan-out、排队和重试。端到端延迟可粗略拆成：服务处理时间 + 排队时间 + 网络时间 + 依赖调用时间 + 协调 / 复制时间；优化时要先知道哪一项最大。</p>
 
     <div class="table-wrap">
-      <table>
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:24%"><col style="width:38%"><col style="width:24%"></colgroup>
         <thead>
           <tr><th>来源</th><th>表现</th><th>缓解</th><th>代价 / 注意</th></tr>
         </thead>
@@ -407,16 +303,15 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
       <li><strong>局部性：</strong>跨 AZ / 跨地域会引入 RTT；尽量数据就近、读本地副本、按地域分区；同时理解一致性 / 容灾取舍。</li>
     </ul>
 
-    <div class="info-box">
+    <div class="note">
       <p><strong>分布式性能优化的优先级：</strong>先减少不必要的网络调用和 fan-out，再优化关键依赖的延迟 / 连接 / 批量，最后才考虑在容错协议上做微调。很多“性能问题”其实是慢依赖、重试、队列或锁造成的。</p>
       <p><strong>吞吐与延迟的取舍：</strong>批处理 / 异步 / 预计算提升吞吐但可能增加单次延迟或旧读；并行 / fan-out 降低平均等待但放大尾延迟；一致性 / 协调增加延迟但保证语义。要把这些取舍写进 SLO，而不是只看 QPS。</p>
     </div>
-  
-</section>
-<section id="checklist">
+  </section>
+
+  <section class="panel" id="panel-checklist" role="tabpanel" aria-labelledby="tab-checklist" tabindex="0" hidden>
 <h2>瓶颈清单</h2>
-    <h3>瓶颈清单</h3>
-    <p>下面是原笔记的瓶颈清单，按主题归类并做了必要的术语校正；它适合当作定位时的检查表，不是要求一次全部优化。先从测量出的瓶颈出发，再有针对性地逐项验证。</p>
+        <p>下面是原笔记的瓶颈清单，按主题归类并做了必要的术语校正；它适合当作定位时的检查表，不是要求一次全部优化。先从测量出的瓶颈出发，再有针对性地逐项验证。</p>
 
     <h4>数据库</h4>
     <ul>
@@ -506,15 +401,14 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
       <li>这些不是单次请求的运行时瓶颈，但会限制你能做的优化、验证速度和演进能力；缺少压测 / 预算同样会变成问题。</li>
     </ul>
 
-    <div class="info-box">
+    <div class="note">
       <p><strong>不要把清单当“全部检查项”：</strong>瓶颈清单是提示，不是保证。实际系统里最常见的是少数几个热点；先集中解决它们，再回到清单验证是否还有遗漏。</p>
     </div>
-  
-</section>
-<section id="mistakes">
+  </section>
+
+  <section class="panel" id="panel-mistakes" role="tabpanel" aria-labelledby="tab-mistakes" tabindex="0" hidden>
 <h2>常见错误</h2>
-    <h3>常见错误</h3>
-    <ul>
+        <ul>
       <li><strong>不测量就优化：</strong>凭直觉加缓存 / 加机器 / 改配置；可能优化了非关键路径，甚至引入新问题。</li>
       <li><strong>只看平均值：</strong>p99 / p999 由慢依赖、GC、队列和 fan-out 支配；平均值下降不一定用户体验变好。</li>
       <li><strong>把性能问题当可扩展性问题：</strong>加机器不能解决单线程 / 单 leader / 锁竞争 / 慢查询；扩容也不能替代算法和查询优化。</li>
@@ -537,17 +431,19 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
       <li><strong>把一次压测当结论：</strong>负载模型、数据分布、冷缓存、GC、网络、并发模式都影响结果；要持续测量并在生产验证。</li>
     </ul>
 
-    <div class="info-box">
+    <div class="note">
       <p><strong>一句话：</strong>先找瓶颈，再按“算法 / 架构 → 数据访问 → 缓存 / 队列 / 批量 → 依赖 / 协调”逐层优化；性能是当前负载下的效率，可扩展性是负载增长时的能力。每次优化都要验证延迟、吞吐、正确性、成本和可运维性。</p>
     </div>
-  
-</section>
+  </section>
 
-<div class="footer">
-<p>来源：《系统性能优化总结》（有道云笔记 · 链接所在目录）；1 张原图放在 <code>images/performance-browser-network.png</code>。</p>
+  <footer class="doc-foot">
+    <p>来源：《系统性能优化总结》（有道云笔记 · 链接所在目录）；1 张原图放在 <code>images/performance-browser-network.png</code>。</p>
+    
     <p>参考：<a href="https://www.postgresql.org/docs/current/performance-tips.html" target="_blank" rel="noopener">PostgreSQL: Performance Tips</a>、<a href="https://www.brendangregg.com/usemethod.html" target="_blank" rel="noopener">Brendan Gregg: The USE Method</a>、<a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching" target="_blank" rel="noopener">MDN: HTTP caching</a>、<a href="https://www.rfc-editor.org/rfc/rfc9113.html" target="_blank" rel="noopener">RFC 9113: HTTP/2</a>、<a href="https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf" target="_blank" rel="noopener">Scaling Memcache at Facebook</a>。</p>
   <p>延伸阅读：<a href="caching-and-messaging.html">缓存与消息队列选型</a> · <a href="traffic-management.html">流量治理</a> · <a href="high-availability.html">高可用</a></p>
-</div>
+  </footer>
 
+</main>
+<script src="../storage-internal/fundamentals/reader.js"></script>
 </body>
 </html>

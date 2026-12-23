@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>复制：副本、日志、quorum 与冲突处理 — 存储内核</title>
-<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../style.css?v=20261223">
 </head>
 <body>
 <main class="page">
@@ -52,7 +52,9 @@
 
     <h2>写什么时候算成功</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>方式</th><th>写路径</th><th>优点</th><th>代价 / 风险</th></tr>
         </thead>
@@ -67,7 +69,9 @@
 
     <h2>三种基本的复制模式</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:18%"><col style="width:20%"><col style="width:21%"><col style="width:27%"></colgroup>
+
         <thead>
           <tr><th>模式</th><th>谁接受写</th><th>优点</th><th>主要问题</th><th>例子</th></tr>
         </thead>
@@ -94,7 +98,9 @@
     <p>复制协议要把变更传到其他副本，并让它们以相同顺序应用。常见载体是有序日志：leader 追加日志，follower 按位置依次应用。日志里究竟记什么，是复制实现的关键区别。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>方式</th><th>传什么</th><th>优点</th><th>缺点 / 注意点</th></tr>
         </thead>
@@ -150,7 +156,9 @@
 
     <h2>leader 故障：切换的四个问题</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>问题</th><th>会发生什么</th><th>常见处理</th></tr>
         </thead>
@@ -289,7 +297,9 @@
 
     <h2>副本修复</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>机制</th><th>怎么做</th><th>优点</th><th>局限</th></tr>
         </thead>
@@ -333,7 +343,9 @@
 
     <h2>解决冲突的四种常见办法</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>办法</th><th>怎么做</th><th>优点</th><th>问题</th></tr>
         </thead>
@@ -378,7 +390,9 @@
   <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
     <h2>系统速览</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:18%"><col style="width:20%"><col style="width:21%"><col style="width:27%"></colgroup>
+
         <thead>
           <tr><th>系统</th><th>复制模式</th><th>写确认 / 一致性</th><th>冲突 / 失败处理</th><th>备注</th></tr>
         </thead>

@@ -18,9 +18,9 @@ description: 回忆本 repo 的项目级 memory（项目背景 + 以前讨论过
 
 ## 怎么读
 
-1. 先读 `CONTEXT.md` 了解项目背景。
+1. 先读 `AGENTS.md` 了解项目背景。
 2. 匹配到某 task 后，读 `docs-for-ai/<slug>/index.md` 定位资料 → `background.md`（回忆需求 + 决策 log）→ `status.md`（当前状态）。
-3. 未匹配到具体 task 时，只读 `CONTEXT.md`。
+3. 未匹配到具体 task 时，只读 `AGENTS.md` 的项目背景。
 
 ## 怎么写
 

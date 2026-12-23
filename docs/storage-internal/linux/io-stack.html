@@ -104,6 +104,14 @@ blockquote p{margin:0}
   .page{padding:1.4rem 1.1rem 3.5rem}
   .refs{flex-direction:column;gap:.35rem}
 }
+
+.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+th{background:var(--panel)}
+th + th, td + td { border-left: 1px solid var(--rule); padding-left: .75rem; }
+.table-fixed { table-layout: fixed; min-width: 720px; }
+.table-fixed th, .table-fixed td { overflow-wrap: anywhere; }
+.table-fixed td:first-child { white-space: normal; }
+
 </style>
 </head>
 <body>
@@ -166,7 +174,10 @@ blockquote p{margin:0}
       </ol>
 
       <h2>不同层次的概念</h2>
-      <table>
+      <div class="table-wrap">
+<table class="table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>概念</th><th>归属</th><th>说明</th></tr>
         </thead>
@@ -177,6 +188,7 @@ blockquote p{margin:0}
           <tr><td>段</td><td>块设备程序</td><td>块设备程序处理段。</td></tr>
         </tbody>
       </table>
+</div>
     </section>
 
     <section class="panel" id="panel-fs" role="tabpanel" aria-labelledby="tab-fs" tabindex="0" hidden>
@@ -188,7 +200,10 @@ blockquote p{margin:0}
       <p>扇区是最小寻址单元，一般一个扇区 512 字节，也有 4096 的。</p>
 
       <h2>块管理</h2>
-      <table>
+      <div class="table-wrap">
+<table class="table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>方式</th><th>做法</th><th>优点</th><th>代价</th></tr>
         </thead>
@@ -213,6 +228,7 @@ blockquote p{margin:0}
           </tr>
         </tbody>
       </table>
+</div>
     </section>
 
     <section class="panel" id="panel-java" role="tabpanel" aria-labelledby="tab-java" tabindex="0" hidden>
@@ -226,7 +242,10 @@ blockquote p{margin:0}
 
       <h2>Linux 还有哪些 IO</h2>
       <p>Java IO model 的三行对应 Linux 的这些 I/O 能力：</p>
-      <table class="tight">
+      <div class="table-wrap">
+<table class="tight table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>Java 模型</th><th>Linux 侧对应</th><th>怎么做</th></tr>
         </thead>
@@ -236,6 +255,7 @@ blockquote p{margin:0}
           <tr><td>AIO · Asynchronous IO</td><td>异步 I/O</td><td>提交请求后立即返回，完成后通知；Linux 上有 POSIX AIO（aio(7)）、libaio 与 io_uring。</td></tr>
         </tbody>
       </table>
+</div>
       <p>除此之外，Linux 还有这几种 I/O 方式：</p>
       <ul class="plain">
         <li><strong>缓冲 I/O 与直接 I/O</strong>：是否经过 page cache；O_DIRECT 绕过 page cache。</li>
@@ -271,7 +291,10 @@ blockquote p{margin:0}
         <figcaption>原稿图：内核缓冲区与用户缓冲区。read 把内核缓冲区的内容拷到用户缓冲区，write 反过来。</figcaption>
       </figure>
 
-      <table class="tight">
+      <div class="table-wrap">
+<table class="tight table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>模型</th><th>等数据</th><th>拷贝数据</th><th>典型 API / 要点</th></tr>
         </thead>
@@ -283,6 +306,7 @@ blockquote p{margin:0}
           <tr><td>异步 I/O</td><td>提交后立即返回</td><td>内核完成准备和拷贝，完成后通知</td><td>aio(7) / libaio、io_uring</td></tr>
         </tbody>
       </table>
+</div>
 
       <ul class="plain">
         <li><strong>阻塞/非阻塞</strong>：调用是否会等；<strong>同步/异步</strong>：数据拷贝由谁完成、完成时如何通知。两者是不同维度。</li>
@@ -403,7 +427,10 @@ blockquote p{margin:0}
         <figcaption>传统 read + write 与 sendfile + SG-DMA 的典型数据路径。这里的「拷贝」是内存搬运；零拷贝减少的是 CPU 拷贝，不一定是所有 DMA。</figcaption>
       </figure>
 
-      <table class="tight">
+      <div class="table-wrap">
+<table class="tight table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>路径</th><th>用户/内核切换（经典）</th><th>数据拷贝（经典）</th><th>说明</th></tr>
         </thead>
@@ -414,6 +441,7 @@ blockquote p{margin:0}
           <tr><td>sendfile + SG-DMA</td><td>2 次</td><td>2 次（2 DMA）</td><td>NIC 用 scatter-gather 直接取 page cache 的页</td></tr>
         </tbody>
       </table>
+</div>
 
       <p>表中是经典文件到 socket 发送路径的常见计数，不是固定定律；实际会随内核实现、协议、加密/校验、是否支持 SG-DMA 等情况变化。除 sendfile 外，Linux 还有 <code>splice()</code>（通过管道在 fd 之间传页引用）、<code>copy_file_range()</code> 和 io_uring 的零拷贝/固定缓冲区等接口。</p>
 

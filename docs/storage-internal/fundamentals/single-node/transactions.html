@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>单机事务：ACID、并发异常与隔离级别 — 存储内核</title>
-<link rel="stylesheet" href="../style.css?v=20261222">
+<link rel="stylesheet" href="../style.css?v=20261223">
 </head>
 <body>
 <main class="page">
@@ -38,7 +38,9 @@
     <p>ACID 是<strong>事务正确执行的四个要素</strong>，不是说“数据库本身支持 ACID”就完事了。原子性、隔离性、持久性由数据库 / 存储引擎提供，而一致性（C）主要是应用的责任。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>要素</th><th>含义</th><th>边界与常见误解</th></tr>
         </thead>
@@ -137,7 +139,9 @@
     </figure>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:15%"><col style="width:18%"><col style="width:19%"><col style="width:17%"><col style="width:31%"></colgroup>
+
         <thead>
           <tr><th>隔离级别</th><th>Dirty read</th><th>Non-repeatable read</th><th>Phantom read</th><th>典型实现 / 注意</th></tr>
         </thead>
@@ -159,7 +163,9 @@
 
     <h2>实现隔离的两种基本思路</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>思路</th><th>做法</th><th>优点</th><th>代价</th></tr>
         </thead>

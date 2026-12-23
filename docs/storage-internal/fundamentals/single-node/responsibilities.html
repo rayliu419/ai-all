@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>单机职责：强一致性、事务和持久化各由谁负责 — 存储内核</title>
-<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../style.css?v=20261223">
 </head>
 <body>
 <main class="page">
@@ -49,7 +49,9 @@
     </ol>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>环节</th><th>分布式层负责</th><th>单机层负责</th><th>单机缺席的后果</th></tr>
         </thead>
@@ -74,7 +76,9 @@
     <p>复制解决的是“有几份”，持久化解决的是“一份在崩溃 / 掉电之后还在”。两者经常一起出现，但概念不能混。一个节点在 fsync 前就回复成功，即使随后复制到其他节点，也可能因为多个节点都只写了内存 / 磁盘缓存而丢失；一个节点 fsync 了，也不代表整个集群已经有多个持久副本。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>目标</th><th>分布式层负责</th><th>单机层负责</th><th>常见坑</th></tr>
         </thead>
@@ -105,7 +109,9 @@
     <p>单机事务把“同一台机器上的多条记录 / 多个页”做成原子操作；分布式事务把这组本地事务再组织起来。前者是后者的积木，但后者不能靠简单的复制或重复调用得到。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>事务需求</th><th>分布式层负责</th><th>单机层负责</th><th>单机缺席的后果</th></tr>
         </thead>
@@ -134,7 +140,9 @@
   <section class="panel" id="panel-other" role="tabpanel" aria-labelledby="tab-other" tabindex="0" hidden>
     <h2>分片、缓存、幂等：边界同样要画清</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>能力</th><th>分布式层负责</th><th>单机层负责</th><th>例子</th></tr>
         </thead>

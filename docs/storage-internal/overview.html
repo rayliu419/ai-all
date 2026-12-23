@@ -101,6 +101,13 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
   .dir-grid{grid-template-columns:1fr}
   .group{grid-template-columns:1fr;gap:.1rem}
 }
+
+.map-table th{background:var(--panel)}
+.map-table th + th, .map-table td + td { border-left: 1px solid var(--rule); padding-left: .75rem; }
+.map-table.table-fixed { table-layout: fixed; }
+.map-table.table-fixed th, .map-table.table-fixed td { overflow-wrap: anywhere; }
+.map-table.table-fixed code { white-space: normal; overflow-wrap: anywhere; }
+
 </style>
 </head>
 <body>
@@ -211,7 +218,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
         <h2 class="sec-h">老笔记 → 新笔记</h2>
         <p class="sec-intro">按来源目录列出老笔记到新笔记的映射；不迁的也保留，便于核对 56 篇盘点。来源清单与 note id 见 <code>docs-for-ai/storage-internal/scripts/notes-manifest.json</code>。</p>
         <div class="table-wrap">
-          <table class="map-table">
+          <table class="map-table table-fixed">
+<colgroup><col style="width:26%"><col style="width:40%"><col style="width:8%"><col style="width:26%"></colgroup>
+
             <thead>
               <tr><th>原笔记</th><th>新笔记</th><th>状态</th><th>说明</th></tr>
             </thead>

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>可扩展性：Scale Cube、分片与自动扩缩容 — 存储内核</title>
-<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../style.css?v=20261223">
 </head>
 <body>
 <main class="page">
@@ -51,7 +51,9 @@
       <figcaption>原《scalability专题》图：Scale Cube。X 轴通过克隆实例扩展；Y 轴按功能拆分（微服务）；Z 轴按数据分区。三个轴可以组合，不是三选一。</figcaption>
     </figure>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>轴</th><th>做什么</th><th>解决什么</th><th>前提 / 限制</th></tr>
         </thead>
@@ -66,7 +68,9 @@
 
     <h2>一个系统里，什么最难扩</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>组成部分</th><th>是否有状态</th><th>典型扩展方式</th><th>常见瓶颈</th></tr>
         </thead>
@@ -90,7 +94,9 @@
     <h2>无状态是 X 轴的前提</h2>
     <p>无状态服务不在实例本地保存“只有这台机器才有的请求状态”：任何实例都能处理任何请求，所以可以克隆很多份，用负载均衡分摊。原笔记把 web 服务器和计算归为这一类：加机器资源 + 服务发现 + routing 就可以扩展。</p>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>状态</th><th>处理方式</th><th>后果</th></tr>
         </thead>
@@ -141,7 +147,9 @@
 
     <h2>分片与复制分别扩展什么</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>机制</th><th>扩展什么</th><th>不解决什么</th><th>主要代价</th></tr>
         </thead>
@@ -186,7 +194,9 @@
 
     <h2>无状态与有状态的 auto-scale</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>层</th><th>扩缩容方式</th><th>难点</th></tr>
         </thead>
@@ -202,7 +212,9 @@
 
     <h2>数据扩容的两种方法</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>方法</th><th>做法</th><th>收益</th><th>代价 / 风险</th></tr>
         </thead>
@@ -241,7 +253,9 @@
 
     <h2>常见多集群形态</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:18%"><col style="width:20%"><col style="width:21%"><col style="width:27%"></colgroup>
+
         <thead>
           <tr><th>形态</th><th>如何分区 / 路由</th><th>一致性</th><th>适合</th><th>代价</th></tr>
         </thead>
@@ -273,7 +287,9 @@
   <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
     <h2>系统 / 组件速览</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>系统 / 组件</th><th>主要扩展轴</th><th>机制</th><th>瓶颈 / 注意</th></tr>
         </thead>

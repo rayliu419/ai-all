@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>一致性与共识：模型、共识协议与最终一致性 — 存储内核</title>
-<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../style.css?v=20261223">
 </head>
 <body>
 <main class="page">
@@ -91,7 +91,9 @@
     <h2>几个模型分别保证什么</h2>
     <p>原笔记从“数据中心角度”给出的强弱顺序是：最终一致性 → 因果一致性 → 顺序一致性 → 线性一致性 → 严格一致性；最终一致性是最弱的一类。下表按强到弱展开，最终一致性在后面的 tab 再展开其收敛和冲突语义。</p>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>模型</th><th>保证</th><th>代价 / 注意点</th></tr>
         </thead>
@@ -123,7 +125,9 @@
     <p>原笔记有一个判断：从数据中心角度定义的一致性（线性一致、因果一致等）很重要，但<strong>从用户角度看的一致性往往更贴近应用</strong>，因为它是应用直接依赖的行为。会话保证（client-centric guarantees）不会把系统变成线性一致，但能避免“用户刚写完却看不到自己的写”“时间倒退”这类明显错误。它们可以组合使用。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>保证</th><th>含义</th><th>典型问题 / 实现</th></tr>
         </thead>
@@ -160,7 +164,9 @@
     <h3>1. 异步拷贝：读请求落到落后的副本</h3>
     <p>主节点接受写并确认后，复制可能还没完成。此时读请求如果被主节点或不同从节点处理，可能看到旧值。原笔记列的三种典型现象：</p>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>场景</th><th>现象</th><th>常见解决</th></tr>
         </thead>
@@ -212,7 +218,9 @@
 
     <h2>常见共识 / 复制协议</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>协议</th><th>核心思路</th><th>说明</th></tr>
         </thead>
@@ -249,7 +257,9 @@
 
     <h2>典型场景</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>场景</th><th>为什么会不一致</th><th>怎么收敛</th></tr>
         </thead>
@@ -293,7 +303,9 @@
 
     <h2>两种实现形态</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:24%"><col style="width:38%"><col style="width:38%"></colgroup>
+
         <thead>
           <tr><th></th><th>State-based（CvRDT）</th><th>Operation-based（CmRDT）</th></tr>
         </thead>
@@ -334,7 +346,9 @@
     <h2>一致性达到的几种方法</h2>
     <p>原笔记从实现路径角度归纳了几种常见做法；它们有交叉，不是互斥分类。关键差别是：写什么时候确认、故障时是否可能丢写，以及并发写如何排序 / 解决。</p>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>方法</th><th>写 / 复制路径</th><th>一致性 / 可用性</th><th>例子与原笔记的要点</th></tr>
         </thead>
@@ -352,7 +366,9 @@
     <h2>系统速览</h2>
     <p>第 2 层只做 high level 对照：看系统提供哪种一致性 / 共识，以及它为此付出什么协调成本；系统实现留到第 3 层。</p>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>系统</th><th>一致性 / 共识</th><th>机制</th><th>注意点</th></tr>
         </thead>

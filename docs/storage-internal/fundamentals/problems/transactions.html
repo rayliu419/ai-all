@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>分布式事务：2PC、saga 与 outbox — 存储内核</title>
-<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../style.css?v=20261223">
 </head>
 <body>
 <main class="page">
@@ -48,7 +48,9 @@
 
     <h2>先拆开三个能力</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>能力</th><th>回答的问题</th><th>典型机制</th></tr>
         </thead>
@@ -90,7 +92,9 @@
 
     <h2>2PC 的故障模型</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>故障位置</th><th>后果</th><th>处理</th></tr>
         </thead>
@@ -141,7 +145,9 @@
 
     <h2>编排方式</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>方式</th><th>谁决定下一步</th><th>优点</th><th>缺点</th></tr>
         </thead>
@@ -171,7 +177,9 @@
 
     <h2>saga 与 2PC 的取舍</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:24%"><col style="width:38%"><col style="width:38%"></colgroup>
+
         <thead>
           <tr><th></th><th>2PC</th><th>saga</th></tr>
         </thead>
@@ -216,7 +224,9 @@
 
     <h2>常见实现形态</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>形态</th><th>怎么做</th><th>注意点</th></tr>
         </thead>
@@ -258,13 +268,17 @@
     </ul>
 
     <h2>典型系统的事务层</h2>
-    <table class="thin">
+    <div class="table-wrap">
+    <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
       <tr><th>系统</th><th>原子提交 / 复制</th><th>隔离 / 一致性</th></tr>
       <tr><td>Spanner</td><td>每个 Paxos 组复制数据；跨组用 2PC</td><td>TrueTime + MVCC；外部一致性 / 可串行化事务</td></tr>
       <tr><td>CockroachDB</td><td>Raft 复制 range；事务记录协调跨 range 提交</td><td>默认可串行化；分布式事务和 MVCC</td></tr>
       <tr><td>TiDB</td><td>TiKV 用 Raft 复制 region；PD 调度；Percolator / 2PC 风格事务</td><td>快照隔离 / 读已提交（版本不同支持不同）；MVCC</td></tr>
       <tr><td>MySQL / PostgreSQL + XA</td><td>数据库支持 XA / prepared transaction；外部协调者做 2PC</td><td>本地隔离由各数据库提供；XA 本身不提供全局可串行化</td></tr>
     </table>
+    </div>
 
     <h2>2PC / saga / outbox 的隔离差异</h2>
     <ul class="plain">
@@ -282,7 +296,9 @@
   <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
     <h2>方案对照</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:18%"><col style="width:20%"><col style="width:21%"><col style="width:27%"></colgroup>
+
         <thead>
           <tr><th>方案 / 系统</th><th>原子性</th><th>隔离性</th><th>机制</th><th>适合 / 注意</th></tr>
         </thead>

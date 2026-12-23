@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>通用原理总览：单机的问题，分布式的问题 — 存储内核</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=20261223">
 </head>
 <body>
 <main class="page">
@@ -59,7 +59,9 @@
 
     <h2>单机要解决的，和分布式新增的</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:41%"><col style="width:41%"></colgroup>
+
         <thead>
           <tr><th>维度</th><th>单机存储要解决</th><th>分布式系统新增的问题</th></tr>
         </thead>
@@ -93,7 +95,9 @@
     <p class="section-intro">这部分按“问题”而不是按“系统”组织：先写清问题，再列不同方案和代价，最后用系统例子说明选择。同一个方案会出现在多个问题里（例如复制同时影响可用性、读吞吐和一致性），同一个问题也有多种方案。</p>
 
     <div class="table-wrap">
-      <table class="thin problem-map">
+      <table class="thin problem-map table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>问题</th><th>问题是什么</th><th>主要方案</th><th>代表系统 / 取舍</th></tr>
         </thead>
@@ -171,7 +175,9 @@
     <p class="section-intro">这张表只做 high level 对照：每个系统在路由、复制 / 一致性、事务 / 提交上选了什么，为什么。具体实现和教训留到第 3 层的系统案例。表中内容按公开资料核对，参考链接放在表后。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:18%"><col style="width:20%"><col style="width:21%"><col style="width:27%"></colgroup>
+
         <thead>
           <tr><th>系统</th><th>路由 / 分片</th><th>复制 / 一致性</th><th>事务 / 提交</th><th>存储引擎 / 为什么</th></tr>
         </thead>
@@ -265,7 +271,9 @@
     <p class="section-intro">分布式问题讲完，最后要回到单机：分布式层把多个单机组织起来，但最终的正确性仍要由每个单机兑现。下面用强一致性写一条时间线，说明“谁负责什么”。完整版见 <a href="single-node/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a>。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>环节</th><th>分布式层负责</th><th>单机层负责</th><th>单机缺席的后果</th></tr>
         </thead>
@@ -337,7 +345,9 @@
 
     <h2>七个主题的落点</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>主题</th><th>第 2 层落点</th><th>一句话</th></tr>
         </thead>
@@ -355,7 +365,9 @@
 
     <h2>旧笔记去向</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:30%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>原笔记</th><th>去向</th><th>合并方式</th></tr>
         </thead>

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Routing 与分区：数据放哪、请求去哪、加减节点怎么迁移 — 存储内核</title>
-<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="../style.css?v=20261223">
 </head>
 <body>
 <main class="page">
@@ -92,7 +92,9 @@
     <p>两者可以融合：用“分区键 + 排序键”的复合键设计，先按 partition key 的哈希确定分区，再在分区内按 sort key 有序存放和范围查询，例如 DynamoDB；在主键相同的情况下，可以快速做 range 查询。Cassandra 的 partition key + clustering columns 也是同一思路；HBase / TiKV 则在 rowkey 设计里加入哈希前缀来打散顺序写入。</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>方案</th><th>怎么分</th><th>适合</th><th>主要代价</th></tr>
         </thead>
@@ -114,7 +116,9 @@
     <p>分区按主键（或分区键）进行，但应用经常按非主键字段查询。二级索引在分区后有两种组织方式，读写代价正好相反：</p>
 
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:24%"><col style="width:38%"><col style="width:38%"></colgroup>
+
         <thead>
           <tr><th></th><th>本地索引（local index）</th><th>全局索引（global index）</th></tr>
         </thead>
@@ -154,7 +158,9 @@
 
     <h2>常见重平衡策略</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:27%"><col style="width:25%"><col style="width:32%"></colgroup>
+
         <thead>
           <tr><th>策略</th><th>做法</th><th>例子</th><th>优点 / 代价</th></tr>
         </thead>
@@ -203,7 +209,9 @@
 
     <h2>路由信息从哪里来</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>方式</th><th>代表系统</th><th>特点</th></tr>
         </thead>
@@ -243,7 +251,9 @@
 
     <h2>处理热点的手段</h2>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:32%"><col style="width:50%"></colgroup>
+
         <thead>
           <tr><th>手段</th><th>做法</th><th>代价 / 注意点</th></tr>
         </thead>
@@ -281,7 +291,9 @@
     <h2>系统速览</h2>
     <p>第 2 层只做 high level 对照：看每个系统把“分区单位、分区规则、重平衡、路由与元数据”选成了什么；具体实现和取舍留到第 3 层案例。</p>
     <div class="table-wrap">
-      <table class="thin">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:18%"><col style="width:20%"><col style="width:21%"><col style="width:27%"></colgroup>
+
         <thead>
           <tr><th>系统</th><th>分区单位</th><th>分区规则</th><th>重平衡</th><th>路由 / 元数据</th></tr>
         </thead>
