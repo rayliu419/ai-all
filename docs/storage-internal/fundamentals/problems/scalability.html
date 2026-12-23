@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>可扩展性：Scale Cube、分片与自动扩缩容 — 存储内核</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../overview.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>分布式问题</span>
+    </nav>
+    <h1>可扩展性</h1>
+    <p class="lede">Scalability 问的是：当用户、请求、数据量增长时，能否通过增加机器和资源保持性能 / 吞吐，并且系统仍然可维护。它不是单点的性能优化，而是系统在负载增长下的结构问题。本文按“定义与 Scale Cube → 无状态扩展 → 有状态扩展 → 自动扩缩容 → 多集群 / cell → 系统选择”整理《scalability专题》。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEBa32490e9b979f5e3555d4a80af53495a/" target="_blank" rel="noopener"><span class="ref-title">scalability专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="可扩展性" data-hash>
+    <button type="button" class="tab" id="tab-cube" role="tab" aria-controls="panel-cube" aria-selected="true" tabindex="0">定义与 Scale Cube</button>
+    <button type="button" class="tab" id="tab-stateless" role="tab" aria-controls="panel-stateless" aria-selected="false" tabindex="-1">无状态扩展</button>
+    <button type="button" class="tab" id="tab-stateful" role="tab" aria-controls="panel-stateful" aria-selected="false" tabindex="-1">有状态扩展</button>
+    <button type="button" class="tab" id="tab-autoscale" role="tab" aria-controls="panel-autoscale" aria-selected="false" tabindex="-1">自动扩缩容</button>
+    <button type="button" class="tab" id="tab-multicluster" role="tab" aria-controls="panel-multicluster" aria-selected="false" tabindex="-1">多集群与 cell</button>
+    <button type="button" class="tab" id="tab-systems" role="tab" aria-controls="panel-systems" aria-selected="false" tabindex="-1">系统选择</button>
+    <button type="button" class="tab" id="tab-mistakes" role="tab" aria-controls="panel-mistakes" aria-selected="false" tabindex="-1">常见错误</button>
+  </div>
+
+  <section class="panel" id="panel-cube" role="tabpanel" aria-labelledby="tab-cube" tabindex="0">
+    <h2>What is scalability</h2>
+    <p>原笔记的定义很直接：如果你构建了一个系统，只要增加计算机的数量，系统就能相应提高性能或者吞吐量；随着用户增加，系统仍然能保持性能来服务用户。这里的重点是“随负载增长仍能保持”，不是某一个峰值下的最快延迟。</p>
+    <ul class="plain">
+      <li><strong>性能（performance）：</strong>固定负载下延迟 / 吞吐有多好。</li>
+      <li><strong>可扩展性（scalability）：</strong>负载、数据量、用户数增长时，能否通过增加资源保持性能 / 吞吐。</li>
+      <li><strong>可用性（availability）：</strong>出故障时还能不能服务；复制、副本和故障切换既影响可用性，也会影响可扩展性的设计。</li>
+    </ul>
+    <p>原笔记还强调：可维护性也要有 scalability 的能力——<strong>operability、simplicity、evolvability</strong>。系统不仅能变大，还要能部署、升级、排障和演进；否则“能扩”也只是把复杂度推给运维。</p>
+
+    <h2>Scale Cube</h2>
+    <figure class="fig">
+      <img src="../../assets/scalability/01.png" alt="Scale Cube 图：X 轴是水平复制（一个实例扩展到多个实例），Y 轴是功能拆分（从单体到微服务），Z 轴是数据分区（从单个分区到多个分区）。">
+      <figcaption>原《scalability专题》图：Scale Cube。X 轴通过克隆实例扩展；Y 轴按功能拆分（微服务）；Z 轴按数据分区。三个轴可以组合，不是三选一。</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>轴</th><th>做什么</th><th>解决什么</th><th>前提 / 限制</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>X：水平复制（horizontal duplication）</td><td>运行多个相同实例，负载均衡把请求分给它们</td><td>无状态计算 / 服务的吞吐扩展；通常最容易</td><td>实例要无状态或状态外置；共享的 DB、缓存、队列、路由可能成为新瓶颈</td></tr>
+          <tr><td>Y：功能拆分（functional decomposition）</td><td>把单体按职责拆成多个服务 / 模块，各自独立扩展</td><td>复杂性、可维护性；让不同功能按自己的需求和节奏扩展</td><td>引入网络、分布式事务、服务发现、运维复杂度；不是所有拆分都能提升性能</td></tr>
+          <tr><td>Z：数据分区（data partitioning）</td><td>按 key / 客户 ID / 范围把数据分到多个分片，每个分片独立扩容</td><td>有状态数据的容量和读写扩展；最难的部分</td><td>需要分区算法、routing、重平衡、跨分片查询 / 事务；热点和迁移复杂</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>原笔记的划分是：X 主要解决无状态计算的 scalability；Y 解决“系统复杂了而要服务很大规模”的可维护性 scalability；Z 解决数据 partition 的问题，因为数据是有状态的，不能只靠加机器。实际系统常常组合：一个按功能拆分的服务，每个服务有多个克隆实例（X + Y），每个服务的数据再分片（Z），副本用于可用性、持久性和读扩展。</p>
+
+    <h2>一个系统里，什么最难扩</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>组成部分</th><th>是否有状态</th><th>典型扩展方式</th><th>常见瓶颈</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Web 服务器 / 无状态计算</td><td>通常无状态</td><td>加实例 + 负载均衡 + 服务发现 + routing</td><td>单点 LB / DNS、共享 DB、连接数、服务发现；不是“加机器就一定线性提升”</td></tr>
+          <tr><td>存储 / 数据库</td><td>有状态</td><td>sharding + replication；分片路由；重平衡</td><td>分区 / 路由、数据迁移、热点、跨分片事务、一致性；最难</td></tr>
+          <tr><td>有状态中间件（SQS、Kinesis 等）</td><td>有状态（由服务方管理）</td><td>shard / partition / 配额 / 层级扩展</td><td>分片 / 吞吐配额、消息顺序、积压、成本；应用扩容不等于中间件自动扩容</td></tr>
+          <tr><td>离线存储 / 离线计算</td><td>数据有状态，计算通常可并行</td><td>数据分区 + 计算并行；任务分片</td><td>数据倾斜、shuffle、长尾、存储吞吐</td></tr>
+          <tr><td>监控 / 可观测性</td><td>有状态的时间序列数据</td><td>分区 / 采样 / 保留策略 / 多级聚合</td><td>指标基数、采集和查询压力、存储成本</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>原笔记的结论：</strong>要做系统的“无限”可扩展性，核心是存储的可扩展性；存储扩展的核心又是 sharding 和 routing。无状态 compute 可以靠加机器 + 服务发现，但 storage 是 stateful，必须有分片和路由；而 routing / 元数据本身也可能成为瓶颈。</p>
+      <p><strong>Scalability 不是“无限”的承诺：</strong>任何系统都会遇到单点协调、全局路由、元数据、共享资源、网络、一致性等边界。目标是让增长路径清晰、瓶颈可定位、扩容代价可控，而不是声称没有上限。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-stateless" role="tabpanel" aria-labelledby="tab-stateless" tabindex="0" hidden>
+    <h2>无状态是 X 轴的前提</h2>
+    <p>无状态服务不在实例本地保存“只有这台机器才有的请求状态”：任何实例都能处理任何请求，所以可以克隆很多份，用负载均衡分摊。原笔记把 web 服务器和计算归为这一类：加机器资源 + 服务发现 + routing 就可以扩展。</p>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>状态</th><th>处理方式</th><th>后果</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Session / 登录态</td><td>放 Redis / DB；或者使用无状态 token（JWT 等）</td><td>应用实例可任意替换；但 session 存储成为新的有状态层，需要扩展和失效设计</td></tr>
+          <tr><td>上传文件 / 本地磁盘</td><td>对象存储 / 共享存储 / 数据库</td><td>避免请求绑定在某台机器；对象存储也要考虑读扩展与一致性</td></tr>
+          <tr><td>本地可变缓存</td><td>尽量只缓存可重建数据；或用版本 / 失效广播</td><td>否则不同实例看到不同值；扩缩容会加剧不一致</td></tr>
+          <tr><td>长连接 / WebSocket</td><td>连接层 LB、连接数规划；必要时按连接保持路由</td><td>连接状态使“完全无状态”变难；扩缩容要做连接迁移 / drain</td></tr>
+          <tr><td>幂等性</td><td>请求 ID、去重表、幂等 key</td><td>重试、扩容 / 故障切换时客户端可能重发；无幂等会产生重复副作用</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>扩展整条请求路径</h2>
+    <ol>
+      <li><strong>入口：</strong>DNS / anycast / L4 / L7 负载均衡把请求分给多个实例；入口层自身要高可用并可按需缩放。原笔记提到 K8s 具备服务发现 + routing 的能力。</li>
+      <li><strong>实例：</strong>无状态服务实例 + 就绪 / 存活探针；支持优雅下线、连接 drain、健康检查；根据指标扩缩容。</li>
+      <li><strong>共享依赖：</strong>数据库、Redis、消息队列、认证 / 配置中心必须各自可扩展或有容量上限；否则前端实例再多也会堵在这里。</li>
+      <li><strong>异步化：</strong>把非关键 / 慢路径放到队列，计算 worker 无状态、可水平扩展；队列本身要支持分区和背压。</li>
+      <li><strong>缓存：</strong>读多场景用缓存 / CDN 减少源端压力，但缓存一致性另有代价（见<a href="../../../system-design/caching-and-messaging.html">缓存</a>）。</li>
+    </ol>
+
+    <h2>加实例不等于线性扩容</h2>
+    <ul class="plain">
+      <li><strong>集中式依赖：</strong>一个主库、一个 Redis 主节点、一个认证服务或一个外部 API 会成为瓶颈；扩展上游只把压力更快地推给它。</li>
+      <li><strong>连接和线程：</strong>每个实例都有自己的 DB 连接池；实例翻倍，总连接数也翻倍，可能打满数据库的 max_connections。需要连接池、代理或限流。</li>
+      <li><strong>缓存与冷启动：</strong>新实例本地缓存为空、JIT 未预热，刚上线时延迟高；扩容速度和预热流程会影响实际收益。</li>
+      <li><strong>队列 / 事件：</strong>消费者增加但分区数固定、顺序要求、消息大小、单 key 热点都会限制并行度。</li>
+      <li><strong>服务发现与路由：</strong>大量实例的动态注册、健康检查、配置更新本身需要扩展；路由表缓存过期也会影响请求。</li>
+      <li><strong>背压和过载保护：</strong>无状态实例可以多，但过载会导致重试风暴；需要限流、熔断、队列上限、负载脱落和优雅降级。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>无状态不是“没有状态”：</strong>只是把状态从进程里移走。Session 外部化到 Redis、上传文件放到对象存储、任务放到队列，依然新增了有状态的组件；要把这些组件的扩展、故障和一致性一起设计。</p>
+      <p><strong>X 轴与 Y 轴不是替代关系：</strong>拆微服务能降低单服务的复杂性和独立扩缩容，但系统整体会多出网络、服务发现、分布式事务和运维成本。原笔记把 Y 轴定位成“可维护性的 scalability”，而不是单纯的性能优化。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-stateful" role="tabpanel" aria-labelledby="tab-stateful" tabindex="0" hidden>
+    <h2>有状态数据为什么难</h2>
+    <p>数据是 stateful 的：不能简单地“再加一台机器”，因为已有数据不会自动出现在新机器上，请求也不一定知道该找哪台机器。原笔记指出：支持无限可扩展性最难的是存储——基本要靠 <strong>sharding + replication</strong>，同时还要解决服务发现 + routing。</p>
+    <ul class="plain">
+      <li><strong>容量 / 写入吞吐：</strong>单个节点 / 分片的磁盘和写入能力有上限；要把数据分到更多节点，才能让总容量和总写入吞吐继续增长。</li>
+      <li><strong>读扩展：</strong>可以加只读副本 / 缓存提高读吞吐，但写入仍受每个分片的 leader / quorum 限制；副本之间还有复制延迟和一致性。</li>
+      <li><strong>路由：</strong>每个 key 必须映射到分区，再到当前负责的节点；映射会随重平衡、故障、成员变更改变。</li>
+      <li><strong>数据迁移：</strong>扩容要把已有数据搬到新节点，同时继续服务；迁移会争抢网络、磁盘和 CPU，还可能产生新老副本的不一致。</li>
+    </ul>
+
+    <h2>分片与复制分别扩展什么</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>机制</th><th>扩展什么</th><th>不解决什么</th><th>主要代价</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Sharding（Z 轴）</td><td>数据容量、跨分片的聚合读写吞吐；让数据分布在更多节点</td><td>单分片热点、跨分片查询 / 事务、全局一致性；不自动提供高可用</td><td>分区算法、routing、重平衡、数据迁移、跨分片操作</td></tr>
+          <tr><td>Replication（副本）</td><td>数据安全 / 可用性、读扩展（只读副本 / 本地读）；多副本可以承受节点故障</td><td>写吞吐通常不会随副本数线性增加；单个分片 leader / quorum 仍可能瓶颈</td><td>写放大、网络、存储、复制延迟、冲突和/或选主</td></tr>
+          <tr><td>Cache（缓存）</td><td>热点读的延迟和读吞吐，减少源端负载</td><td>不增加源数据的写入能力，也不提供主数据持久化</td><td>不一致、失效、穿透 / 击穿 / 雪崩（见<a href="../../../system-design/caching-and-messaging.html">缓存</a>）</td></tr>
+          <tr><td>Multi-cluster / cell</td><td>突破单集群规模、降低故障影响范围、支持地域 / 租户隔离</td><td>全局一致性、跨集群查询 / 事务，跨集群路由</td><td>运维、复制、成本、跨集群延迟和一致性</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>原笔记的说法是：无限扩展的 replication 问题没有 sharding 那么难，复制主要是为了数据安全；性能扩展主要还是靠把数据 sharding 到足够多的节点。更准确的理解是：复制同时给可用性、持久性和读扩展带来收益，但不应把“加副本”当写扩展的主要手段；写路径仍要受每个分片的 leader / quorum 约束。</p>
+
+    <h2>动态扩容与重平衡</h2>
+    <ul class="plain">
+      <li><strong>分区数 vs 节点数：</strong>把逻辑分区数设得远大于节点数（如 vnode、hash slot、range / region），加节点时只迁移一部分分区，避免全部数据重洗牌。</li>
+      <li><strong>分区算法：</strong>范围分区、哈希分区、一致性哈希、hash slot、range split 等，决定迁移量和热点；详见<a href="routing-and-partitioning.html">Routing 与分区</a>。</li>
+      <li><strong>新节点上线：</strong>先让新节点加入成员、追赶快照 / 日志 / 数据；确认数据完整和健康后再承担读写；不要让空节点直接参与 quorum 或接大流量。</li>
+      <li><strong>迁移：</strong>把分区所有权从一个节点转移到另一个节点；迁移期间需要追踪变更（日志 / 快照）、双写 / 追赶、校验，然后切换 routing。</li>
+      <li><strong>旧节点下线：</strong>先迁走 leader / 数据，确保剩余副本满足 quorum 和副本因子，再移除成员。</li>
+      <li><strong>路由更新：</strong>分区 → 节点的映射要通知客户端 / 路由层；旧映射要能重定向或重试（见<a href="membership-and-failure.html">成员与故障检测</a>）。</li>
+    </ul>
+
+    <h2>Routing 本身也要扩展</h2>
+    <p>原笔记指出一个常被忽略的点：扩容后每个节点数据变少、性能提高，但 routing 收到的请求不会自动减少；如果所有 key → 节点的查询都经过一个中间节点，这个查询节点可能成为新瓶颈。要查“数据在哪个节点”，需要元数据服务 / 路由层；它可能成为单点或热点。</p>
+    <ul class="plain">
+      <li><strong>客户端缓存路由：</strong>客户端保存分区 → 节点映射，减少对中心路由的请求；映射变化时通过推送 / 定期刷新 / 重定向更新。原笔记认为这是解决 routing 扩展的重要方式。</li>
+      <li><strong>路由层 / 代理：</strong>独立的 routing tier 可以无状态扩展，但它的映射来源必须有权威版本（gossip / 协调服务 / 控制面）。</li>
+      <li><strong>元数据分区：</strong>把分区映射本身也分片 / 分层（例如 region 路由表），避免一个全局目录处理所有查询。</li>
+      <li><strong>缓存路由的代价：</strong>旧映射会导致请求发错节点；客户端需要重试、重定向、刷新和退避，不能静默发到错误分区。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>存储扩展会牵动一致性：</strong>加副本、跨节点复制、跨分片事务都会引入新的延迟 / 一致性 / 冲突问题。分片本身不解决一致性；如果跨分片写入需要原子性，就进入<a href="transactions.html">分布式事务</a>的领域。副本变多也不等于线性一致，见<a href="replication.html">复制</a>和<a href="consistency-and-consensus.html">一致性与共识</a>。</p>
+      <p><strong>离线存储 / 计算与在线存储类似：</strong>原笔记认为离线存储和计算的核心仍是存储的 sharding；区别在计算可以并行、数据可以批量移动，但数据倾斜、shuffle 和长尾同样会限制扩展。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-autoscale" role="tabpanel" aria-labelledby="tab-autoscale" tabindex="0" hidden>
+    <h2>Auto-scale 不只是“加机器”</h2>
+    <p>原笔记的提醒很关键：为了支持扩展，需要存储的 auto-scale，但<strong>整个系统的 auto-scale 必须从设计上解决</strong>；存储的 auto-scale 不代表整个系统就能 auto-scale。负载突发时，系统可能卡在数据库、缓存、消息队列、外部依赖或连接数上，而不是计算实例数上。</p>
+
+    <h2>无状态与有状态的 auto-scale</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>层</th><th>扩缩容方式</th><th>难点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>无状态计算</td><td>根据 CPU / QPS / 队列长度 / 并发度增加或减少实例；K8s HPA 等</td><td>冷启动、镜像拉取、依赖连接数、健康检查、缩容时连接迁移 / drain；指标滞后</td></tr>
+          <tr><td>有状态存储</td><td>增加分区 / 副本；重平衡；改变副本因子；调整每节点数据量</td><td>不能停机、数据迁移与在线流量争抢资源、性能可能暂时下降、需要更新路由和成员；迁移失败回滚</td></tr>
+          <tr><td>有状态中间件</td><td>增加 shard / partition / 配额 / 按需模式；例如 SQS、Kinesis、DynamoDB</td><td>配额和分片数、顺序语义、扩容生效时间、成本；应用的 scale 不会自动让中间件 scale</td></tr>
+          <tr><td>离线 / 批处理</td><td>增加 worker / 分区；调度队列</td><td>数据倾斜、shuffle、任务重调度、提交作业的控制面本身也可能成为瓶颈</td></tr>
+          <tr><td>监控 / 日志</td><td>采样、聚合、分区、保留策略</td><td>指标基数、写入和查询放大、成本；监控系统自身也可能被流量打垮</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>数据扩容的两种方法</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>方法</th><th>做法</th><th>收益</th><th>代价 / 风险</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>加副本 / 更多副本节点</td><td>数据分布不变，在更多节点上增加副本 / 只读副本</td><td>读吞吐、可用性提高；不需要迁移原有数据</td><td>写路径可能更重（复制 / 确认）；复制延迟和冲突；写吞吐不一定提升；副本数有上限</td></tr>
+          <tr><td>加节点 + 重分片</td><td>增加节点，把每个节点上原有的数据切小 / 迁移到新节点，重新分布</td><td>每个节点的数据量和负载下降，读 / 写吞吐都可能提高</td><td>需要 rebalance、数据迁移、更新 routing；迁移与在线读写冲突；可能暂时降性能</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>原笔记把这件事类比成 GIM 的 ingestion / migration：ingestion 是系统不停机接受的在线读写，migration 是 rebalance 产生的数据读写；两者会争抢资源。扩容期间要限速、分批、观察延迟和副本状态，不能把迁移当成免费操作。</p>
+
+    <h2>Auto-scale 的控制流程</h2>
+    <ol>
+      <li><strong>选指标：</strong>不要只看 CPU；用 RPS、并发、P99 延迟、队列长度、DB 连接数、存储容量、IOPS、复制延迟、分区大小等与瓶颈相关的指标。</li>
+      <li><strong>决定扩缩：</strong>按目标值 + 滞后 / 平滑（避免抖动）；考虑冷启动与预热时间；缩容要更保守，避免“刚缩又扩”。</li>
+      <li><strong>执行：</strong>新增实例先就绪再接收流量；缩容先 drain / 转移 leader / 排空分区；通知负载均衡和服务发现。</li>
+      <li><strong>数据面：</strong>对存储要做分区迁移 / 副本补齐 / routing 更新；迁移时保留源和目标，校验后切换。</li>
+      <li><strong>保护与回退：</strong>如果扩容期间延迟 / 错误上升，暂停迁移或回退；有容量下限 / 上限、最大迁移速率和人工开关。</li>
+      <li><strong>观测：</strong>记录扩容耗时、迁移量、回源压力、副本延迟、失败次数、成本；把扩容本身纳入 SLO 和压测。</li>
+    </ol>
+
+    <div class="note">
+      <p><strong>扩容前先确认瓶颈：</strong>如果瓶颈是单个 leader、单个热点分区、慢查询或锁，增加实例不会解决；反而可能把更多连接和重试打向瓶颈。Scaling 与 performance 是相邻但不同的问题：前者问“加资源能否扩展”，后者问“当前这个资源为什么慢 / 怎么优化”。</p>
+      <p><strong>缩容与再平衡：</strong>减少节点通常比扩容更危险：要迁走数据和 leader、满足副本因子 / quorum、处理正在进行的请求；不能因为 CPU 低就直接删除节点。状态转移本身也可能触发第二次流量 / 迁移。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-multicluster" role="tabpanel" aria-labelledby="tab-multicluster" tabindex="0" hidden>
+    <h2>为什么用多个存储集群</h2>
+    <p>原笔记在“使用多个存储集群”里举了两个例子：</p>
+    <ul class="plain">
+      <li><strong>MySQL 中间件</strong>支持访问多个 MySQL 集群；应用通过中间件按 key / 业务路由到集群。</li>
+      <li><strong>Kafka、Redis</strong>把数据打散后再分 Primary / Slave；这里的 Primary / Slave 是从<strong>数据维度</strong>定义的——每个分区 / 槽 / 数据分片有自己的主从集合，而不是按整个节点粗暴划分。</li>
+    </ul>
+    <p>多集群不只是“把单集群复制几份”，它通常是为了突破单集群的容量 / 吞吐上限，或实现地域、租户和故障域隔离。代价是引入全局路由、跨集群复制、跨集群查询 / 事务和更多运维对象。</p>
+
+    <h2>常见多集群形态</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>形态</th><th>如何分区 / 路由</th><th>一致性</th><th>适合</th><th>代价</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>分片集群（sharded clusters）</td><td>应用 / 中间件按 key 或租户路由到不同集群</td><td>每个集群本地一致；跨集群通常无全局事务</td><td>单集群容量 / 写入吞吐到上限；业务按 key 可切分</td><td>跨集群查询 / 事务、再平衡、路由元数据、数据迁移</td></tr>
+          <tr><td>Cell-based architecture</td><td>把用户 / 租户分到多个相对独立的 cell，每个 cell 有自己的计算和存储；入口按租户路由</td><td>cell 内强 / 局部一致；跨 cell 不做事务</td><td>限制故障影响范围（blast radius）；按租户隔离扩缩容</td><td>cell 间流量隔离、租户迁移、全局路由；热租户 / 大客户需要特殊处理</td></tr>
+          <tr><td>多区域 active-passive</td><td>主区域写，备区域异步 / 同步复制，故障时切换</td><td>取决于复制方式；异步可能丢写 / 旧读</td><td>容灾、地域合规</td><td>切换 / 回切、复制延迟、容量冗余（不能只按平均利用率买）</td></tr>
+          <tr><td>多区域 active-active</td><td>多个区域都接收写，区域间复制</td><td>多主冲突 / LWW / CRDT；全局一致成本高</td><td>全球低延迟写、区域故障继续服务</td><td>冲突解决、延迟、跨区域复制、读己之写 / 全局快照难</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>多集群的 routing 与数据层</h2>
+    <ul class="plain">
+      <li><strong>全局路由：</strong>入口需要知道租户 / key 属于哪个集群或 cell；可能用 DNS、全局 LB、客户端缓存的路由表或控制面元数据。</li>
+      <li><strong>路由不是单点：</strong>全局元数据、控制面、服务发现同样要扩展和高可用；客户端缓存映射可以降低中心路由压力，但过期映射需要重定向 / 重试。</li>
+      <li><strong>数据归属：</strong>每个 key 有确定的归属集群；迁移租户 / 集群需要数据复制、双读校验、切换路由和回滚方案。</li>
+      <li><strong>避免跨集群事务：</strong>跨集群原子提交会放大延迟和故障面；优先按租户 / key 把业务限制在一个集群 / cell 内，必要时用 saga / outbox（见<a href="transactions.html">分布式事务</a>）。</li>
+      <li><strong>一致性：</strong>多区域复制会重新引入复制延迟、冲突和本地读旧值的问题；见<a href="replication.html">复制</a>和<a href="consistency-and-consensus.html">一致性与共识</a>。</li>
+      <li><strong>运维与容量：</strong>集群数增加后，版本升级、证书、配置、监控、备份、容量规划和 quota 管理都要能按集群 / 租户自动化。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>Cell 与“无限扩展”：</strong>cell-based 架构用更多独立单元承载更多租户，单个 cell 的故障 / 升级不会影响所有用户；但全局入口和数据归属依然是必须扩展的组件，且跨 cell 查询 / 事务通常要避免。它解决的是 blast radius 和规模化运维，不是“所有操作都能跨 cell 线性扩展”。</p>
+      <p><strong>多集群与分片的边界：</strong>单集群内部也可以有分片（如 TiKV region、Redis slot、Kafka partition）；多集群是在更外层再做一次划分 / 隔离。不要把一个逻辑集群的分片和多个独立集群的路由混为一谈。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
+    <h2>系统 / 组件速览</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>系统 / 组件</th><th>主要扩展轴</th><th>机制</th><th>瓶颈 / 注意</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>无状态 Web / API 服务</td><td>X</td><td>负载均衡 + 多实例；K8s HPA / Deployment；session 外置</td><td>DB / 缓存 / 外部依赖、LB、连接数、冷启动；不是有实例就能线性扩</td></tr>
+          <tr><td>MySQL + 中间件 / 多集群</td><td>Z / 多集群</td><td>按 shard key / 业务分库分表；中间件路由；读写分离</td><td>跨分片 join / 查询 / 事务、重平衡、路由元数据、复制延迟</td></tr>
+          <tr><td>Elasticsearch</td><td>Z + 副本</td><td>索引按 primary shard 分片（主分片数建索引时确定），副本提供读 / 可用性；节点增加后 rebalance</td><td>主分片数固定 / split / shrink / reindex；shard 过多或过大、热点 shard、rebalance 流量</td></tr>
+          <tr><td>Kafka</td><td>Z + ISR 副本</td><td>topic 按 partition 分片；每个 partition 有 leader / followers；消费者按 partition 扩展</td><td>partition 数只能增加，不自动重分布旧消息；增加分区会改变默认 key→partition 映射；ISR 影响复制</td></tr>
+          <tr><td>Redis Cluster</td><td>Z + 副本</td><td>16384 个 hash slot 分片到主节点；每个主节点可带副本；槽可迁移</td><td>热 key / 热 slot、迁移时的重定向、客户端 slot map、故障切换丢写</td></tr>
+          <tr><td>Cassandra</td><td>Z + 多 DC 副本</td><td>partition key / vnode token 分片；可配复制因子和多 DC；gossip / repair</td><td>quorum 读写、LWW 冲突、repair、跨 DC、热点 token</td></tr>
+          <tr><td>DynamoDB</td><td>Z + 自适应分区</td><td>服务端按 partition key 自动分区 / 拆分，按需或 provisioned 容量；global tables 跨区域</td><td>分区键设计决定热点；每个分区 Multi-Paxos / 服务端管理；global tables 是异步复制 / 冲突解决</td></tr>
+          <tr><td>TiDB / TiKV</td><td>Z</td><td>Region 按 key 范围分片；Raft 复制；PD 调度 / 分裂 / 合并 / 负载均衡</td><td>跨 region 事务成本、协调 / 事务、PD 调度、热 region；见系统案例</td></tr>
+          <tr><td>HDFS</td><td>Z + 块副本</td><td>大文件切 block，DataNode pipeline 复制；NameNode 管理元数据</td><td>NameNode 元数据 / 内存 / 请求、小文件；HA 是另一套机制</td></tr>
+          <tr><td>SQS / Kinesis</td><td>中间件分片 / 配额</td><td>SQS 标准队列 / FIFO；Kinesis shard / 分区；按服务配额扩展</td><td>有状态中间件的吞吐上限、顺序、积压、成本；应用扩容不等于中间件自动扩容</td></tr>
+          <tr><td>CDN / 缓存</td><td>读扩展</td><td>边缘 / 内存副本；减少源站读</td><td>不增加写容量；失效、回源、源站仍是瓶颈；见<a href="../../../system-design/caching-and-messaging.html">缓存</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>怎么选：按瓶颈选轴</h2>
+    <ol>
+      <li><strong>先优化和测量：</strong>当前瓶颈是 CPU、I/O、锁、慢查询还是协调？不要用“加机器”掩盖单点性能问题。</li>
+      <li><strong>先 X 轴：</strong>把服务做成无状态 / 状态外置，再用负载均衡 + 多实例；这是成本最低的扩展路径。</li>
+      <li><strong>再 Y 轴：</strong>当系统复杂性、团队边界或不同功能的扩展需求出现时，按业务能力拆分服务；不要把微服务当成性能承诺。</li>
+      <li><strong>Z 轴是存储扩展的核心：</strong>有状态数据要分片；先设计好分片 key、分区 / token、路由、重平衡和跨分片查询 / 事务边界，再谈“扩容”。</li>
+      <li><strong>副本用于安全 / 可用性 / 读扩展：</strong>不要指望复制解决写吞吐；副本太多会增加写放大和一致性成本。</li>
+      <li><strong>Auto-scale 要覆盖全路径：</strong>计算、缓存、数据库连接、消息队列、存储、监控一起考虑；设置容量上下限、迁移速率和过载保护。</li>
+      <li><strong>多集群用于规模 / 隔离：</strong>当单集群 / 单地域不够，或需要故障隔离、地域 / 租户隔离时再上；先决定 cell / 分片 / 区域模型和全局路由。</li>
+      <li><strong>用一致性换扩展要明说：</strong>多副本、跨区域、缓存、多集群都会引入一致性 / 延迟取舍；不要让“可扩展”悄悄变成“旧读 / 冲突 / 不可串行化”。</li>
+    </ol>
+
+    <div class="note">
+      <p><strong>Scaling 与 performance：</strong>Scalability 是增长路径，performance 是当前负载下的效率。原笔记强调的“加机器”是前者；如果单机代码、查询、锁或数据模型有明显瓶颈，加更多机器可能只是把问题复制到更多节点。两者要一起做，先定位瓶颈再决定加哪一轴。</p>
+      <p><strong>可维护性也是 scalability：</strong>系统变大后，配置、发布、监控、故障切换、数据迁移、权限和成本都要能扩展；否则技术上是分布式，运维上仍然是单体。Operability / simplicity / evolvability 是原笔记的 scalable system 三要素。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-mistakes" role="tabpanel" aria-labelledby="tab-mistakes" tabindex="0" hidden>
+    <h2>常见错误</h2>
+    <ul class="plain">
+      <li><strong>“加机器就能扩”：</strong>有状态数据、单 leader、集中式协调、单库或共享路由会让新实例排队等待；先确认瓶颈所在层。</li>
+      <li><strong>把无状态服务写成有状态：</strong>Session、上传文件、本地可变缓存、WebSocket 状态留在进程里，扩缩容和故障切换就会出问题。</li>
+      <li><strong>把微服务当成自动扩展：</strong>Y 轴拆分解决复杂性和独立扩缩容，但增加网络、服务发现、分布式事务和运维复杂度；拆分本身不保证吞吐提升。</li>
+      <li><strong>指望副本扩展写：</strong>复制主要提高可用性 / 读扩展 / 数据安全；每个分片的写入仍受 leader / quorum 约束，副本越多写放大和一致性成本越高。</li>
+      <li><strong>只做 sharding，不做 routing / rebalance：</strong>新节点可能空载、旧节点继续热点；动态扩容需要成员变更、数据迁移、路由更新和安全切换。</li>
+      <li><strong>忽略 routing / 元数据瓶颈：</strong>所有 key 查询都打到一个路由节点，或元数据服务只有单点；扩容后瓶颈转移到路由层。</li>
+      <li><strong>分区 / shard key 选错：</strong>热点分区、倾斜；跨分片查询和事务变多；动态扩容也难以均衡。先按访问模式设计 key（见<a href="routing-and-partitioning.html">Routing 与分区</a>）。</li>
+      <li><strong>Auto-scale 只看 CPU：</strong>队列积压、延迟、连接数、存储和 IOPS 可能才是瓶颈；只扩 compute 可能导致数据库被打满。</li>
+      <li><strong>扩缩容没有预热 / drain：</strong>新实例冷启动、JIT / 缓存为空，缩容时连接和 leader 没迁走；抖动式扩缩容造成二次故障。</li>
+      <li><strong>把迁移当免费：</strong>rebalance 的 ingestion / migration 会争抢在线资源；不降速可能导致延迟上升、复制落后、再触发扩容，形成循环。</li>
+      <li><strong>忽略配额和硬限制：</strong>DB 连接数、文件描述符、端口、分区数量、Kafka partition 增加规则、DynamoDB 配额、SQS / Kinesis shard / 吞吐；这些先到顶，再大的集群也没用。</li>
+      <li><strong>扩容后不更新路由：</strong>新节点不可用、请求仍发旧节点；客户端缓存过期、leader / 成员变化要配套重试与重定向。</li>
+      <li><strong>多集群没有隔离模型：</strong>跨集群事务 / 查询 / 全局锁把多集群又变回一个耦合系统；先定义 cell / 租户 / 区域边界。</li>
+      <li><strong>“无限扩展”忽略一致性成本：</strong>跨区域复制、多主、缓存读取会引入延迟、冲突和旧读；扩展性目标和一致性 / 延迟目标要一起权衡。</li>
+      <li><strong>忽略监控自身的扩展：</strong>指标基数、日志量、追踪采样本身会随实例 / 租户增长；监控系统也可能成为下一个瓶颈。</li>
+      <li><strong>提前过度设计：</strong>为了“未来无限”引入过多微服务、分片和多集群，反而降低开发 / 运维效率；按实际增长曲线和 SLO 演进。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>一句话：</strong>X 轴克隆无状态服务，Y 轴拆分功能，Z 轴切分有状态数据；扩容的关键是让每一层都能扩展，包括 routing、元数据、监控和迁移流程。Storage 是难点，sharding + replication 是主工具，但复制、缓存和多集群都不是免费的。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《scalability专题》（有道云笔记 · 链接所在目录）；1 张原图放在 <code>assets/scalability/01.png</code>。</p>
+    <p>参考：<a href="https://microservices.io/articles/scalecube.html" target="_blank" rel="noopener">The Scale Cube</a>、<a href="https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/" target="_blank" rel="noopener">Kubernetes HPA</a>、<a href="https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_planning_network_topology_cell.html" target="_blank" rel="noopener">AWS: cell-based architecture</a>、<a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas.html" target="_blank" rel="noopener">SQS quotas</a>、<a href="https://docs.aws.amazon.com/streams/latest/dev/service-sizes-and-limits.html" target="_blank" rel="noopener">Kinesis limits</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html" target="_blank" rel="noopener">DynamoDB quotas</a>、<a href="https://www.elastic.co/docs/manage-data/data-store/index-basics" target="_blank" rel="noopener">Elasticsearch index basics</a>、<a href="https://kafka.apache.org/documentation/#design" target="_blank" rel="noopener">Kafka design</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/" target="_blank" rel="noopener">Redis Cluster spec</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/overview.html" target="_blank" rel="noopener">Cassandra architecture</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>、<a href="https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html" target="_blank" rel="noopener">HDFS design</a>。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

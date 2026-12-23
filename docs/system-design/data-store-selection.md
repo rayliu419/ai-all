@@ -1,6 +1,6 @@
 # 数据存储选型
 
-组件选型三篇之二：数据库怎么选。缓存见 [caching-and-messaging.md](./caching-and-messaging.md)，分析栈与数仓见 [data-processing-and-olap.md](./data-processing-and-olap.md)。
+组件选型三篇之二：数据库怎么选。缓存见 [caching-and-messaging.html](./caching-and-messaging.html)，分析栈与数仓见 [data-processing-and-olap.md](./data-processing-and-olap.md)。
 
 ## 1. 选型的九个考虑要点
 

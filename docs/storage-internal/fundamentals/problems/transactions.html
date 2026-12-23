@@ -247,6 +247,7 @@
   <section class="panel" id="panel-isolation" role="tabpanel" aria-labelledby="tab-isolation" tabindex="0" hidden>
     <h2>2PC 只解决“提交”，全局隔离是另一件事</h2>
     <p>分布式事务 = 跨节点的原子提交 + 跨节点的并发隔离。2PC 是原子提交协议，通常不提供全局隔离：各参与者在本地事务结束后释放自己的锁，跨节点的读写之间仍可能产生 write skew、读偏斜、不可重复读等问题。要提供可串行化，需要全局的并发控制。</p>
+    <p>原笔记的“分布式事务的并发”一节指向 Microservice Pattern 与 <em>Transaction Processing: Concepts and Techniques</em>；本页把这些内容拆到全局隔离、协调 / 提交和 saga / outbox 各节。核心是先确认需要哪一层：跨节点原子提交、跨节点并发隔离，还是失败后的可靠交付 / 补偿。</p>
 
     <h2>分布式隔离的实现方式</h2>
     <ul class="plain">
@@ -340,6 +341,7 @@
 
   <footer class="doc-foot">
     <p>来源：《事务与隔离总结》（有道云笔记 · 链接所在目录）；2PC / 2PL 的边界参考《一致性和共识专题》。《事务与隔离总结》的分布式事务原图放在 <code>assets/transactions/01.png</code>；其余 18 张图（事务异常、隔离级别、SQL Server 实验）归入<a href="../single-node/transactions.html">单机事务</a>篇。</p>
+    <p>原笔记列出的分布式事务并发参考：Microservice Pattern、Transaction Processing: Concepts and Techniques；本页的全局隔离、2PC、saga、outbox 各节分别展开相应问题。</p>
     <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://www.cs.cornell.edu/andru/cs711/2002fa/reading/sagas.pdf" target="_blank" rel="noopener">Sagas（Garcia-Molina &amp; Salem）</a>、<a href="https://microservices.io/patterns/data/saga.html" target="_blank" rel="noopener">Microservices.io: Saga</a>、<a href="https://microservices.io/patterns/data/transactional-outbox.html" target="_blank" rel="noopener">Microservices.io: Transactional outbox</a>、<a href="https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html" target="_blank" rel="noopener">Debezium outbox event router</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html" target="_blank" rel="noopener">DynamoDB Streams</a>、<a href="https://rocketmq.apache.org/docs/featureBehavior/04transactionmessage" target="_blank" rel="noopener">RocketMQ transactional messages</a>、<a href="https://www.postgresql.org/docs/current/sql-prepare-transaction.html" target="_blank" rel="noopener">PostgreSQL PREPARE TRANSACTION</a>、<a href="https://www.usenix.org/legacy/events/osdi10/tech/full_papers/Peng.pdf" target="_blank" rel="noopener">Percolator</a>、<a href="https://www.usenix.org/system/files/conference/osdi12/osdi12-final-16.pdf" target="_blank" rel="noopener">Spanner OSDI 2012</a>、<a href="https://www.cockroachlabs.com/docs/stable/architecture/overview.html" target="_blank" rel="noopener">CockroachDB architecture</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>。</p>
   </footer>
 

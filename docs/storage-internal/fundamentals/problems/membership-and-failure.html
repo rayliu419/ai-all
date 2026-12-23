@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>成员与故障检测：谁参与、谁活着、谁说了算 — 存储内核</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../overview.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>分布式问题</span>
+    </nav>
+    <h1>成员与故障检测</h1>
+    <p class="lede">复制、共识、分片和事务都默认一个前提：系统知道当前有哪些节点、谁还能服务、现在谁有决定权、事件按什么顺序发生。成员关系回答“谁在集群里”，故障检测回答“谁还活着”，租约和选主回答“谁说了算”，逻辑时钟回答“没有全局时钟时怎么表示先后”。本文按“问题 → 成员 → 故障 → 租约 → 时钟 → 系统选择”整理。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB1984624f04ddf495d71d543dd6ea4971/" target="_blank" rel="noopener"><span class="ref-title">基于单机构建分布式存储的范式</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB3c8837c26ad95bcdc4c3c25d3ae941c3/" target="_blank" rel="noopener"><span class="ref-title">replication专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/D28C3C1BBA184388A44FCA2D2BC14255/" target="_blank" rel="noopener"><span class="ref-title">一致性和共识专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="成员与故障检测" data-hash>
+    <button type="button" class="tab" id="tab-problem" role="tab" aria-controls="panel-problem" aria-selected="true" tabindex="0">问题与边界</button>
+    <button type="button" class="tab" id="tab-membership" role="tab" aria-controls="panel-membership" aria-selected="false" tabindex="-1">成员关系</button>
+    <button type="button" class="tab" id="tab-failure" role="tab" aria-controls="panel-failure" aria-selected="false" tabindex="-1">故障检测</button>
+    <button type="button" class="tab" id="tab-lease" role="tab" aria-controls="panel-lease" aria-selected="false" tabindex="-1">租约与脑裂</button>
+    <button type="button" class="tab" id="tab-clocks" role="tab" aria-controls="panel-clocks" aria-selected="false" tabindex="-1">逻辑时钟</button>
+    <button type="button" class="tab" id="tab-systems" role="tab" aria-controls="panel-systems" aria-selected="false" tabindex="-1">系统选择</button>
+    <button type="button" class="tab" id="tab-mistakes" role="tab" aria-controls="panel-mistakes" aria-selected="false" tabindex="-1">常见错误</button>
+  </div>
+
+  <section class="panel" id="panel-problem" role="tabpanel" aria-labelledby="tab-problem" tabindex="0">
+    <h2>控制面的四个问题</h2>
+    <p>分布式的复制、共识、分片和事务都依赖控制面的判断：集群里有哪些成员、谁还能服务、当前谁有决定权、事件怎样排序。这些判断通常不在每次读写的数据路径上，但一旦出错，数据面就会路由到错误节点、把多数派算错，或者出现两个 leader。</p>
+    <ul class="plain">
+      <li><strong>成员关系（membership）：</strong>谁在集群里，节点 ID、地址、角色、成员版本是什么；节点如何加入、退出、替换。</li>
+      <li><strong>故障检测：</strong>节点是慢、网络分区、进程崩溃还是重启；输出通常只是“怀疑”，不是绝对事实。</li>
+      <li><strong>选主 / 租约：</strong>现在谁有权做决定；租约是带时间期限的授权，配合 epoch / fencing 防止旧 leader 继续生效。</li>
+      <li><strong>时间与顺序：</strong>没有全局时钟时，怎样表示“谁先谁后”和“是否因果相关”；Lamport 时钟、版本向量、HLC、TrueTime。</li>
+    </ul>
+
+    <figure class="diagram">
+      <div class="diagram-scroll">
+        <svg viewBox="0 0 820 250" role="img" aria-label="控制面四个问题（成员关系、故障检测、租约与选主、时间与顺序）支撑数据面的复制、共识、路由和事务">
+          <defs>
+            <marker id="mfArrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+              <path d="M0,0 L7,3 L0,6 Z" fill="#A65A12"/>
+            </marker>
+          </defs>
+          <text x="20" y="24" font-size="13" fill="#171D18" font-family="'SF Mono',Menlo,monospace">控制面回答四个问题，数据面协议依赖这些答案</text>
+
+          <rect x="20" y="44" width="180" height="100" fill="#E3E8DE" stroke="#171D18"/>
+          <text x="30" y="66" font-size="12" fill="#171D18" font-weight="600">成员关系</text>
+          <text x="30" y="86" font-size="10" fill="#48544B">谁在集群里</text>
+          <text x="30" y="102" font-size="10" fill="#48544B">加入 / 退出 / 替换</text>
+          <text x="30" y="118" font-size="10" fill="#76837A">成员列表 + 版本 / epoch</text>
+
+          <rect x="220" y="44" width="180" height="100" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="230" y="66" font-size="12" fill="#171D18" font-weight="600">故障检测</text>
+          <text x="230" y="86" font-size="10" fill="#48544B">谁还活着</text>
+          <text x="230" y="102" font-size="10" fill="#48544B">心跳 / 超时 / gossip</text>
+          <text x="230" y="118" font-size="10" fill="#76837A">输出是“怀疑”，不是事实</text>
+
+          <rect x="420" y="44" width="180" height="100" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="430" y="66" font-size="12" fill="#171D18" font-weight="600">租约 / 选主</text>
+          <text x="430" y="86" font-size="10" fill="#48544B">谁现在有权</text>
+          <text x="430" y="102" font-size="10" fill="#48544B">leader / lease / term</text>
+          <text x="430" y="118" font-size="10" fill="#76837A">epoch / fencing 防旧主</text>
+
+          <rect x="620" y="44" width="180" height="100" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="630" y="66" font-size="12" fill="#171D18" font-weight="600">时间与顺序</text>
+          <text x="630" y="86" font-size="10" fill="#48544B">谁先谁后</text>
+          <text x="630" y="102" font-size="10" fill="#48544B">Lamport / HLC / TrueTime</text>
+          <text x="630" y="118" font-size="10" fill="#76837A">因果顺序 vs 实时顺序</text>
+
+          <path d="M 110 144 L 110 176" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#mfArrow)"/>
+          <path d="M 310 144 L 310 176" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#mfArrow)"/>
+          <path d="M 510 144 L 510 176" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#mfArrow)"/>
+          <path d="M 710 144 L 710 176" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#mfArrow)"/>
+
+          <rect x="20" y="178" width="780" height="54" fill="#EDF0E9" stroke="#C3CCC1"/>
+          <text x="32" y="200" font-size="12" fill="#171D18">数据面：复制 · 共识 · 路由 / 分片 · 事务</text>
+          <text x="32" y="219" font-size="10" fill="#48544B">成员 / 故障判断错误会直接影响 quorum 计算、选主、副本修复、请求路由和数据一致性。</text>
+        </svg>
+      </div>
+      <figcaption>成员、故障、租约和时钟是控制面的四个问题；它们不是数据面协议本身，但直接决定数据面协议的安全边界。</figcaption>
+    </figure>
+
+    <h2>为什么这几件事难</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>矛盾</th><th>表现</th><th>常见取舍</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>检测准确 vs 检测速度</td><td>完全异步的网络中，无法区分“节点慢”与“节点挂了”；超时短会误判，超时长会拖慢故障切换</td><td>把检测输出当作“怀疑”；用自适应超时 / 多次确认；安全动作依赖 quorum、term 和 fencing，而不是单一检测器</td></tr>
+          <tr><td>成员变更安全 vs 可用</td><td>网络分区时，两边都可能认为对方失效；如果各自删掉对方，可能出现两个互不重叠的多数派</td><td>成员变更走共识 / 控制面；保证新旧配置重叠（joint consensus）或受控地逐个变更；不让少数派单方面修改成员</td></tr>
+          <tr><td>租约低开销 vs 时钟假设</td><td>租约允许本地做决定，但依赖时钟漂移和网络延迟有上界；旧持有者在暂停后可能继续行动</td><td>租约到期后必须停止服务；用 epoch / fencing token 让存储拒绝旧持有者；关键安全路径不单靠本地时钟</td></tr>
+          <tr><td>逻辑时钟因果 vs 实时</td><td>Lamport 时钟能保因果但不能表示真实时间；物理时钟有偏差和回拨</td><td>因果用逻辑时钟 / 版本向量；需要物理时间时用 HLC 或 TrueTime；TrueTime 仍给出不确定区间并要求 commit-wait</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>成员关系的一个变化会传播到很多地方：</strong>quorum 大小、leader 所在位置、路由表、副本放置、重平衡和修复计划都要跟着更新。所以成员变更不能只是改一个本地配置文件；它通常是一个需要版本、需要复制、需要所有相关节点认同的元数据变更。</p>
+      <p>原笔记把“元数据管理 / 成员关系管理 / 集群状态维护”列为单机引擎之上的分布式中间层职责，并强调：新节点加入、节点故障后的成员更新，以及副本不足的修复，通常都需要一个带高可用能力的主节点或协调组件来推动。</p>
+    </div>
+
+    <p>相关阅读：<a href="replication.html">复制</a>（gossip、quorum、副本修复与冲突）、<a href="consistency-and-consensus.html">一致性与共识</a>（选主、日志顺序、共识与一致性模型）、<a href="routing-and-partitioning.html">Routing 与分区</a>（成员与分区 / 路由的关系）、<a href="transactions.html">分布式事务</a>（协调者故障与全局隔离）。</p>
+  </section>
+
+  <section class="panel" id="panel-membership" role="tabpanel" aria-labelledby="tab-membership" tabindex="0" hidden>
+    <h2>成员关系不只是 IP 列表</h2>
+    <p>集群成员至少包含节点 ID、地址 / 端口、角色和成员版本 / epoch，某些系统还会附带 token、分区范围或权重。成员关系必须被持久化或被复制：它决定 quorum 怎样计算、leader 在哪个集合里选、副本放到哪里、请求路由到哪些节点。节点“加入成功”不等于它已经可以立刻参与多数派或接收数据；通常要经过发现、认证、状态追赶和切换。</p>
+
+    <h2>节点怎样加入</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>方式</th><th>典型做法</th><th>注意点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>静态配置 / seed 列表</td><td>启动时配置初始成员或若干 seed 节点，节点通过它们发现集群</td><td>适合 bootstrap；静态修改通常要重启或滚动变更；seed 主要是发现入口，不等于数据 master</td></tr>
+          <tr><td>协调服务 / 控制面</td><td>新节点连接已有节点，调用加入 API；由 leader 提出成员变更，再经共识提交</td><td>etcd 把成员关系作为 Raft 状态的一部分；ZooKeeper / Consul 用自己的协调协议；一次变更可能影响 quorum</td></tr>
+          <tr><td>master 驱动的发现</td><td>节点上报心跳，master / controller 维护集群状态；新节点注册后由控制面分发配置</td><td>ES 的 master、Kafka 的 controller、HDFS 的 NameNode 都承担一部分成员 / 节点状态维护</td></tr>
+          <tr><td>gossip / seed 发现</td><td>节点通过 seed 或已有节点交换成员信息；新节点加入后由 gossip 扩散</td><td>Cassandra 等使用 seed；gossip 是最终传播，成员元数据需要版本、反熵和冲突规则</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>成员管理为什么需要一个“主节点 / 协调点”</h2>
+    <p>原笔记的观察是：成员关系本身是一类元数据，必须有权威版本，并且要有高可用。为了保证切换后成员数据不出错，系统通常需要：</p>
+    <ul class="plain">
+      <li><strong>避免单点：</strong>ES 的 master 通常有备份；etcd 的 leader 故障后 follower 能选出新 leader；Cassandra 有多个 seed 节点。</li>
+      <li><strong>成员数据强一致：</strong>etcd 用 Raft 把成员关系作为状态复制；Kafka / Pulsar 可以借助外部 ZooKeeper / etcd 保存成员和路由信息；新版本 Kafka 用 KRaft 管理元数据。</li>
+      <li><strong>外部协调也依赖高可用：</strong>如果 Kafka 依赖 ZooKeeper，那么 ZooKeeper 集群自身的 quorum 和故障检测就成为 Kafka 元数据的依赖；KRaft 把这件事放回 Kafka 内部的 Raft 组。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>gossip 与强一致成员数据不是一回事：</strong>gossip 是去中心化、最终收敛的传播方式，适合发现、状态扩散和故障怀疑；它不自动提供线性一致的成员配置。需要用 gossip 维护成员的系统通常配合版本、周期性反熵、quorum 读写和安全规则，并且在关键判断上不能只看某一节点收到的 gossip。ES 的 cluster state 由选出的 master 维护，不能简单理解成“gossip 保证强一致”。</p>
+      <p><strong>seed 节点不是 master：</strong>Cassandra 的新节点通常联系 seed 节点加入；一个数据中心通常部署多个 seed，seed 是 gossip 的热点，也承担 bootstrap 入口。如果所有 seed 都不可达，新节点可能无法加入；但已有节点之间的通信和集群服务不会因为 seed 全部下线而自动停止。seed 的数量和位置需要规划。</p>
+    </div>
+
+    <h2>成员变更：加入、离开、替换和故障</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>场景</th><th>安全做法</th><th>常见错误</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>新节点加入</td><td>先作为非投票 / learner 或待同步节点加入；追平快照与日志；确认健康与数据完整后再提升为投票成员</td><td>刚加入就参与 quorum 或承载请求，导致可用性下降 / 读到不完整数据</td></tr>
+          <tr><td>计划内离开 / 替换</td><td>先迁移 leader 和数据；确认剩余成员仍有 quorum；再提交成员移除；最后清理路由和修复副本</td><td>先删成员再搬数据，导致数据丢失或 quorum 失效</td></tr>
+          <tr><td>节点故障</td><td>故障节点不一定是永久退出；先确认检测结果和 quorum，再决定替换 / 修复</td><td>一个节点的局部视图就把对方“移除”，造成两边各自缩容</td></tr>
+          <tr><td>共识组成员变更</td><td>Raft 的变更需要新旧配置有重叠（如 joint consensus，或受控的单节点变更）；等新配置提交后再进行下一步</td><td>同时变更多个成员，或新旧配置之间没有足够交集，导致安全窗口</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>保证成员变更安全</h2>
+    <ul class="plain">
+      <li><strong>一次只变更有限的成员：</strong>Raft / etcd 的成员变更通常要求受控的变更（例如一次一个 voting member 或经过 joint consensus）；变更过程有配置重叠窗口。</li>
+      <li><strong>先追赶、再参与：</strong>新节点需要追赶日志 / 快照 / 数据；数据面的副本还要先 bootstrap、再 repair，不能只看“节点进程已启动”。</li>
+      <li><strong>所有节点看到同一版本：</strong>成员配置带版本 / epoch；旧节点不能投票或路由到已移除成员。成员变更本身需要共识或可信控制面。</li>
+      <li><strong>变更与数据修复分开：</strong>成员加入触发数据迁移 / 修复；Cassandra 新节点加入后通常要 bootstrap + repair（或等价的数据流），ES 的 shard 迁移 / rebalance 在 cluster state 更新后按分配计划进行。</li>
+      <li><strong>变更期间保持 quorum：</strong>计算新配置的 quorum 与旧配置的关系；不要为了扩容先削弱可用性，必要时先增加 learner / 备份节点。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>成员关系与数据分片有关，但不等价：</strong>成员列表回答“哪些节点参与”，分区表回答“每个 key / 数据块由谁负责”。Cassandra 等系统根据 token 环和成员信息计算位置；Kafka / TiKV / Elasticsearch 等的控制面还会单独维护分区 / 区域到节点的分配。成员变更后，分片与副本要跟着重平衡，但两者是不同层次的元数据。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-failure" role="tabpanel" aria-labelledby="tab-failure" tabindex="0" hidden>
+    <h2>故障检测的目标</h2>
+    <p>故障检测不是“宣布节点已经死亡”的神谕，而是在可接受时间内判断“是否还应把这个节点当作可用成员”。原笔记把集群状态维护描述为：节点宕机后要及时更新成员，并处理副本不足等修复；分布式系统通常通过心跳来维护这个状态。这里的核心是<strong>怀疑</strong>（suspect）和<strong>确认</strong>的区分。</p>
+    <ul class="plain">
+      <li><strong>节点慢：</strong>CPU 忙、GC 暂停、磁盘慢、网络延迟高；节点最终会恢复，但在超时窗口里看起来像挂掉。</li>
+      <li><strong>网络分区：</strong>两个节点互相不可达，但都还在运行；单边视角无法区分对方是死是慢。</li>
+      <li><strong>进程崩溃 / 重启：</strong>heartbeat 中断后可能重新以新进程 / 新 term 回来，旧状态不能直接复用。</li>
+      <li><strong>消息丢失 / 延迟：</strong>心跳本身可能被丢；检测器必须用多轮、超时、间接探测来降低误判。</li>
+    </ul>
+
+    <h2>常见机制</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>机制</th><th>怎么做</th><th>优点</th><th>局限</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>心跳 + 超时</td><td>定时发送 heartbeat / ping，超过阈值未收到就怀疑 / 宣告不可用</td><td>简单、延迟低；容易与选举、租约和健康检查配合</td><td>阈值难调；慢节点会误判；网络抖动会造成反复切换</td></tr>
+          <tr><td>Gossip / SWIM</td><td>节点随机 / 周期地互相探测，间接探测可疑节点，通过事件传播怀疑和成员状态</td><td>大集群可扩展、去中心化；成员和故障信息一起传播</td><td>最终传播，状态可能暂时不一致；不提供强一致成员元数据</td></tr>
+          <tr><td>Phi Accrual</td><td>根据历史心跳间隔建立延迟分布，输出“失败概率 / 可疑度”的连续值</td><td>可适应延迟变化，避免固定超时过于敏感</td><td>仍然只是统计判断；需要调阈值；异常流量下仍可能误判</td></tr>
+          <tr><td>会话 / 租约超时</td><td>客户端维护带 deadline 的会话或租约；超时即失效</td><td>把检测与资源释放 / 锁绑定，自带时间期限</td><td>依赖时钟和续租；暂停的持有者在超时后必须停止或受 fencing 限制</td></tr>
+          <tr><td>共识的选举超时</td><td>Raft 等协议用 election timeout 检测 leader 失联；通过 term / 多数派选新 leader</td><td>故障检测直接服务于安全选举和日志一致</td><td>检测器不是完美的；安全性靠 quorum / term，最终活性受超时影响</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>原笔记提到的 ES、Cassandra、Kafka、HDFS 等系统的故障检测方式各有不同：ES 由 master-eligible 节点选主并维护 cluster state；Cassandra 用 gossip / phi 判断节点存活；Kafka 的 broker 会话超时、controller / ISR 参与主副本管理；HDFS 的 DataNode 周期向 NameNode 发心跳。它们都面临同一个问题：<strong>检测结果是局部视图，不能作为“永久移除”的唯一依据</strong>。</p>
+
+    <h2>误判的代价</h2>
+    <ul class="plain">
+      <li><strong>误报（健康节点被判死）：</strong>触发不必要的主节点切换、副本重建、路由切换；可能引起假故障、脑裂、网络和磁盘放大。</li>
+      <li><strong>漏报（死节点仍被当作健康）：</strong>请求超时、quorum 卡住、副本修复延迟；读可能一直等到超时。</li>
+      <li><strong>级联：</strong>慢节点被误杀后负载转移到其他节点，其他节点也变慢，触发更多误判；同步超时时尤其常见。</li>
+      <li><strong>分区两边的误判：</strong>两边都可能认为对方挂了；如果各自减少成员或选举新 leader，就会出现两个多数派 / 双主。</li>
+    </ul>
+
+    <h2>把怀疑转成安全动作</h2>
+    <ul class="plain">
+      <li><strong>不要单边删成员：</strong>成员变更要有 quorum / 控制面确认，不能由任一节点看到对方超时就自行收缩集群。</li>
+      <li><strong>用多数派 / term 决定谁有资格：</strong>Raft 的 follower 超时后发起选举；只有得到多数派投票的节点才能成为 leader。安全性来自 quorum、term 和日志规则，不来自“超时更短”。</li>
+      <li><strong>让旧持有者失效：</strong>旧 leader / 旧锁持有者即使还活着，也要能被存储层面拒绝；使用 epoch、fencing token 或租约期限。</li>
+      <li><strong>故障修复异步进行：</strong>副本重建、数据迁移、rebalance 可以异步 / 限速；不要因为重建而阻塞正在服务的路径。</li>
+      <li><strong>监控检测质量：</strong>记录误判、切换次数、心跳延迟分布、恢复时间；在慢节点 / 跨 AZ 网络环境下调整超时和探测策略。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>FLP 与工程里的故障检测：</strong>完全异步的确定性系统中，无法在保证安全的同时对任意故障都保证终止。实际系统假设部分同步：网络最终稳定、时钟有大致上界；用超时、心跳、随机化或失败检测器获得活性，但安全性仍由 quorum / 日志 / term 等机制保证。</p>
+      <p><strong>HDFS 的心跳：</strong>DataNode 定时向 NameNode 发心跳，NameNode 据此知道 DataNode 存活和块信息；DataNode 失败会触发副本修复。但 DataNode 的失败检测 / 副本重建并不等价于 HDFS 的元数据 HA：NameNode 的 HA 还需要 active / standby 与共享 edit log（例如 QJM）等机制。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-lease" role="tabpanel" aria-labelledby="tab-lease" tabindex="0" hidden>
+    <h2>租约是什么</h2>
+    <p>租约（lease）是带时间期限的授权：授权方给持有方一段有效期，在有效期内持有方可以执行某些动作；授权方承诺在租约到期前不再把这部分权利授予别人。常见用途包括 leader 租约、单写者租约、文件 / chunk 写入租约、缓存有效期、分布式锁和锁持有者的 lease。</p>
+    <ul class="plain">
+      <li><strong>减少协调：</strong>如果每个读 / 写都要问 quorum，成本高；租约允许 leader 在一段短时间内本地判断，不用每次确认。</li>
+      <li><strong>绑定故障检测：</strong>持有者失联后，租约到期即可把权利交给新持有者；新持有者不必无限等待。</li>
+      <li><strong>有代价：</strong>依赖时间假设（时钟漂移、网络延迟、暂停时长有上界）；租约到期前后的一小段时间需要额外协议处理。</li>
+    </ul>
+
+    <h2>租约必须遵守的规则</h2>
+    <ol>
+      <li><strong>持有者在有效期内才能行动：</strong>到期前若无法续租，必须停止服务 / 释放权利，而不是继续“我以为还没过期”。</li>
+      <li><strong>授权方等待旧租约过期：</strong>确认旧持有者已不可能在本地继续行动，或者有 fencing 机制阻止它继续写入。</li>
+      <li><strong>租约带版本 / epoch / fencing token：</strong>token 单调递增；资源端只接受当前或更新的 token，拒绝旧持有者的延迟请求。</li>
+      <li><strong>时钟假设要写清楚：</strong>持有者用本地时钟判断过期，必须假定时钟漂移和可能的时间跳变在界内；必要时使用单调时钟计算时长，并留出安全余量。</li>
+      <li><strong>暂停后的持有者不可信：</strong>进程 GC 暂停、虚拟机迁移、网络断了又恢复，都会让“本地时间还认为有效”的持有者继续行动；fencing 才是最后一道防线。</li>
+    </ol>
+
+    <figure class="diagram">
+      <div class="diagram-scroll">
+        <svg viewBox="0 0 820 260" role="img" aria-label="租约过期与 fencing 时间线：旧 leader A 的租约在 t=10 到期，A 暂停后恢复仍持有 epoch 1；B 在旧租约过期后取得 epoch 2；存储拒绝 epoch 1 的写">
+          <defs>
+            <marker id="leaseArrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+              <path d="M0,0 L7,3 L0,6 Z" fill="#A65A12"/>
+            </marker>
+          </defs>
+          <text x="20" y="24" font-size="13" fill="#171D18" font-family="'SF Mono',Menlo,monospace">租约过期 + fencing：旧 leader 恢复后也不能继续写</text>
+          <text x="70" y="48" font-size="10" fill="#76837A">t=0</text>
+          <text x="330" y="48" font-size="10" fill="#76837A">t=10：旧租约到期</text>
+          <text x="610" y="48" font-size="10" fill="#76837A">t=12：旧 leader 恢复</text>
+
+          <text x="20" y="78" font-size="11" fill="#171D18" font-weight="600">A（epoch=1）</text>
+          <line x1="70" y1="74" x2="780" y2="74" stroke="#C3CCC1"/>
+          <line x1="70" y1="74" x2="330" y2="74" stroke="#A65A12" stroke-width="4"/>
+          <text x="90" y="90" font-size="10" fill="#48544B">lease 有效：可读 / 可写</text>
+          <text x="340" y="90" font-size="10" fill="#76837A">暂停 / 网络分区</text>
+          <rect x="560" y="64" width="220" height="24" fill="#EEDCC2" stroke="#A65A12"/>
+          <text x="570" y="80" font-size="10" fill="#171D18">恢复后仍带 epoch=1 发写请求</text>
+
+          <text x="20" y="126" font-size="11" fill="#171D18" font-weight="600">B（epoch=2）</text>
+          <line x1="70" y1="122" x2="780" y2="122" stroke="#C3CCC1"/>
+          <text x="90" y="138" font-size="10" fill="#76837A">等待旧租约过期</text>
+          <line x1="330" y1="122" x2="780" y2="122" stroke="#A65A12" stroke-width="4"/>
+          <text x="350" y="138" font-size="10" fill="#48544B">获 epoch=2：新 leader 可写</text>
+
+          <path d="M 670 152 L 670 196" fill="none" stroke="#A65A12" stroke-width="1.2" marker-end="url(#leaseArrow)"/>
+          <text x="690" y="178" font-size="10" fill="#48544B">带 token 的写请求</text>
+
+          <text x="20" y="174" font-size="11" fill="#171D18" font-weight="600">存储</text>
+          <rect x="70" y="200" width="710" height="44" fill="#E3E8DE" stroke="#C3CCC1"/>
+          <text x="84" y="220" font-size="11" fill="#171D18">检查 fencing token：拒绝 epoch=1，接受 epoch=2（以及更大 token）</text>
+          <text x="84" y="236" font-size="10" fill="#48544B">安全不依赖旧 leader“自己意识到租约过期”；存储端必须拒绝过期持有者的写。</text>
+        </svg>
+      </div>
+      <figcaption>租约过期与 fencing：A 的租约到期后 B 取得新的 epoch；A 暂停后恢复，仍可能用旧 epoch 发请求。存储端按 fencing token 拒绝旧 epoch，避免双写。实际实现还要考虑时钟漂移和持有者暂停。</figcaption>
+    </figure>
+
+    <h2>脑裂与防旧主</h2>
+    <ul class="plain">
+      <li><strong>脑裂：</strong>两个节点 / 两个机房都认为自己有资格写，产生两个不一致的版本。心跳超时本身无法排除这种可能，因为分区两边的节点都活着，只是互相看不到。</li>
+      <li><strong>共识防止脑裂：</strong>Raft / Paxos 用 term / epoch、多数派投票和日志规则保证同一位置只有一个有效 leader；旧 leader 在新 term 出现后必须退位，不能继续提交。</li>
+      <li><strong>租约 + fencing 防旧持有者：</strong>父系统给出新的 epoch / token 后，资源端拒绝旧 token；这比只在客户端检查 lease 更可靠。</li>
+      <li><strong>ReadIndex / quorum 读：</strong>leader 想提供线性一致读，需要确认自己仍是当前 leader（租约、ReadIndex 或多数派读），不能仅凭“本地还认为我是 leader”。</li>
+      <li><strong>隔离旧主：</strong>运维层面可以 fencing / STONITH / 断网 / 撤销路由，但要和协议层的 epoch 配合，而不是只依靠“它应该已经停了”。</li>
+    </ul>
+
+    <h2>典型租约</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>场景 / 系统</th><th>租约的授予方式</th><th>失效 / 防冲突</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>共识 leader 的本地读</td><td>leader 在一定时间内可跳过多数派读；或者每次走 ReadIndex</td><td>term 变更立即失效；必须处理时钟 / lease 过期；旧 leader 不能继续提交</td></tr>
+          <tr><td>GFS chunk 写租约</td><td>master 把 chunk 的写租约授予一个 primary chunk server；primary 负责序列化写并转发</td><td>租约通过心跳续期；租约过期或版本号变化后旧副本被识别为过期；master 通过心跳管理租约</td></tr>
+          <tr><td>HDFS 单写者租约</td><td>NameNode 给客户端写租约；同一文件同一时刻只有一个 writer</td><td>客户端失联后租约恢复 / 阻塞后恢复；NameNode HA 另有 ZKFC + QJM 等机制；租约不等于 Raft 共识</td></tr>
+          <tr><td>ZooKeeper 会话 / 临时节点</td><td>会话有 timeout；leader 锁常用临时节点；会话过期则临时节点删除</td><td>超时可能误判；持有者暂停后可能继续执行；锁语义通常需要 fencing token 或应用幂等</td></tr>
+          <tr><td>分布式锁</td><td>锁服务给客户端一个带 TTL 的锁</td><td>客户端 GC 暂停后锁过期，另一个客户端获锁，旧客户端恢复仍可能操作共享资源；必须用 fencing token 让资源端检查</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>租约不是免时钟的魔法：</strong>租约用“时间上界”换来本地快速决策，前提是时钟漂移 / 网络延迟 / GC 暂停有界。如果这些假设不成立，租约可能失效；此时要么用共识 / quorum 保证安全，要么在资源端用 fencing token 拒绝旧持有者。</p>
+      <p><strong>单写者 ≠ 无冲突：</strong>HDFS 的 lease 保证同一时刻只有一个 writer；GFS 通过 master 签发 chunk lease 并让 primary 决定写入顺序。这些机制减少写冲突，但不等于整个系统用了 Raft；NameNode / master 的元数据高可用、数据副本一致性是另外的问题。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-clocks" role="tabpanel" aria-labelledby="tab-clocks" tabindex="0" hidden>
+    <h2>为什么需要逻辑时钟</h2>
+    <p>每个节点的物理时钟都会漂移，NTP 同步有误差，还可能出现回拨 / 跳变；跨节点比较时间戳不能判断“谁先谁后”。分布式系统需要的是<strong>因果顺序</strong>：如果操作 A 导致 / 被 B 知道，A happened before B；并发操作无法靠物理时间直接排出真实顺序。Lamport 1978 的逻辑时钟和后来的版本向量、HLC 都是在这个背景下出现的。</p>
+
+    <h2>几种时钟 / 时间戳</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>机制</th><th>捕获什么</th><th>能不能判断并发</th><th>和真实时间的关系</th><th>代价 / 使用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>物理时钟（wall clock / NTP）</td><td>近似现实时间</td><td>不能</td><td>有漂移、回拨、同步误差</td><td>适合 logging / 近似时间；不适合单独用来决定跨节点顺序或租约安全</td></tr>
+          <tr><td>Lamport 时钟</td><td>因果顺序（happens-before）</td><td>不能（并发事件可能得到相同 / 不可比较的顺序）</td><td>不表示真实时间；只能给出偏序的一个延伸</td><td>常数空间；每条消息携带计数；可用于全序排序（加 tie-breaker），不代表实时顺序</td></tr>
+          <tr><td>版本向量 / 向量时钟</td><td>因果顺序，并能检测并发</td><td>能：两个版本互不支配即并发</td><td>不表示真实时间</td><td>大小随副本数 / 写者数增长；Dynamo / Cassandra / Riak 的冲突检测；细节见复制与一致性篇</td></tr>
+          <tr><td>HLC（Hybrid Logical Clock）</td><td>因果顺序，同时尽量贴近物理时间</td><td>结合版本信息可判断并发；HLC 本身主要给事件时间戳</td><td>接近 NTP 时间；仍受时钟偏差影响；不是严格全局时间</td><td>常数空间；适合跨节点事务 / MVCC 时间戳；CockroachDB 等使用</td></tr>
+          <tr><td>TrueTime（Spanner）</td><td>物理时间的区间 [earliest, latest]</td><td>不是时钟的职责；配合事务协议判断</td><td>有明确的不确定区间；依赖 GPS / 原子钟；commit-wait 消除不确定性</td><td>基础设施成本高；支持外部一致性 / 全局快照；示例见第 3 层 Spanner</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Lamport 时钟和版本向量</h2>
+    <ul class="plain">
+      <li><strong>Lamport 时钟：</strong>每个进程维护计数器；本地事件递增；发送消息时把当前计数附上；接收时取 <code>max(local, msg) + 1</code>。性质是 <code>a → b ⇒ L(a) &lt; L(b)</code>，反过来不成立；两个并发事件可能得到相同计数或无法比较的结果。</li>
+      <li><strong>全序：</strong>用 <code>(timestamp, node id)</code> 做 tie-breaker 可以得到全序，但这个全序只是约定，不代表真实先后；分布式锁 / 一致性协议不能只靠它判断因果和实时。</li>
+      <li><strong>版本向量：</strong>每个节点 / 写者维护一个分量；合并时逐分量取最大值；比较两个向量：一个逐分量大于等于另一个则新，互有领先则并发。它同时保留因果和并发信息，代价是元数据随参与方数量增长。</li>
+      <li><strong>版本向量 vs 向量时钟：</strong>概念相近：版本向量常用在“每个 key / 副本的版本”，向量时钟常用在“每个事件的因果历史”。核心都是比较 happened-before 和判断并发（见<a href="replication.html">复制</a>的冲突解决、<a href="consistency-and-consensus.html">一致性与共识</a>的因果一致性）。</li>
+    </ul>
+
+    <h2>HLC 与 TrueTime</h2>
+    <ul class="plain">
+      <li><strong>HLC：</strong>把物理时间和逻辑计数合成时间戳 <code>(l, c)</code>：如果本地物理时间足够新，就用物理时间；否则沿用逻辑计数递增；收到消息时保证新时间戳大于消息时间戳。它让时间戳既接近真实时间，又不丢因果关系；但时钟跳变 / 漂移仍会影响“接近物理时间”的程度，且不能单独提供线性一致。</li>
+      <li><strong>TrueTime：</strong>Spanner 暴露一个时间区间，节点知道“现在”在 <code>[earliest, latest]</code> 内。提交事务前通过 commit-wait 等过不确定区间，保证事务时间戳小于任何后续读取的 earliest；从而支持外部一致性。它依赖 GPS / 原子钟等时间基础设施，误差不为零，只是有界；时间不确定性变大时会影响等待时间和可用性。</li>
+      <li><strong>选型：</strong>只要因果 / 冲突检测，用版本向量或 HLC 时间戳；要求全局线性一致 / 快照，需要共识 + 租约 / 读协议，或 TrueTime 级别的时钟基础设施；NTP 只能提供近似物理时间，不能单独承担“给分布式操作定全序”的职责。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>逻辑时钟不负责故障检测：</strong>Lamport / 版本向量 / HLC 都只记录“事件之间有没有因果 / 谁在前”，不能告诉你节点是活着还是死了。成员关系与故障检测要靠心跳、gossip、会话 / 租约等机制，两者是不同维度。</p>
+      <p><strong>租约和时钟的关系：</strong>租约依赖时间上界来安全地转移权利；如果时钟不可靠，就要用 fencing token 让资源端拒绝对旧持有者的请求。不要把 NTP 时间戳直接当作跨节点安全依据。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
+    <h2>系统速览</h2>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>系统</th><th>成员关系</th><th>故障检测 / 选主</th><th>时间 / 顺序</th><th>备注</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>etcd</td><td>成员关系作为 Raft 状态；通过 API / CLI 加入或移除成员，需经 leader / Raft 提交</td><td>Raft 心跳、选举超时、多数派选主；leader 故障由 follower 选举</td><td>逻辑任期 / 日志索引；线性一致读写；lease API 用于 key TTL</td><td>文档建议受控地一次变更一个成员；成员 / 配置是元数据强一致的关键</td></tr>
+          <tr><td>ZooKeeper</td><td>ensemble 成员主要通过配置 / 动态 reconfiguration 管理；事务由 ZAB 排序</td><td>leader 选举；会话超时 + 临时节点；watcher 通知</td><td>ZAB 事务顺序；写线性一致；读可能由本地副本返回旧值</td><td>客户端暂停 / 会话过期会释放临时节点；会话超时 ≠ 完美故障检测；锁常需 fencing</td></tr>
+          <tr><td>Consul</td><td>server 通过 Raft 管理；客户端 / agent 通过局域网 gossip 参与成员和健康发现</td><td>Raft 选主 + gossip / health check；支持不同一致性读模式</td><td>Raft 日志；服务健康是分布式判断</td><td>控制面 / 服务发现系统；成员 gossip 与 Raft 共识分工清楚</td></tr>
+          <tr><td>Elasticsearch</td><td>master-eligible 节点组成投票配置；选出的 master 维护 cluster state；节点通过 discovery 加入</td><td>master 选举；master 失联触发重选；集群状态版本 / cluster UUID</td><td>cluster state 有版本；不是用 gossip 保证 cluster state 强一致</td><td>master 有备份；新节点加入、shard 分配、rebalance 都围绕 cluster state</td></tr>
+          <tr><td>Cassandra</td><td>节点通过 gossip 交换成员 / 状态；新节点联系 seed 节点；seed 多部署 2–3 个 / DC</td><td>gossip + Phi Accrual 风格的失败检测；无 master；LWT 用 Paxos</td><td>不靠全局时钟；cell 时间戳用于 LWW 冲突解决；quorum 读写</td><td>gossip 是最终传播；seed 全挂会影响新节点加入，但不等于现有集群停止；修复用 bootstrap / repair</td></tr>
+          <tr><td>Kafka</td><td>新版本用 KRaft（Raft）管理元数据；旧版本依赖 ZooKeeper；broker 注册到 controller</td><td>controller 管理分区 leader；broker 会话超时；ISR 跟踪同步副本</td><td>partition leader / follower + ISR；元数据日志有序</td><td>ISR 是每个 partition 的同步副本集合，不是整个集群成员；<code>acks</code> / <code>min.insync.replicas</code> 决定确认窗口</td></tr>
+          <tr><td>HDFS</td><td>NameNode 维护 DataNode 列表、块位置和心跳；NameNode HA 用 active / standby + ZKFC / QJM</td><td>DataNode 周期心跳；失联触发副本修复；NameNode 故障切换与 DataNode 心跳是两套机制</td><td>DataNode 心跳上报块信息；文件写有单写者 lease；数据副本是 pipeline 复制</td><td>NameNode 不是对每个数据块做 Raft；HA 的元数据一致性与数据面复制要分开理解</td></tr>
+          <tr><td>GFS</td><td>master 管理 chunk 位置、租约和心跳；chunkserver 汇报状态</td><td>master 通过心跳检测 chunkserver；chunk lease 授予 primary 并续期</td><td>chunk 版本号识别过期副本；primary 决定写顺序</td><td>master 是控制面；数据一致性来自 pipeline、租约和版本，不是 Raft</td></tr>
+          <tr><td>Spanner</td><td>Paxos 复制组、zone / region 级放置；成员由系统管理</td><td>Paxos 选主 / 多副本复制；机器 / zone 故障由 Paxos 继续服务</td><td>TrueTime 给出不确定区间；commit-wait 支持外部一致性；MVCC 快照</td><td>依赖时间基础设施；TrueTime 不是精确全局时钟</td></tr>
+          <tr><td>DynamoDB</td><td>服务端管理分区和副本组；用户不配置成员</td><td>每个分区 Multi-Paxos 复制组；服务端检测和切换</td><td>服务端时间 / 复制协议；global tables 跨区域冲突用 LWW</td><td>2022 设计已不是 2007 Dynamo 的 leaderless；不要把内部 Paxos 组与 Dynamo 2007 混用</td></tr>
+          <tr><td>Redis Sentinel</td><td>Sentinel 集群监控 master / replica；不是数据分片成员</td><td>多个 Sentinel 通过投票 / quorum 判定 master 失效并触发 failover</td><td>主从异步复制；没有 Raft 式数据共识</td><td>故障切换可能丢已确认写；Sentinel 不是强一致复制协议</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>怎么选</h2>
+    <ul class="plain">
+      <li><strong>成员数据必须强一致：</strong>用共识或可靠控制面（etcd、ZooKeeper、Consul、Raft 组成员变更）；不要只依赖 gossip 的最终视图做 quorum / 成员删除。</li>
+      <li><strong>只需要发现和故障怀疑：</strong>gossip / SWIM / seed 节点更可扩展；把“怀疑”与“最终移除成员”分开，移除要有 quorum / 控制面确认。</li>
+      <li><strong>主节点模式：</strong>ES master、HDFS NameNode、Kafka controller 等都由控制面维护成员 / 元数据；必须有备份 / 选主 / 故障切换，不能是单点。</li>
+      <li><strong>租约：</strong>用于短时间的 leader / 单写者 / 锁 / 本地读；一定要配 epoch、fencing 和到期停止规则；不把本地时钟当作绝对真相。</li>
+      <li><strong>时间：</strong>因果和冲突用 Lamport / 版本向量 / HLC；需要外部一致性 / 全局快照时用共识 + 租约 + 读协议，或 TrueTime 这类有界不确定性的时钟基础设施。</li>
+      <li><strong>成员变更：</strong>先追赶再参与、保持新旧配置重叠、一次只变更受控数量；成员变更触发数据重平衡 / 修复，但两者分开设计。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>成员、故障、选主、时钟是四个不同维度：</strong>Cassandra 用 gossip 做成员和故障检测，但没有为成员关系提供线性一致；etcd 用 Raft 同时做成员变更和选主；HDFS 的心跳 / 租约和 NameNode HA 是两套机制；Spanner 用 TrueTime 解决时间问题但仍需要 Paxos / 2PC。设计时不要用“高可用”三个字把它们混在一起。</p>
+      <p><strong>第 2 层 high level：</strong>这里对比的是控制面大致分工；各系统的集群状态机、成员变更协议、失败检测阈值和 HA 流程，在第 1 / 3 层的 Linux、系统案例中展开。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-mistakes" role="tabpanel" aria-labelledby="tab-mistakes" tabindex="0" hidden>
+    <h2>常见错误</h2>
+    <ul class="plain">
+      <li><strong>把成员关系当成静态配置：</strong>成员列表是会被复制、版本化的元数据；修改它可能需要共识 / 控制面提交，不是改本地文件即可。</li>
+      <li><strong>认为 gossip 保证强一致：</strong>gossip 是最终传播；可以做发现和故障怀疑，但不能单靠它保证所有节点看到同一成员版本，也不能保证不出现两个多数派。</li>
+      <li><strong>把 seed 节点当 master：</strong>Cassandra 的 seed 是 bootstrap / gossip 入口；所有 seed 不可达会影响新节点加入，但已有集群通常还能运行；seed 不是数据面的唯一主节点。</li>
+      <li><strong>把 ISR 当集群成员：</strong>Kafka 的 ISR 是每个 partition 的同步副本集合；它和 broker 注册 / 集群成员是不同状态。</li>
+      <li><strong>把一次心跳超时当死亡：</strong>慢节点、GC、网络抖动都会触发超时；检测器输出应视为怀疑；不要只凭局部视图永久删成员。</li>
+      <li><strong>只用单边故障检测删成员：</strong>网络分区两边都可能认为对方挂了；成员移除要靠 quorum / 控制面，避免形成两个互不相交的多数派。</li>
+      <li><strong>以为租约不需要 fencing：</strong>持有者暂停 / GC 后醒来可能仍以为自己有租约；资源端必须用 epoch / fencing token 拒绝旧请求。</li>
+      <li><strong>把租约当完美故障检测：</strong>租约依赖时钟漂移 / 延迟上界；持有者可能失联却不停止；到期后的旧持有者要 fence。</li>
+      <li><strong>以为 TrueTime 是精确全局时钟：</strong>TrueTime 给出不确定区间并需 commit-wait；HLC 只是混合时间戳；NTP 只近似物理时间。它们都不能单独替代共识或租约规则。</li>
+      <li><strong>用 Lamport 时钟判断真实先后：</strong>Lamport 只能保 causal order；并发事件可能无法区分；需要并发检测时用版本向量 / 向量时钟；需要实时顺序时要用共识、TrueTime 等额外机制。</li>
+      <li><strong>把 HLC 当线性一致的保证：</strong>HLC 让物理时间戳保持因果，但不保证外部一致性或唯一原子顺序；事务仍需要共识 / 快照 / 提交规则。</li>
+      <li><strong>在成员变更期间同时增加 / 删除多个节点：</strong>Raft / etcd 需要受控变更和配置重叠；同时改多个成员可能破坏 quorum 或安全。</li>
+      <li><strong>新节点刚启动就参与 quorum：</strong>先追赶快照 / 日志，提升为 learner / voter 要有明确步骤；Cassandra / ES 还要 bootstrap、repair、shard 迁移。</li>
+      <li><strong>把 NameNode / master 故障和数据面复制混为一谈：</strong>HDFS 的 NameNode HA 用 ZKFC / QJM；数据副本走 DataNode pipeline；Kafka controller 元数据与 partition 数据复制是两层。</li>
+      <li><strong>忘记故障检测有误报和漏报：</strong>要监控误判、切换次数、心跳延迟和恢复时间；超时需要结合负载 / 网络 / GC 行为调整，而不是越短越好。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>一句话：</strong>成员关系回答“谁参与”，故障检测回答“谁还活着”，选主 / 租约回答“谁有决定权”，逻辑时钟回答“事件怎样排序”。它们都有失败模式：成员变更要共识，故障检测只能是怀疑，租约需要 fencing，时间戳要分清因果和实时。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《基于单机构建分布式存储的范式》（成员管理、集群状态、控制节点部分）、《replication专题》（gossip / quorum / 故障与修复）、《一致性和共识专题》（选主、逻辑时钟 / 共识）。本页为第 2 层跨笔记整理，没有独立原图；相关原图归入<a href="replication.html">复制</a>和<a href="consistency-and-consensus.html">一致性与共识</a>篇，本页补 2 张内联 SVG。</p>
+    <p>参考：<a href="https://www.cs.cornell.edu/projects/Quicksilver/public_pdfs/SWIM.pdf" target="_blank" rel="noopener">SWIM</a>、<a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener">Raft 论文</a>、<a href="https://lamport.azurewebsites.net/pubs/time-clocks.pdf" target="_blank" rel="noopener">Time, Clocks, and the Ordering of Events</a>、<a href="https://link.springer.com/chapter/10.1007/978-3-319-14472-6_2" target="_blank" rel="noopener">Logical Physical Clocks（HLC）</a>、<a href="https://etcd.io/docs/v3.8/op-guide/runtime-configuration/" target="_blank" rel="noopener">etcd runtime configuration</a>、<a href="https://etcd.io/docs/v3.8/learning/api_guarantees/" target="_blank" rel="noopener">etcd API guarantees</a>、<a href="https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html" target="_blank" rel="noopener">ZooKeeper 文档</a>、<a href="https://developer.hashicorp.com/consul/docs/architecture/consensus" target="_blank" rel="noopener">Consul consensus</a>、<a href="https://www.elastic.co/docs/deploy-manage/distributed-architecture/discovery-cluster-formation/" target="_blank" rel="noopener">Elasticsearch discovery</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/overview.html" target="_blank" rel="noopener">Cassandra architecture</a>、<a href="https://kafka.apache.org/documentation/#kraft" target="_blank" rel="noopener">Kafka KRaft</a>、<a href="https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html" target="_blank" rel="noopener">HDFS design</a>、<a href="https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html" target="_blank" rel="noopener">HDFS HA</a>、<a href="https://www.usenix.org/system/files/conference/osdi12/osdi12-final-16.pdf" target="_blank" rel="noopener">Spanner OSDI 2012</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html" target="_blank" rel="noopener">How to do distributed locking</a>。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

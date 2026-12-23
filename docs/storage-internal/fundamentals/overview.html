@@ -313,17 +313,13 @@
           <a href="problems/replication.html">复制</a><span class="badge">已出</span>
           <span class="from">单主 / 多主 / 无主、同步 / 异步、quorum、副本修复、冲突处理</span>
           <a href="problems/consistency-and-consensus.html">一致性与共识</a><span class="badge">已出</span>
-          <span class="from">一致性模型、会话保证、Paxos / Raft / Zab、CRDT</span>
+          <span class="from">一致性模型、会话保证、问题场景、Paxos / Raft / Zab、CRDT、实现方法</span>
           <a href="problems/transactions.html">分布式事务</a><span class="badge">已出</span>
           <span class="from">2PC / 3PC、MVCC、2PL / SSI、saga、outbox、事务协调</span>
-          <span>成员与故障检测</span><span class="badge pending">待迁</span>
+          <a href="problems/membership-and-failure.html">成员与故障检测</a><span class="badge">已出</span>
           <span class="from">心跳 / 租约、gossip、成员变更、逻辑时钟 / TrueTime</span>
-          <span>缓存</span><span class="badge pending">待迁</span>
-          <span class="from">本地 / 分布式缓存、CDN、失效、TTL、缓存一致性</span>
-          <span>扩展性</span><span class="badge pending">待迁</span>
+          <a href="problems/scalability.html">扩展性</a><span class="badge">已出</span>
           <span class="from">Scale Cube、分片 + 复制、自动扩缩容、多集群</span>
-          <span>性能</span><span class="badge pending">待迁</span>
-          <span class="from">瓶颈、协调成本、fan-out、尾延迟、优化手段</span>
         </span>
       </div>
       <div class="page-row">
@@ -371,9 +367,9 @@
           <tr><td>分布式数据最终一致性实现</td><td>分布式问题 → 一致性与共识</td><td>CRDT、state-based、客户端合并、LWW 统一放进最终一致性</td></tr>
           <tr><td>sharding专题</td><td>分布式问题 → routing 与分区</td><td>正文与 5 张原图一起迁；补重平衡、二级索引、请求路由</td></tr>
           <tr><td>事务与隔离总结</td><td>分布式问题 → 事务与隔离；单机问题 → 单机事务与隔离</td><td>ACID / 异常 / 隔离 / 单机实现归单机；2PC、saga、outbox 归分布式事务</td></tr>
-          <tr><td>缓存在系统设计中的作用</td><td>分布式问题 → 缓存</td><td>保留原图与考虑点，补 cache-aside、write-through、TTL、穿透 / 击穿 / 雪崩</td></tr>
+          <tr><td>缓存在系统设计中的作用</td><td>系统设计 → 缓存与消息队列选型</td><td>并入 system-design：保留原图与考虑点，补 cache-aside、write-through、TTL、穿透 / 击穿 / 雪崩</td></tr>
           <tr><td>scalability专题</td><td>分布式问题 → 扩展性</td><td>Scale Cube、存储的扩展、auto-scale、多集群</td></tr>
-          <tr><td>系统性能优化总结</td><td>分布式问题 → 性能</td><td>按“先找瓶颈 → 方向 → 手段 → 瓶颈清单”重排</td></tr>
+          <tr><td>系统性能优化总结</td><td>系统设计 → 性能优化</td><td>移至 system-design；按“先找瓶颈 → 方向 → 手段 → 瓶颈清单”重排</td></tr>
           <tr><td>分布式交叉大图 / 流式系统</td><td>第 3 层（systems）</td><td>跨系统地图和流式存储案例，不进第 2 层</td></tr>
           <tr><td>leveldb / MIT simpleDB / MySQL / MySQL实现ACID</td><td>第 3 层单机案例</td><td>第 2 层只在讲文件格式、存储引擎、单机事务时引用，不重复整篇迁移</td></tr>
         </tbody>
@@ -383,8 +379,8 @@
     <h2>当前状态</h2>
     <ul class="plain">
       <li>本页：第 2 层通用原理总览（单机 vs 分布式、问题—方案地图、系统速览、分工）。</li>
-      <li>已出：<a href="single-node/storage.html">单机存储</a>、<a href="single-node/responsibilities.html">单机职责</a>、<a href="single-node/transactions.html">单机事务与隔离</a>、<a href="problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="problems/replication.html">复制</a>、<a href="problems/consistency-and-consensus.html">一致性与共识</a>、<a href="problems/transactions.html">分布式事务</a>。</li>
-      <li>待迁：上面列出的其余分布式问题各篇（成员与故障检测、缓存、扩展性、性能）。</li>
+      <li>已出：<a href="single-node/storage.html">单机存储</a>、<a href="single-node/responsibilities.html">单机职责</a>、<a href="single-node/transactions.html">单机事务与隔离</a>、<a href="problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="problems/replication.html">复制</a>、<a href="problems/consistency-and-consensus.html">一致性与共识</a>、<a href="problems/transactions.html">分布式事务</a>、<a href="problems/membership-and-failure.html">成员与故障检测</a>、<a href="problems/scalability.html">扩展性</a>。</li>
+      <li><strong>第 2 层已全部迁完。</strong>缓存、性能两篇按内容归属移至系统设计（<a href="../../system-design/caching-and-messaging.html">缓存与消息队列选型</a>、<a href="../../system-design/performance.html">性能优化</a>）；下一步是第 3 层系统案例。</li>
       <li>第 3 层：系统案例会展开本页“系统速览”的每一行；第 1 层 Linux 已暂停。</li>
     </ul>
 

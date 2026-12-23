@@ -1,6 +1,6 @@
 # 数据处理与 OLAP
 
-组件选型三篇之三：数据怎么处理、分析型存储怎么选。缓存见 [caching-and-messaging.md](./caching-and-messaging.md)，存储选型见 [data-store-selection.md](./data-store-selection.md)。
+组件选型三篇之三：数据怎么处理、分析型存储怎么选。缓存见 [caching-and-messaging.html](./caching-and-messaging.html)，存储选型见 [data-store-selection.md](./data-store-selection.md)。
 
 ## 1. 批处理 vs 流处理
 

@@ -284,6 +284,7 @@
       <li>当前用例可能出现 lost update、write skew、phantom read 中的哪一种？</li>
       <li>应用不变式（C）由哪些约束、锁、原子操作或重试来保证？</li>
       <li>如果使用 ORM / Hibernate，缓存和数据库隔离如何组合？</li>
+      <li>是否需要显式锁 / locking hint？它们是否真的改变加锁与可见性，而不只是影响优化器的计划选择？</li>
     </ol>
 
     <h2>Hibernate 的隔离与缓存</h2>
@@ -292,7 +293,7 @@
       <li><strong>Session cache（一级缓存）：</strong>属于单个 Session / 事务，重复查询同一实体可能直接命中内存对象，不访问数据库；因此“另一个事务提交了更新”不一定立刻反映到当前 Session 的读里。它不改变数据库的隔离语义，但会掩盖跨事务的可见性变化。</li>
       <li><strong>Second-level cache（二级缓存）：</strong>跨 Session 共享，过期 / 失效策略不当会让应用读到旧数据；应用层缓存要给一致性模型单独定位，不能把它当作数据库隔离级别。</li>
       <li><strong>Flush 与回滚：</strong>Flush 只是把 Session 的改动同步到数据库（仍在事务内），不等于提交；Flush 之后仍可 rollback。要实现数据库层面的全局锁 / 唯一性检查，需要先把相关变更 flush 到数据库，否则另一个会话看不到。</li>
-      <li><strong>事务边界：</strong>Spring 的 <code>@Transactional</code> / Hibernate 事务边界要和数据库事务一致；长事务会持有连接、锁和快照，影响并发。</li>
+      <li><strong>事务边界：</strong>Hibernate 在 Spring / 事务管理器中通常会把数据库操作包在事务里；但“操作都在事务里”不等于隔离级别 / 事务边界正确，传播行为、嵌套事务、提交 / 回滚和 ORM 缓存仍需确认。Spring 的 <code>@Transactional</code> / Hibernate 事务边界要和数据库事务一致；长事务会持有连接、锁和快照，影响并发。</li>
     </ul>
 
     <h2>选型与实现建议</h2>
@@ -305,6 +306,15 @@
       <li><strong>长事务与锁：</strong>尽量把大事务拆短，避免在事务里做网络调用、用户等待或大批量处理；读多写少场景用快照 / 只读事务减少阻塞。</li>
       <li><strong>与 ORM 缓存配合：</strong>明确一级 / 二级缓存的生命周期和 flush 时机；外部修改数据或直接 SQL 更新后，要清理 / 失效缓存，避免“数据库已变、应用读旧值”。</li>
       <li><strong>事务不是缓存：</strong>事务带来隔离和回滚，但不是性能优化手段；不要用长事务保护“先查再写”的业务逻辑，而应使用约束 / 锁 / 原子操作。</li>
+    </ul>
+
+    <h2>是否直接使用 Serializability？</h2>
+    <p>原笔记最后留下了这个问题。答案不是“默认全部用 serializable”，也不是“绝不用”：</p>
+    <ul class="plain">
+      <li><strong>先找不变式：</strong>如果业务存在“两个事务各自检查后都写入，结果破坏约束”（write skew、范围约束、余额 / 配额组合），read committed / snapshot isolation 不够；这时才需要 serializable、范围锁、物化冲突或业务层的额外约束。</li>
+      <li><strong>serializable 有并发代价：</strong>SSI 会把危险事务 abort，2PL 会增加阻塞；应用必须有重试、幂等和退避，不能把 serialization failure 当致命错误。吞吐会下降，延迟 / abort 率要监控。</li>
+      <li><strong>snapshot isolation 是折中：</strong>很多“读一致”的场景只需要一致快照；但它允许 write skew，不能自动保证所有 C。原笔记里“snapshot isolation 实际上实现了 Serializable”的说法应修正为：PostgreSQL 的 Repeatable Read 是快照隔离，Serializable 才增加 SSI。</li>
+      <li><strong>按事务选：</strong>多数普通事务用 read committed / snapshot + 约束 / 原子操作；只有真正需要严格可串行化并且能接受重试的事务使用 serializable。不要把“万一”当成全系统上最高隔离级别的理由。</li>
     </ul>
 
     <h2>单机与分布式的边界</h2>

@@ -113,7 +113,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
     <ul class="facts">
       <li>数据源 <b>有道云笔记</b>（不读「非技术」目录）</li>
       <li>来源 <b>4</b> 个目录、<b>56</b> 篇盘点 + <b>1</b> 篇补充（基础架构设计）</li>
-      <li>已出页面 <b>11</b> 个（Linux 3 / 通用原理 8）</li>
+      <li>已出页面 <b>13</b> 个（Linux 3 / 通用原理 10）</li>
     </ul>
   </header>
 
@@ -255,15 +255,15 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>基于单机构建分布式存储的范式</td>
-            <td><code>fundamentals/overview.html</code><br><code>fundamentals/single-node/storage.html</code></td>
+            <td><a href="fundamentals/overview.html"><code>fundamentals/overview.html</code></a><br><a href="fundamentals/single-node/storage.html"><code>fundamentals/single-node/storage.html</code></a><br><a href="fundamentals/single-node/responsibilities.html"><code>fundamentals/single-node/responsibilities.html</code></a><br><a href="fundamentals/problems/membership-and-failure.html"><code>fundamentals/problems/membership-and-failure.html</code></a></td>
             <td><span class="badge done">已出</span></td>
-            <td>通用原理总览公式；单机存储末 tab</td>
+            <td>总览公式；单机存储、单机职责、成员与故障检测</td>
           </tr>
           <tr>
             <td>scalability专题</td>
-            <td><code>fundamentals/problems/scalability.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="fundamentals/problems/scalability.html"><code>fundamentals/problems/scalability.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>Scale Cube、无状态 / 有状态扩展、自动扩缩容、多集群 / cell；1 张原图</td>
           </tr>
           <tr>
             <td>负载均衡专题</td>
@@ -279,9 +279,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>缓存在系统设计中的作用</td>
-            <td><code>fundamentals/problems/caching.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="../system-design/caching-and-messaging.html"><code>system-design/caching-and-messaging.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>已并入系统设计《缓存与消息队列选型》：缓存全景、计算结果缓存、一致性与失效模式；1 张原图</td>
           </tr>
           <tr>
             <td>内存和存储基础</td>
@@ -315,21 +315,21 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>replication专题</td>
-            <td><a href="fundamentals/problems/replication.html"><code>fundamentals/problems/replication.html</code></a></td>
+            <td><a href="fundamentals/problems/replication.html"><code>fundamentals/problems/replication.html</code></a><br><a href="fundamentals/single-node/responsibilities.html"><code>fundamentals/single-node/responsibilities.html</code></a><br><a href="fundamentals/problems/membership-and-failure.html"><code>fundamentals/problems/membership-and-failure.html</code></a></td>
             <td><span class="badge done">已出</span></td>
-            <td>单主 / 多主 / 无主、同步 / 异步 / quorum、复制延迟、冲突处理；6 张原图</td>
+            <td>单主 / 多主 / 无主、同步 / 异步 / quorum、复制延迟、冲突处理；6 张原图；成员页用 gossip / 修复部分</td>
           </tr>
           <tr>
             <td>事务与隔离总结</td>
-            <td><a href="fundamentals/problems/transactions.html"><code>fundamentals/problems/transactions.html</code></a><br><a href="fundamentals/single-node/transactions.html"><code>fundamentals/single-node/transactions.html</code></a></td>
+            <td><a href="fundamentals/problems/transactions.html"><code>fundamentals/problems/transactions.html</code></a><br><a href="fundamentals/single-node/transactions.html"><code>fundamentals/single-node/transactions.html</code></a><br><a href="fundamentals/single-node/responsibilities.html"><code>fundamentals/single-node/responsibilities.html</code></a></td>
             <td><span class="badge done">已出</span></td>
-            <td>拆成分布式事务与单机事务</td>
+            <td>拆成分布式事务与单机事务；职责页复用事务 / 隔离部分</td>
           </tr>
           <tr>
             <td>系统性能优化总结</td>
-            <td><code>fundamentals/problems/performance.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="../system-design/performance.html"><code>system-design/performance.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>已移至系统设计；先找瓶颈、优化方向 / 手段、浏览器 / 数据库 / 分布式性能、瓶颈清单；1 张原图</td>
           </tr>
           <tr>
             <td>分布式交叉大图</td>
@@ -339,9 +339,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>一致性和共识专题</td>
-            <td><a href="fundamentals/problems/consistency-and-consensus.html"><code>fundamentals/problems/consistency-and-consensus.html</code></a><br><a href="fundamentals/problems/replication.html"><code>fundamentals/problems/replication.html</code></a></td>
+            <td><a href="fundamentals/problems/consistency-and-consensus.html"><code>fundamentals/problems/consistency-and-consensus.html</code></a><br><a href="fundamentals/problems/replication.html"><code>fundamentals/problems/replication.html</code></a><br><a href="fundamentals/single-node/responsibilities.html"><code>fundamentals/single-node/responsibilities.html</code></a><br><a href="fundamentals/problems/transactions.html"><code>fundamentals/problems/transactions.html</code></a><br><a href="fundamentals/problems/membership-and-failure.html"><code>fundamentals/problems/membership-and-failure.html</code></a></td>
             <td><span class="badge done">已出</span></td>
-            <td>一致性模型 / 会话保证 / 共识 / CRDT；复制延迟与冲突进复制篇</td>
+            <td>一致性模型 / 会话保证 / 共识 / CRDT；复制延迟、冲突、职责与成员页复用</td>
           </tr>
           <tr class="map-group"><td colspan="4">开源系统内核单机（7 篇）</td></tr>
           <tr>
@@ -639,9 +639,13 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
               <a href="fundamentals/problems/replication.html">复制：副本、日志、quorum 与冲突处理</a>
               <span class="from">单主 / 多主 / 无主、同步 / 异步 / quorum、复制延迟、冲突处理</span>
               <a href="fundamentals/problems/consistency-and-consensus.html">一致性与共识：模型、共识协议与最终一致性</a>
-              <span class="from">一致性模型、会话保证、共识、最终一致性、CRDT</span>
+              <span class="from">一致性问题场景、模型与会话保证、共识、最终一致性、CRDT、实现方法</span>
               <a href="fundamentals/problems/transactions.html">分布式事务：2PC、saga 与 outbox</a>
               <span class="from">2PC、saga、outbox、全局隔离、系统选择</span>
+              <a href="fundamentals/problems/membership-and-failure.html">成员与故障检测：谁参与、谁活着、谁说了算</a>
+              <span class="from">成员变更、故障检测、租约 / 脑裂、Lamport / HLC / TrueTime</span>
+              <a href="fundamentals/problems/scalability.html">可扩展性：Scale Cube、分片与自动扩缩容</a>
+              <span class="from">Scale Cube、无状态 / 有状态扩展、自动扩缩容、多集群 / cell</span>
             </span>
           </div>
           <div class="group">
@@ -656,10 +660,11 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
             </span>
           </div>
         </div>
-        <p class="cat-h">待迁入</p>
+        <p class="cat-h">第 2 层已全部迁完</p>
         <div class="groups">
-          <div class="group"><span class="group-name">分布式问题</span><span class="group-items">成员与故障检测 / 缓存 / 扩展性 / 性能</span></div>
+          <div class="group"><span class="group-name">下一层</span><span class="group-items">第 3 层 · 系统案例（待迁）</span></div>
         </div>
+        <p class="leftout">另：缓存、性能两篇按内容归属移入 <code>docs/system-design/</code>（缓存并入 <a href="../system-design/caching-and-messaging.html">caching-and-messaging.html</a>，性能为 <a href="../system-design/performance.html">performance.html</a>）。</p>
         <p class="leftout">不迁：负载均衡专题、DNS、批处理任务、系统设计的重点、关于系统设计的一些思考、基于拦截器实现框架功能、DSL与代码自动生成、软件架构风格。</p>
       </section>
 
@@ -684,7 +689,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
   </section>
 
   <footer class="doc-foot">
-    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇；另补《操作系统底层读写》（基础架构设计）；2026-12-22 已出 11 个页面（Linux 3 / 通用原理 8）。</p>
+    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇；另补《操作系统底层读写》（基础架构设计）；2026-12-23 已出 13 个页面（Linux 3 / 通用原理 10）。</p>
     <p>图片：assets/&lt;篇名&gt;/，原分辨率 PNG；html 引用同一批文件。迁移稿不生成 md。</p>
   </footer>
 

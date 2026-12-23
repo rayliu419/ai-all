@@ -29,6 +29,7 @@
   <div class="tabs" role="tablist" aria-label="一致性与共识" data-hash>
     <button type="button" class="tab" id="tab-models" role="tab" aria-controls="panel-models" aria-selected="true" tabindex="0">问题与模型</button>
     <button type="button" class="tab" id="tab-sessions" role="tab" aria-controls="panel-sessions" aria-selected="false" tabindex="-1">会话保证</button>
+    <button type="button" class="tab" id="tab-scenarios" role="tab" aria-controls="panel-scenarios" aria-selected="false" tabindex="-1">问题场景</button>
     <button type="button" class="tab" id="tab-consensus" role="tab" aria-controls="panel-consensus" aria-selected="false" tabindex="-1">共识</button>
     <button type="button" class="tab" id="tab-eventual" role="tab" aria-controls="panel-eventual" aria-selected="false" tabindex="-1">最终一致性</button>
     <button type="button" class="tab" id="tab-crdt" role="tab" aria-controls="panel-crdt" aria-selected="false" tabindex="-1">CRDT</button>
@@ -88,6 +89,7 @@
     </figure>
 
     <h2>几个模型分别保证什么</h2>
+    <p>原笔记从“数据中心角度”给出的强弱顺序是：最终一致性 → 因果一致性 → 顺序一致性 → 线性一致性 → 严格一致性；最终一致性是最弱的一类。下表按强到弱展开，最终一致性在后面的 tab 再展开其收敛和冲突语义。</p>
     <div class="table-wrap">
       <table class="thin">
         <thead>
@@ -148,6 +150,41 @@
     <div class="note">
       <p><strong>不要把这些保证和线性一致混在一起：</strong>read-your-writes 只约束同一个会话，无法阻止另一个用户看到旧值；单调读也不意味着所有副本已经一致。它们通常是在不付出全局协调成本的前提下，解决用户体验问题。</p>
       <p><strong>读 leader 也有边界：</strong>在异步复制下，读 leader 能保证读到 leader 上已提交的写；但故障切换时，新 leader 可能缺少旧 leader 尚未复制的写。若要跨故障保持 read-your-writes，需要同步 / quorum 提交或持久化会话写位置。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-scenarios" role="tabpanel" aria-labelledby="tab-scenarios" tabindex="0" hidden>
+    <h2>一致性的问题场景</h2>
+    <p>原笔记把一致性问题分成两类场景：异步复制下的读问题，以及多主 / 无主复制下的并发写冲突。模型和会话保证回答“需要哪种承诺”，问题场景回答“这些承诺在具体读写下会怎样被打破”。</p>
+
+    <h3>1. 异步拷贝：读请求落到落后的副本</h3>
+    <p>主节点接受写并确认后，复制可能还没完成。此时读请求如果被主节点或不同从节点处理，可能看到旧值。原笔记列的三种典型现象：</p>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>场景</th><th>现象</th><th>常见解决</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>读己之写 / read-after-write（read-your-writes）</td><td>用户刚写完就刷新，读请求落到落后副本，看不到自己的更新；同一用户的不同设备 / 请求可能看到不同版本</td><td>自己的写后会话读主 / 读跟随最新位点；把写位置记录在会话 token；或等复制位点追上再读</td></tr>
+          <tr><td>单调读 / monotonic reads</td><td>第一次从已追上的副本读到新值，第二次从另一个落后副本读到旧值，看起来像“时间倒流”</td><td>同一用户固定读同一副本 / 按版本保证不回退；等待已知位点；读主</td></tr>
+          <tr><td>一致前缀读 / consistent prefix reads</td><td>多个分区的复制进度不同：用户已经看到某个分区的“后来”更新，却还没看到另一分区更早的更新，因果顺序颠倒</td><td>有因果关系的写放在同一分区 / 用因果依赖跟踪；因果一致 / 一致前缀读；必要时读主或等待位点</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>原笔记指出，异步复制下的读问题不一定需要把整个复制改成同步：可以在读路径上做补丁（读主、按位点读、固定副本、等待复制），也可以显式使用会话保证。但如果业务要求跨故障 / 跨设备都看到已提交写，就需要同步 / quorum 提交或持久化会话位置。</p>
+
+    <h3>2. 多主 / 无主：并发写与冲突</h3>
+    <p>多主或无主系统中没有唯一的写顺序，多个副本可能同时接受写。原笔记讨论的核心是 <strong>concurrent / happens-before</strong>：</p>
+    <ul class="plain">
+      <li><strong>happens-before：</strong>如果写 B 看到了 A 的结果，或依赖 / 建立在 A 之上，则 A happens-before B；否则两个写是并发的。仅靠墙钟时间不能可靠判断因果。</li>
+      <li><strong>并发写：</strong>两个写各写一个副本，副本之间交换后可能拥有不同的值；需要检测冲突（如版本向量）再决定合并 / 丢弃 / 让用户解决。</li>
+      <li><strong>冲突解决：</strong>避免冲突（把同一 key 的写路由到同一 leader / 分区）、LWW、保留多个 sibling、用 CRDT / 业务合并函数，或把冲突暴露给用户。LWW 会静默丢并发写，CRDT 只适用于能表达为可交换合并的数据。</li>
+      <li><strong>不解决冲突的代价：</strong>如果各副本保留不同值且不合并，系统就不是“最终一致”；如果强行用本地时间排序，时钟偏差会让无关的写被错误地排过。</li>
+    </ul>
+    <p>这些场景的复制细节（日志、quorum、版本向量、sibling 合并）在<a href="replication.html">复制</a>篇展开；多主 / 无主的冲突处理也可以结合<a href="#crdt">CRDT</a>、<a href="#eventual">最终一致性</a>一起看。</p>
+
+    <div class="note">
+      <p><strong>一句话：</strong>异步复制的读问题可以通过会话保证和读路径策略缓解；多主 / 无主的并发写必须先定义“并发”和冲突处理规则，否则“最终一致”只是把冲突留给用户。</p>
     </div>
   </section>
 
@@ -294,6 +331,24 @@
   </section>
 
   <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
+    <h2>一致性达到的几种方法</h2>
+    <p>原笔记从实现路径角度归纳了几种常见做法；它们有交叉，不是互斥分类。关键差别是：写什么时候确认、故障时是否可能丢写，以及并发写如何排序 / 解决。</p>
+    <div class="table-wrap">
+      <table class="thin">
+        <thead>
+          <tr><th>方法</th><th>写 / 复制路径</th><th>一致性 / 可用性</th><th>例子与原笔记的要点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>同步复制（所有 / 指定副本确认）</td><td>leader 写本地日志后等待副本确认，再向客户端返回</td><td>已确认写更不容易丢；任一慢副本会拖慢写，副本故障可能阻塞</td><td>原笔记以 GFS 为例；实际 GFS 是 chunk pipeline / 链式确认，不是“等所有磁盘各自独立写完”。</td></tr>
+          <tr><td>异步主从</td><td>leader 写本地即返回，后台异步复制到从节点</td><td>延迟低、可用性较好；故障切换可能丢失尚未复制的已确认写，旧读窗口更长</td><td>MySQL 常见异步复制；选新主时要接受数据缺口。</td></tr>
+          <tr><td>半同步</td><td>leader 等待至少一个同步副本确认后再返回</td><td>比异步多一层保护，比等所有副本延迟低；仍可能在极端故障下丢写</td><td>MySQL semi-sync 等；要明确“至少一个”是哪个副本、失败时是否退化为异步。</td></tr>
+          <tr><td>多数派 / quorum</td><td>写发送到多个副本，等 quorum 确认；读也可能等 quorum</td><td>可容忍少数派故障；需要定义 quorum 交集和并发写排序</td><td>原笔记提及 DynamoDB 与 Paxos / Zab / Raft；并发写顺序问题要靠共识协议或冲突解决处理，单纯等多数派不够。</td></tr>
+          <tr><td>无主 / 写一个副本（leaderless）</td><td>客户端写一个或多个副本；没有固定 leader；冲突后合并 / 用户解决</td><td>可用性高、写入简单；并发冲突复杂，需冲突检测与最终合并</td><td>原笔记以 Bayou 为例：用时间戳 / tentative / committed 等机制处理顺序和冲突，业务需接受最终一致和冲突解决。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>注意：同步 / 异步 / 半同步 / quorum 描述的是<strong>写确认和复制方式</strong>，leaderless 描述的是<strong>有没有固定主</strong>；它们不是同一个维度的“一致性等级”。系统选择时应把它们和<a href="#models">一致性模型</a>、<a href="#sessions">会话保证</a>分开看。</p>
+
     <h2>系统速览</h2>
     <p>第 2 层只做 high level 对照：看系统提供哪种一致性 / 共识，以及它为此付出什么协调成本；系统实现留到第 3 层。</p>
     <div class="table-wrap">

@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>性能优化 — 系统设计</title>
+<style>
+body {
+  background: #f5faf6;
+  color: #2d3a31;
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  max-width: 960px;
+  margin: 20px auto;
+  padding: 0 24px;
+}
+h1 { font-size: 1.35em; color: #1a4f2e; border-bottom: 2px solid #c3dbcc; padding-bottom: 6px; margin: 20px 0 10px; }
+h2 { font-size: 1.2em; color: #236b3e; margin: 20px 0 8px; padding: 8px 12px; background: #e8f5ec; border-radius: 6px; border-left: 4px solid #4caf50; }
+h3 { font-size: 1.02em; color: #2d7a4a; margin: 14px 0 6px; }
+h4 { font-size: 0.95em; color: #3a8b55; margin: 10px 0 4px; }
+p { margin: 6px 0; }
+li { margin: 2px 0; }
+a { color: #1e6b3b; text-decoration: none; }
+a:hover { text-decoration: underline; }
+.back-link {
+  display: inline-block;
+  margin-bottom: 12px;
+  color: #2d8a4e;
+  text-decoration: none;
+  font-size: 0.9em;
+}
+.back-link:hover { text-decoration: underline; }
+code { font-size: 0.88em; background: #e8f5ec; padding: 2px 5px; border-radius: 3px; color: #1a4f2e; }
+pre {
+  font-size: 0.8em;
+  background: #e8f5ec;
+  border: 1px solid #c3dbcc;
+  border-radius: 6px;
+  padding: 12px 16px;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+table {
+  font-size: 0.9em;
+  border-collapse: collapse;
+  width: 100%;
+  margin: 10px 0;
+}
+th, td {
+  border: 1px solid #c3dbcc;
+  padding: 6px 10px;
+  text-align: left;
+}
+th {
+  background: #e8f5ec;
+  color: #1a4f2e;
+  font-weight: 600;
+}
+tr:nth-child(even) { background: #f0f9f3; }
+tr:nth-child(odd) { background: #fff; }
+.card {
+  background: #e8f5ec;
+  border: 1px solid #c3dbcc;
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 10px 0;
+}
+.card-title { font-weight: 600; color: #1a4f2e; margin-bottom: 4px; font-size: 1em; }
+.info-box {
+  background: #e3f2fd;
+  border: 1px solid #90caf9;
+  border-left: 4px solid #2196f3;
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+.warning-box {
+  background: #fff3e0;
+  border: 1px solid #ffcc80;
+  border-left: 4px solid #ff9800;
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+.success-box {
+  background: #e8f5e9;
+  border: 1px solid #a5d6a7;
+  border-left: 4px solid #4caf50;
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+.toc {
+  background: #e8f5ec;
+  border: 1px solid #c3dbcc;
+  border-radius: 8px;
+  padding: 14px 20px;
+  margin: 12px 0 16px;
+}
+.toc h2 { font-size: 1em; color: #1a4f2e; margin: 0 0 8px; border: none; padding: 0; background: none; }
+.toc > ol { margin: 0; list-style: none; counter-reset: toc; }
+.toc > ol > li { counter-increment: toc; margin: 3px 0; }
+.toc > ol > li::before { content: counter(toc) ". "; font-weight: 600; color: #1a4f2e; }
+.toc a { color: #236b3e; text-decoration: none; font-size: 0.9em; }
+.toc a:hover { text-decoration: underline; color: #1a4f2e; }
+img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
+.fig-cap { text-align: center; font-size: 0.8em; color: #6a8f78; margin: -6px 0 14px; }
+.footer {
+  margin-top: 30px;
+  padding-top: 12px;
+  border-top: 2px solid #c3dbcc;
+  font-size: 0.85em;
+  color: #6a8f78;
+}
+.tag {
+  display: inline-block;
+  background: #e8f5ec;
+  border: 1px solid #c3dbcc;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 0.8em;
+  color: #1a4f2e;
+  margin-right: 4px;
+}
+</style>
+</head>
+<body>
+
+<a class="back-link" href="../index.html">&larr; 返回索引</a>
+
+<h1>性能优化：先找瓶颈，再选手段</h1>
+<p>性能问题往往不是“缺少某个技巧”，而是不知道瓶颈在哪里。先测量端到端延迟、吞吐和资源利用率，再按算法、架构、数据库、应用、浏览器和跨服务协作逐层定位。本文按《系统性能优化总结》的“先找瓶颈 → 方向 → 手段 → 浏览器 / 数据库 → 瓶颈清单”整理，并补上分布式系统的协调成本、fan-out 和尾延迟。</p>
+<p><strong>来源：</strong><a href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB881ed5b9ccbb5cc4e98bcc24872041c2/">系统性能优化总结</a>（有道云笔记 · 链接所在目录）。本文已从「存储内核」移入「系统设计」；原图放在 <code>images/performance-browser-network.png</code>。</p>
+
+<div class="toc">
+  <h2>📖 目录</h2>
+  <ol>
+    <li><a href="#problem">先找瓶颈</a></li>
+    <li><a href="#directions">优化方向</a></li>
+    <li><a href="#methods">优化手段</a></li>
+    <li><a href="#browser">浏览器与前端</a></li>
+    <li><a href="#database">数据库优化</a></li>
+    <li><a href="#distributed">分布式性能</a></li>
+    <li><a href="#checklist">瓶颈清单</a></li>
+    <li><a href="#mistakes">常见错误</a></li>
+  </ol>
+</div>
+
+<section id="problem">
+<h2>先找瓶颈</h2>
+    <blockquote>
+      <p>先要找出性能瓶颈！！</p>
+    </blockquote>
+
+    <h3>先定义指标，再谈优化</h3>
+    <ul>
+      <li><strong>延迟（latency）：</strong>一次请求从发出到完成的时间；关注 p50 / p95 / p99 / p999，而不是只看平均值。</li>
+      <li><strong>吞吐（throughput）：</strong>单位时间完成的请求 / 字节数；常和延迟、资源利用率一起看。</li>
+      <li><strong>资源利用率 / 饱和度：</strong>CPU、内存、磁盘 I/O、网络、连接数、队列长度、锁等待、GC 暂停。</li>
+      <li><strong>错误率、重试、超时：</strong>它们既是结果，也会放大负载；性能问题经常表现为重试风暴。</li>
+      <li><strong>成本：</strong>延迟 / 吞吐之外，资源价格、容量、运维成本也是优化目标。</li>
+    </ul>
+    <p>没有目标 SLO 的“优化”很容易优化错对象：平均延迟下降但 p99 变差，或者单机 QPS 提高但整体因队列变长而吞吐下降。先写清目标（例如 p99 &lt; 100ms、目标 QPS、可接受的错误率），再分配每一层 / 每个依赖的延迟预算。</p>
+
+    <h3>定位方法</h3>
+    <ol>
+      <li><strong>端到端测量：</strong>在入口记录耗时、状态码、依赖调用；通过分布式追踪看时间花在哪一跳，而不是只在应用日志里打印一个总数。</li>
+      <li><strong>按服务看 RED：</strong>Rate（请求速率）、Errors（错误）、Duration（延迟）；判断是流量变多、错误重试，还是单请求变慢。</li>
+      <li><strong>按资源看 USE：</strong>Utilization（使用率）、Saturation（排队 / 饱和）、Errors（错误）；CPU 很忙不等于瓶颈，可能是在等 I/O、等锁、等下游。</li>
+      <li><strong>profiling：</strong>CPU profile、off-CPU / 阻塞分析、内存分配、GC、锁竞争、系统调用；数据库看执行计划和慢查询。</li>
+      <li><strong>对照基线并控制变量：</strong>一次改变一个因素；区分 workload 变化和代码变化；做有代表性的压测，覆盖热 key、慢依赖、尾部请求。</li>
+      <li><strong>跟踪瓶颈漂移：</strong>修掉 CPU 后 I/O 变成瓶颈，修掉 DB 后网络 / fan-out 变成瓶颈；每轮重新测量。</li>
+    </ol>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>观察到的信号</th><th>可能的瓶颈</th><th>下一步</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>CPU 使用率高，us 态为主</td><td>算法 / 序列化 / 热点循环 / GC / 线程过多</td><td>CPU profile、火焰图、减少不必要的计算或复制；检查 GC 与线程数</td></tr>
+          <tr><td>CPU sy 态高、上下文切换多</td><td>系统调用、锁竞争、线程过多、网络中断</td><td>看 syscall、锁 / 调度、连接与中断；减少小 IO，合并请求</td></tr>
+          <tr><td>iowait 高、磁盘 util 高</td><td>随机 I/O、fsync、日志 / WAL、buffer cache 不足</td><td>看读写比、I/O 大小、fsync 频率、页缓存 / buffer pool；批量提交、顺序写</td></tr>
+          <tr><td>内存高、swap / OOM / GC 长暂停</td><td>工作集超过 RAM、缓存 / 对象泄漏、分配器碎片</td><td>看 working set、堆 / 非堆、缓存淘汰、容器 limit；避免无界缓存</td></tr>
+          <tr><td>p99 高但 p50 正常</td><td>慢节点 / 慢副本、GC、fan-out、队列、锁等待、重试</td><td>分位数 + tracing + 逐依赖拆解；减少 fan-out、处理 straggler、限流重试</td></tr>
+          <tr><td>DB CPU / 连接 / 锁高</td><td>慢 SQL、缺索引、长事务、写写冲突、连接池过大或过小</td><td>执行计划、慢查询、锁等待、连接池与事务长度；见数据库优化</td></tr>
+          <tr><td>下游调用延迟高</td><td>DNS、TLS、跨机房、服务链路过长、序列化、队列</td><td>分布式追踪、连接复用、批处理、降级 / 缓存、少跨网络跳</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>性能不等于可扩展性</h3>
+    <p>性能是当前负载下的效率；可扩展性是负载 / 数据增长时能否通过加资源保持性能。二者相关但不能互相替代：代码里有串行热点时，加机器可能不提升；而单机很快也不代表能承载十倍用户。扩展性问题的讨论见<a href="../storage-internal/fundamentals/problems/scalability.html">可扩展性</a>。</p>
+
+    <div class="info-box">
+      <p><strong>缺少 profiling / tracing / logging 本身就是瓶颈。</strong>原笔记在“Programming”中列出了这一点：没有可观测性，只能凭感觉优化；有数据之后，还要区分“某台机器慢”“偶发 GC”“下游 fan-out 尾延迟”“队列积累”这些完全不同的原因。</p>
+      <p><strong>优化没有终点，也别用平均值自欺：</strong>一个服务的平均延迟 20ms、p99 500ms，用户感受到的往往是后者；如果请求还 fan-out 到 100 个服务，即使每个依赖 p99 只有 1% 的慢请求，整条请求碰到至少一个慢依赖的概率也会被放大。</p>
+    </div>
+  
+</section>
+<section id="directions">
+<h2>优化方向</h2>
+    <h3>系统优化的三个方向</h3>
+    <p>原笔记把优化方向分成：基于一般计算机原理 / 算法 / 架构的通用优化、数据库优化、基于应用程序的优化。它们的共同要求是：先针对瓶颈，不要为了“看起来高级”而改架构。</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>方向</th><th>典型做法</th><th>收益</th><th>代价 / 风险</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>算法优化</td><td>降低时间 / 空间复杂度；避免重复计算、N+1、全量扫描；选择更合适的数据结构；预计算</td><td>往往收益大、成本低；单机即可见效</td><td>需要测量热点；复杂度改进可能牺牲可读性、内存或精度；算法错误风险</td></tr>
+          <tr><td>架构优化</td><td>sharding、replica、cache、queue、读写分离、CDN、并行 / 异步</td><td>提升吞吐、降低延迟、隔离负载</td><td>分布式复杂度、一致性 / 运维成本；可能把瓶颈转移到路由、网络或缓存</td></tr>
+          <tr><td>分段读取 / 流式处理</td><td>分页、keyset pagination、chunk / batch 读取、流式消费；避免一次把全部数据载入内存</td><td>降低峰值内存、缩短响应、可背压</td><td>多次往返、游标 / 一致性、批大小与延迟的权衡；分页排序 / 跳过成本</td></tr>
+          <tr><td>数据库优化</td><td>SQL、索引、配置、数据模型、事务 / 锁、分区 / 分片、读写分离、缓存</td><td>直接减少 I/O、CPU、锁等待和网络往返</td><td>schema / 数据迁移、写入放大、复制延迟、跨分片复杂度</td></tr>
+          <tr><td>应用层简化</td><td>减少请求 / RPC 次数、批量、异步、缓存读取、去掉不必要的对象拷贝、避免把全量数据加载进内存</td><td>可能比换机器更有效，且减少系统复杂度</td><td>需要理解业务路径；缓存 / 异步会带来一致性、顺序和重试问题</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>“需要 load 整个到内存吗？”</h3>
+    <p>原笔记专门问了这个问题。很多应用把所有记录 / 全量配置 / 大表读进内存，短期在小数据集上看起来很快，但会撞上内存、GC、swap、启动时间和多实例成本。可考虑：</p>
+    <ul>
+      <li><strong>工作集（working set）：</strong>真正频繁访问的数据有多少？只缓存热子集，而不是全部；用 TTL / 容量淘汰控制大小。</li>
+      <li><strong>流式 / 分页：</strong>导出、批处理、全文扫描用流式 / 分块读取，避免同时持有全部对象；注意长事务 / 快照与连接占用。</li>
+      <li><strong>按需加载 / 懒加载：</strong>减少启动时全量加载；但要防止首次请求的冷启动尖峰。</li>
+      <li><strong>计算 vs 存储：</strong>如果数据本身可以分片 / 分区处理，就不要把聚合/join 全部放在单进程内存里。</li>
+      <li><strong>压缩 / 列存：</strong>内存里保留压缩数据 / 列式结构，可能减少带宽、缓存和 GC 压力，但查询时要解码；要按访问模式选。</li>
+    </ul>
+
+    <h3>常见硬件与架构层次的直觉</h3>
+    <ul>
+      <li><strong>算法复杂度：</strong>原笔记的瓶颈清单把 algorithm complexity 列为独立项；在数据量变大时，复杂度可能比常数因子更致命。</li>
+      <li><strong>CPU cache / TLB / 内存局部性：</strong>原清单提到 L1/L2 cache 和 TLB；顺序访问、紧凑布局、批处理、压缩数据上的直接计算可以改善缓存；反过来指针追逐、随机访问会变慢。</li>
+      <li><strong>同步 vs 异步 / 线程 vs 事件：</strong>线程模型可能带来上下文切换、锁和调试问题；事件驱动降低线程开销，但回调复杂、状态难追踪。需要按负载和团队能力选择。</li>
+      <li><strong>依赖调用：</strong>DNS、RPC、TLS、授权、配置查询都可能阻塞在关键路径上；先看关键路径上的串行依赖，而不是只看本机 CPU。</li>
+    </ul>
+
+    <div class="info-box">
+      <p><strong>层次顺序：</strong>先优化算法和关键路径，再考虑架构（缓存 / 队列 / 分片 / 副本），再调数据库和应用细节，最后才做低层微优化。反过来先上复杂架构，可能把问题藏得更深。</p>
+      <p><strong>性能、成本、复杂度三角：</strong>原笔记在 denormalization 部分也强调，如果没有性能问题，通常不要为了“以防万一”引入冗余数据 / 异步 / 分片；优化同样有维护成本。</p>
+    </div>
+  
+</section>
+<section id="methods">
+<h2>优化手段</h2>
+    <h3>优化手段</h3>
+    <p>原笔记列出的常见手段是：cache / buffer / CDN、queue、批处理 + 异步、load balance、并行计算、replication、sharding。它们针对的瓶颈不同，不能互相替代。</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>手段</th><th>主要针对</th><th>怎么做</th><th>代价 / 注意</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Cache / buffer / CDN</td><td>重复读、跨设备速率差、远端延迟</td><td>缓存数据 / 计算结果；buffer 平滑生产者和消费者速度；CDN 把静态内容放在边缘</td><td>缓存一致性、失效、穿透 / 击穿 / 雪崩；write buffer 的持久性和顺序；CDN 的私有内容 / purge 问题</td></tr>
+          <tr><td>Queue</td><td>突发流量、异步解耦、削峰</td><td>请求先入队，消费者按能力处理；backpressure / 限流</td><td>增加端到端延迟；顺序、重复、积压、死信；队列本身可能成为瓶颈 / 单点</td></tr>
+          <tr><td>批处理 + 异步</td><td>高频小请求、fsync / RPC 固定开销</td><td>合并写入 / 网络请求 / 文件系统调用；group commit；后台任务</td><td>延迟换吞吐；批越大、等待越久；崩溃时批量状态、幂等和重试；可能影响可用性</td></tr>
+          <tr><td>Load balance</td><td>实例负载不均、无状态扩容</td><td>L4 / L7 / DNS / 客户端负载均衡；健康检查；对 stateful 使用一致性哈希 / slot</td><td>LB / DNS 自身瓶颈或 SPOF；粘性会话；健康检查误判；不均匀的请求成本</td></tr>
+          <tr><td>并行计算</td><td>可独立拆分的 CPU / I/O 工作</td><td>线程池、异步任务、MapReduce / 分区并行、Scatter-Gather</td><td>协调开销；共享资源竞争；fan-out 尾延迟；线程 / 连接耗尽；结果合并</td></tr>
+          <tr><td>Replication</td><td>读扩展、可用性、数据安全</td><td>只读副本、跨节点 / 跨机房副本、quorum / 共识</td><td>写放大、复制延迟、一致性 / 冲突；写吞吐通常受 leader / quorum 限制；见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a></td></tr>
+          <tr><td>Sharding</td><td>数据容量、写入吞吐、并行处理</td><td>按 key / 范围 / 哈希分片；分区路由；重平衡</td><td>跨分片查询 / 事务、热点、迁移；见<a href="../storage-internal/fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>cache 与 buffer 的区别</h3>
+    <p>原笔记给了一个有用的区分：<strong>cache 主要缓存计算结果 / 数据</strong>，追求“命中后更快”；<strong>buffer 主要为了降低不同硬件 / 组件之间的速率差</strong>，例如 read cache / write buffer、CPU 和磁盘之间的缓冲区、数据库的 buffer pool、网络发送 / 接收缓冲区。现代系统里两者有时混用，但设计关注点不同：</p>
+    <ul>
+      <li><strong>Cache：</strong>内容是否最新、是否过期、何时失效；代表是 read-through / cache-aside / CDN / 对象缓存。</li>
+      <li><strong>Buffer：</strong>空间是否足够、满了是丢弃还是阻塞 / 背压、失败时是否需要刷盘；代表是 socket buffer、WAL buffer、文件系统 buffer cache。</li>
+      <li><strong>Write buffer 的持久性：</strong>把写暂存在缓冲区减少慢设备等待，可能在崩溃时丢失；需要 fsync / WAL / 组提交等持久性设计。这也是<a href="../storage-internal/fundamentals/single-node/responsibilities.html">单机职责</a>里持久性与恢复的内容。</li>
+    </ul>
+
+    <h3>并行、异步与重试</h3>
+    <ul>
+      <li><strong>并行不总是更快：</strong>如果瓶颈是同一把锁、同一个 leader、同一个下游，增加并发只会增加等待 / 冲突；Fan-out 还会让尾延迟被最慢的分支支配。</li>
+      <li><strong>异步会改变错误模型：</strong>调用方拿到的“成功”可能只是“入队成功”；需要重试、幂等、顺序和最终状态监控；见<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>。</li>
+      <li><strong>批量与延迟：</strong>batch 能提高吞吐，但每条请求多等一段时间；需要按 SLO 设最大等待时间和批大小。</li>
+      <li><strong>重试要有上限：</strong>无上限重试、同步重试、超时层层叠加会导致重试风暴；用指数退避 + 抖动、熔断、请求预算和幂等。</li>
+    </ul>
+
+    <div class="info-box">
+      <p><strong>不要一次加很多手段。</strong>先对瓶颈做一次单变量实验：加缓存、加副本、调批大小分别测；否则无法知道收益来自哪里，也容易掩盖新瓶颈。性能优化本质上是一个测量—改变—验证的循环。</p>
+    </div>
+  
+</section>
+<section id="browser">
+<h2>浏览器与前端</h2>
+    <h3>浏览器侧的性能</h3>
+<img src="images/performance-browser-network.png" alt="原笔记的 Chrome DevTools Network 面板截图：显示 23 个请求、21.8 KB transferred，列表中可见来自多个域名的请求。">
+<div class="fig-cap">原《系统性能优化总结》图：Chrome DevTools 的 Network 面板，显示 23 个请求、21.8 KB transferred，列表中能看到多个域名的请求。原笔记用它说明浏览器对同域并发连接数的限制；这是历史截图，现代 HTTP/2 / HTTP/3 的连接复用会改变这一结论，见下文。</div>
+
+    <h3>原笔记的浏览器优化点</h3>
+    <ul>
+      <li><strong>同域连接数限制：</strong>浏览器对同一域名有并发连接数限制，因此资源过多时会被排队；原笔记建议把资源分到不同域名，绕过单个域名的并发限制。</li>
+      <li><strong>静态 / 动态分离：</strong>静态页面 / 资源直接走缓存 / CDN，动态请求才回到后端；减少后端请求量和渲染前等待时间。</li>
+      <li><strong>浏览器缓存：</strong>HTTP 缓存（Cache-Control、ETag / If-None-Match、Last-Modified）、版本化静态资源；没有利用浏览器缓存会让每次访问重新下载。</li>
+      <li><strong>HTTP 优化：</strong>响应头、ETag、压缩（gzip / brotli）等；原笔记的检查清单也提到“headers、etags、not gzipping”等问题。</li>
+      <li><strong>JS 单线程 / 事件循环：</strong>每个 window 有单线程 JS；长同步代码会阻塞渲染、点击、定时器和 XHR 回调。事件驱动把回调排入执行队列，<code>setTimeout</code> 并不保证精确按时执行——如果当前有长任务，回调会被推迟。</li>
+      <li><strong>用 DevTools 看真实请求：</strong>Network 面板能看到请求数、传输大小、瀑布图和等待时间；用这些数据判断是资源数量、连接排队、TTFB 还是渲染阻塞。</li>
+    </ul>
+
+    <h3>现代浏览器的修正</h3>
+    <ul>
+      <li><strong>HTTP/1.1 与 HTTP/2 / HTTP/3：</strong>HTTP/1.1 下多域名分片（domain sharding）能绕过每个 origin 的连接数限制；HTTP/2 在一个连接上多路复用多个请求，HTTP/3 基于 QUIC，继续拆很多域名可能增加 DNS、TLS、连接建立和缓存键的复杂度，收益不再普遍。是否分域名要按协议、CDN、TLS / 连接复用、资源类型实测，而不是照搬旧规则。</li>
+      <li><strong>源站合并与 CDN：</strong>关键静态资源可以放 CDN；同源静态 / 动态分离仍有助于缓存，但同源共享 cookie、鉴权和缓存策略，拆域也有隐私和配置成本。</li>
+      <li><strong>HTTP 缓存语义：</strong><code>Cache-Control: immutable</code> + 带 hash 的文件名适合长期缓存；HTML / API 要按敏感性、个性化、Vary 和鉴权设置，不能一概缓存。</li>
+      <li><strong>减少主线程阻塞：</strong>把 CPU 工作移到 Web Worker；拆分长任务；懒加载；压缩 / 合并请求；对图片、字体、脚本做带宽和优先级控制。原笔记说 JS 单线程，不是“浏览器只有一个线程”——渲染、网络、worker 等可以并行，但页面主线程上的 JS 仍会互相阻塞。</li>
+      <li><strong>测量：</strong>Network / Performance 面板、LCP / INP / CLS 等指标；在生产环境用 RUM（真实用户监控）观测不同设备、网络和地域，而不是只看本地开发机。</li>
+    </ul>
+
+    <div class="info-box">
+      <p><strong>历史截图要结合协议理解：</strong>图中把请求拆到多个域名，是 HTTP/1.1 时代的常见优化。今天如果使用 HTTP/2 / HTTP/3，盲目做域名分片可能得不偿失；但把静态内容放 CDN、使用缓存头、压缩资源、减少主线程长任务仍然有效。</p>
+      <p><strong>浏览器缓存也是缓存：</strong>它和 CDN / Redis 一样有一致性问题——发布新版本要处理缓存失效、哈希文件名、CDN purge 和用户端缓存；不能只配置“长期缓存”却不做版本化。</p>
+    </div>
+  
+</section>
+<section id="database">
+<h2>数据库优化</h2>
+    <h3>数据库优化</h3>
+    <p>原笔记把数据库优化分成 SQL、数据库配置、数据模型、应用简化、反范式 / 聚合 / 预计算、多机（分表 / 分片 / 读写分离）和缓存。重点提醒是：<strong>没有性能问题，通常不要为了“可能更快”而做反范式 / 分布式改造</strong>。</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>方向</th><th>常见手段</th><th>收益</th><th>代价 / 注意</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>SQL / 执行计划</td><td>看执行计划、索引命中、扫描行数；避免 SELECT *、N+1、全表扫描；优化 join / 排序 / 分页；减少请求往返</td><td>常是最直接、最低风险的收益</td><td>统计信息 / 数据分布变化会改变计划；索引有写放大和存储成本</td></tr>
+          <tr><td>索引</td><td>复合索引、覆盖索引、唯一约束；避免冗余索引；按查询模式设计</td><td>减少扫描 / 临时表 / 排序；提升点查 / 范围查</td><td>写入和存储成本；过多索引拖慢写入；低选择度索引收益有限</td></tr>
+          <tr><td>数据库配置</td><td>buffer pool / shared_buffers、连接数、work_mem / sort / hash 内存、WAL / checkpoint、fsync、autovacuum / compaction；参考 PostgreSQL、MySQL、所用引擎文档</td><td>减少 I/O、缓存更多热页、降低等待</td><td>参数依赖硬件 / 负载；盲目加大内存 / 连接数可能造成 swap、OOM、锁竞争；需要压测</td></tr>
+          <tr><td>数据模型</td><td>简化表 / 字段、当前与历史数据分开、合理类型 / 编码；必要时垂直拆分宽表</td><td>减少 I/O、索引大小、缓存压力</td><td>schema / 应用迁移；拆分后 join 变多或需要中间层；历史数据归档要考虑查询</td></tr>
+          <tr><td>反范式 / 冗余</td><td>在表里保存冗余字段、聚合结果</td><td>减少 join / 聚合计算</td><td>数据冗余、写放大、可能破坏一致性 / C 属性；原笔记建议没有性能问题通常不要做</td></tr>
+          <tr><td>预计算 / 聚合表</td><td>把统计 / 报表结果写入新表或物化视图；定时 / 增量刷新</td><td>读快；适合读多写少 / 固定聚合</td><td>刷新成本、延迟 / 旧数据、写入 / 变更同步；物化视图 / 缓存的维护策略</td></tr>
+          <tr><td>事务 / 锁</td><td>缩短事务、避免长事务、减少锁粒度 / 锁持有时间、拆分大事务；检查死锁 / 写写冲突</td><td>降低阻塞、提升并发</td><td>原子性 / 业务边界；拆分后可能需要补偿；见<a href="../storage-internal/fundamentals/single-node/transactions.html">单机事务</a></td></tr>
+          <tr><td>缓存</td><td>结果缓存、对象缓存、查询缓存、Redis / 本地缓存、CDN</td><td>挡住重复读；降低数据库负载</td><td>不一致 / 失效 / 雪崩；缓存不是主存储；见<a href="caching-and-messaging.html">缓存</a></td></tr>
+          <tr><td>读写分离</td><td>只读副本承接读流量；路由读 / 写</td><td>扩展读；隔离分析 / 报表查询</td><td>副本延迟、旧读、read-your-writes；见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>；需要业务能容忍</td></tr>
+          <tr><td>分表 / 分片</td><td>历史 / 时间分表；垂直分表（宽表拆成多张）；水平分表 / sharding（按业务 key）；读写分离 + 缓存</td><td>降低单表 / 单库容量和写压力；隔离冷热 / 宽表</td><td>跨分片 join / 事务；应用 / 中间件改造；需要路由与重平衡；见<a href="../storage-internal/fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>原笔记的分表策略</h3>
+    <ul>
+      <li><strong>历史 / 时间分表：</strong>把很老的历史数据拆出去，是水平分表的特例；降低热表大小，但查询要合并 / 归档策略。</li>
+      <li><strong>垂直分表：</strong>把上百列的宽表拆成多个列少的表；不减少记录数，但降低每行数据量和索引大小，改善 I/O 与缓存。</li>
+      <li><strong>水平分表：</strong>按应用特性按行切分；如果要 join，相关表要按同样的方式切 / 把数据放在同一分片，否则会变成跨库 / 跨分片 join，并可能引入分布式事务问题。</li>
+      <li><strong>读写分离：</strong>在用户能容忍短时间读不一致时，把读流量放到副本；如果业务要求 read-your-writes / 线性一致，就要读主或做版本 / 位置等待。</li>
+    </ul>
+
+    <h3>应用层简化：最重要的数据库优化</h3>
+    <p>原笔记有一句判断：“应用本身角度的简化，实际上我认为这个才是最重要的。”很多数据库压力来自应用不断发出重复 / 全量 / 串行请求，而不是数据库本身慢：</p>
+    <ul>
+      <li>合并查询 / 批量读写，避免 N+1；把循环内的单条 SQL 改为批量或预取。</li>
+      <li>只取需要的列和行；分页 / keyset pagination / 流式处理；避免把大结果集一次加载进内存。</li>
+      <li>把可异步 / 可预计算的逻辑移出请求路径；缓存重复计算；对读多写少的报表使用聚合表 / 物化视图。</li>
+      <li>不要在事务里做远程调用 / 等待用户；长事务会持有锁、快照和连接，影响其他请求。</li>
+      <li>连接池大小与数据库容量匹配；连接过多会造成上下文切换 / 锁竞争，过少则排队；监控池等待。</li>
+    </ul>
+
+    <div class="info-box">
+      <p><strong>反范式的代价：</strong>冗余字段 / 聚合表能减少 join，但会带来写放大、更新异常和一致性问题；如果源数据还在变化，必须同步更新冗余。原笔记说“没有性能问题通常不要做”，因为维护成本可能超过收益。</p>
+      <p><strong>配置不是魔法：</strong>PostgreSQL 的性能手册（原笔记链接的是旧版本的 9.1 文档）强调要从查询、索引、内存、连接、WAL / checkpoint 等系统看问题；配置值依赖硬件、数据量和负载，不能直接复制别人的参数。</p>
+    </div>
+    <p>数据库优化与存储引擎、事务和复制密切相关：buffer pool / page cache / WAL 见<a href="../storage-internal/fundamentals/single-node/storage.html">单机存储</a>，事务 / 锁 / 隔离见<a href="../storage-internal/fundamentals/single-node/transactions.html">单机事务</a>，副本延迟见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>。</p>
+  
+</section>
+<section id="distributed">
+<h2>分布式性能</h2>
+    <h3>分布式性能：延迟从哪里来</h3>
+    <p>单机性能主要看 CPU、内存、磁盘和连接；分布式系统还要加上网络 RTT、序列化、跨服务调用、协调协议、fan-out、排队和重试。端到端延迟可粗略拆成：服务处理时间 + 排队时间 + 网络时间 + 依赖调用时间 + 协调 / 复制时间；优化时要先知道哪一项最大。</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>来源</th><th>表现</th><th>缓解</th><th>代价 / 注意</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>协调 / 共识</td><td>Raft / Paxos / quorum / 2PC 需要多数派 RTT、持久化和日志；锁 / 租约 / 成员变更也要协调</td><td>缩小共识组 / 事务范围；减少每请求的协调；批量 / group commit；缓存读；单分区 / 单 key 设计；用 lease / read replica（定义清楚一致性）</td><td>降低协调可能削弱线性一致 / 原子提交；缓存和副本带来旧读；不要把一致性偷偷换取速度</td></tr>
+          <tr><td>fan-out / scatter-gather</td><td>一个请求发到很多分片 / 服务，等待所有结果；尾延迟被最慢分支支配；分支失败要重试 / 合并</td><td>减少 fan-out；预聚合 / 物化视图；本地索引 / 分区键设计；异步并行 + 超时；hedged request（谨慎）</td><td>预聚合会有延迟 / 刷新；并行 fan-out 增加下游负载；hedged 请求浪费资源</td></tr>
+          <tr><td>尾延迟 / straggler</td><td>p99 由慢节点、GC、磁盘抖动、慢副本、网络重传、队列造成；平均值掩盖问题</td><td>请求 deadline / 超时；隔离 / 摘除慢节点；减少 fan-out；hedged requests；副本读；分位数监控；负载均衡避免热点</td><td>超时 / 重试会增加负载；hedged 请求增加请求量；摘除慢节点可能误判容灾</td></tr>
+          <tr><td>重试 / 超时</td><td>调用方超时后重试，多个层同时重试，放大流量；抖动 + 雷群；重复副作用</td><td>指数退避 + 抖动；重试预算 / 断路器；幂等；只在可安全重试的请求上重试；端到端 deadline</td><td>不重试可能影响可用性；幂等和去重需要额外存储 / 逻辑</td></tr>
+          <tr><td>网络 / 服务链</td><td>DNS、TLS、连接建立、RPC / 序列化、跨地域 RTT、过多跳数；服务网格中间代理</td><td>连接复用 / keep-alive / 连接池；DNS 缓存；压缩；减少跨网络调用；批量；就近 / 同机房读取；把同步链改异步</td><td>缓存 TTL / 旧地址；压缩增加 CPU；异步改变语义和错误处理</td></tr>
+          <tr><td>路由 / 元数据 / 控制面</td><td>每次请求查“key 在哪个节点 / 服务在哪”；中心路由 / 元数据服务成为热点或单点</td><td>客户端缓存路由；分区元数据；本地缓存服务发现；重定向 / 重试；控制面与数据面分离</td><td>旧映射、路由信息一致性、缓存失效；见<a href="../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a></td></tr>
+          <tr><td>队列 / 异步</td><td>端到端延迟 = 排队时间 + 处理时间；积压 / backlog、死信、重试</td><td>容量 / 并发控制；优先级队列；backpressure；监控队列深度；批量消费</td><td>异步结果一致性、顺序、重复；队列本身有吞吐上限</td></tr>
+          <tr><td>复制 / 一致性</td><td>写等待副本 / quorum；读副本延迟；multi-leader 冲突；跨区域复制</td><td>读本地副本 / 读主；只把需要强一致的读放 leader；合并 / CRDT；减少跨区域同步；批量 / pipeline 复制</td><td>最终一致、旧读、冲突、可用性；见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>、<a href="../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Fan-out 与尾延迟放大</h3>
+    <p>一个请求 fan-out 到 N 个分片 / 服务并等待全部返回时，端到端延迟是这些分支的最大值，而不是平均值。即使每个分支的 p99 只有 1%，N = 100 时“至少有一个分支超过 p99”的概率约为 1 − 0.99<sup>100</sup> ≈ 63%。所以：</p>
+    <ul>
+      <li>把请求拆成更多并行分支会增加吞吐，但也可能把尾延迟放大；并行 ≠ 更快，取决于最慢分支。</li>
+      <li>减少不必要的 fan-out，优先让查询落在单分区 / 本地索引；不能减少时，考虑预聚合 / 物化视图 / 缓存（但缓存也有一致性问题）。</li>
+      <li>给每个依赖设置 deadline，超过后降级 / 返回部分结果 / 取消；避免整个请求被一个慢分支拖死。</li>
+      <li>hedged request 可以在主请求慢时再发一份到其他副本，降低尾延迟；但会增加负载、需要幂等，并用预算限制。</li>
+    </ul>
+
+    <h3>协调成本与“不要过度分布式”</h3>
+    <ul>
+      <li><strong>共识 / quorum：</strong>每条写都需要多数派持久化；group commit、批处理、pipeline 复制可以摊薄成本，但会增加延迟 / 事务语义。</li>
+      <li><strong>2PC / 分布式事务：</strong>跨节点 RTT、锁和 prepare 阻塞会放大延迟；尽量按业务 key 切分，让事务落在单分片；必要时用 saga / outbox（见<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>）。</li>
+      <li><strong>跨服务调用：</strong>每多一跳就多一次网络、排队和失败概率；能本地聚合 / 批量 / 缓存的，不要拆成同步 RPC；异步化要评估结果可见性。</li>
+      <li><strong>路由 / 服务发现：</strong>每请求查询中心目录会放大延迟；客户端缓存 / 本地缓存加版本变更；同时注意旧路由。</li>
+      <li><strong>复制：</strong>多副本提高可用性和读扩展，但写路径更重、跨地域 RTT 更大；不要用复制硬扛写吞吐。</li>
+      <li><strong>局部性：</strong>跨 AZ / 跨地域会引入 RTT；尽量数据就近、读本地副本、按地域分区；同时理解一致性 / 容灾取舍。</li>
+    </ul>
+
+    <div class="info-box">
+      <p><strong>分布式性能优化的优先级：</strong>先减少不必要的网络调用和 fan-out，再优化关键依赖的延迟 / 连接 / 批量，最后才考虑在容错协议上做微调。很多“性能问题”其实是慢依赖、重试、队列或锁造成的。</p>
+      <p><strong>吞吐与延迟的取舍：</strong>批处理 / 异步 / 预计算提升吞吐但可能增加单次延迟或旧读；并行 / fan-out 降低平均等待但放大尾延迟；一致性 / 协调增加延迟但保证语义。要把这些取舍写进 SLO，而不是只看 QPS。</p>
+    </div>
+  
+</section>
+<section id="checklist">
+<h2>瓶颈清单</h2>
+    <h3>瓶颈清单</h3>
+    <p>下面是原笔记的瓶颈清单，按主题归类并做了必要的术语校正；它适合当作定位时的检查表，不是要求一次全部优化。先从测量出的瓶颈出发，再有针对性地逐项验证。</p>
+
+    <h4>数据库</h4>
+    <ul>
+      <li>工作集超过可用内存（working set exceeds RAM）；热页被淘汰，I/O 上升。</li>
+      <li>长查询和短查询混在一起；长查询占资源 / 锁 / 内存，短查询被排队。</li>
+      <li>写写冲突（write-write conflicts）；锁、MVCC 冲突、重试导致吞吐下降。</li>
+      <li>大 join 占用内存 / 临时空间；执行计划不当、缺索引或连接方式错误。</li>
+      <li>补充检查：复制延迟、连接池耗尽、事务过长、统计信息 / 执行计划变化、慢查询和 N+1。</li>
+    </ul>
+
+    <h4>虚拟化 / 云环境</h4>
+    <ul>
+      <li>共享磁盘 / 存储带来“磁盘寻道”式的竞争和噪声邻居。</li>
+      <li>云上网络 I/O 波动、突发带宽 / 网络抖动。</li>
+      <li>共享 CPU / 内存 / 磁盘配额、抢占式实例；实例规格与负载不匹配。</li>
+    </ul>
+
+    <h4>编程 / 应用</h4>
+    <ul>
+      <li>线程：死锁、线程比事件模型更重、调试困难、扩展非线性。</li>
+      <li>事件驱动：回调复杂、状态在函数调用中如何保存、错误处理和堆栈难追踪。</li>
+      <li>缺乏 profiling、tracing、logging；没有可观测性就只能猜。</li>
+      <li>某一块不能扩展、单点（SPOF）、不能水平扩展、状态化应用（stateful apps）。</li>
+      <li>糟糕的设计：开发机上跑得不错，生产环境用户变多后必须重写。</li>
+      <li>算法复杂度；依赖服务（例如 DNS 查询）阻塞；栈空间限制。</li>
+    </ul>
+
+    <h4>磁盘</h4>
+    <ul>
+      <li>本地磁盘访问；随机磁盘 I/O 和大量磁盘寻道。</li>
+      <li>磁盘碎片化；文件系统 / 日志布局不合理。</li>
+      <li>SSD 在写入放大、垃圾回收、空间接近满或写缓存耗尽时会出现性能下降（不能简单理解为“写满一次容量就变慢”）。</li>
+      <li>同步 fsync、WAL / journal 和刷盘策略；RAID / 条带配置。</li>
+    </ul>
+
+    <h4>操作系统</h4>
+    <ul>
+      <li>fsync 刷新；Linux buffer cache 被填满 / 回收的压力。</li>
+      <li>TCP buffer 太小；文件描述符（file descriptor）限制；端口 / 连接数限制。</li>
+      <li>中断 / 软中断、上下文切换、调度延迟；电源 / 功耗预算。</li>
+      <li>内存回收 / swap、cgroup / 容器配额和限流。</li>
+    </ul>
+
+    <h4>缓存 / CPU cache</h4>
+    <ul>
+      <li>不用缓存导致数据库被重复请求打爆（原笔记说的 memcached 场景）；HTTP 缓存头 / ETag / gzip 未使用；浏览器缓存没有利用。</li>
+      <li>字节码 / OPcache 等运行时代码缓存缺失。</li>
+      <li>L1 / L2 / L3 cache、TLB、内存局部性：顺序访问、紧凑结构、批处理、压缩数据上的直接计算；指针追逐、随机访问会降低缓存命中。</li>
+      <li>缓存本身的一致性、失效、雪崩和容量压力，见<a href="caching-and-messaging.html">缓存</a>。</li>
+    </ul>
+
+    <h4>CPU</h4>
+    <ul>
+      <li>CPU 过载；上下文切换过多；线程 / 核心比例不合理；系统调用太多。</li>
+      <li>I/O 等待：CPU 都在等同一个慢设备 / 慢依赖，看起来 CPU 不高但吞吐上不去。</li>
+      <li>CPU 缓存一致性 / false sharing / 锁 / 原子操作开销。</li>
+      <li>背板 / 总线 / 网络吞吐（backplane throughput）；NUMA 远程内存访问。</li>
+    </ul>
+
+    <h4>网络</h4>
+    <ul>
+      <li>网卡打满；IRQ 饱和；软中断占用 100% CPU；丢包和重传。</li>
+      <li>DNS 查询延迟 / 失败；意外路由路径；跨地域 RTT。</li>
+      <li>网络磁盘访问 / 共享 SAN；服务器故障无响应；慢节点。</li>
+      <li>连接建立 / TLS 握手 / keep-alive / 连接池 / 代理跳数。</li>
+    </ul>
+
+    <h4>内存</h4>
+    <ul>
+      <li>OOM kill 进程；内存不足进入 swap，磁盘抖动导致整体变慢。</li>
+      <li>分配器开销、内存碎片、对象生命周期过长 / 泄漏。</li>
+      <li>Java GC 暂停；C / C++ malloc 在长时间运行后变慢；容器内存 limit 触发回收。</li>
+    </ul>
+
+    <h4>分布式 / 协调</h4>
+    <ul>
+      <li>协调 / 共识 / quorum / 2PC / 分布式锁的 RTT 和持久化成本。</li>
+      <li>fan-out、scatter-gather、跨分片聚合、尾延迟放大。</li>
+      <li>重试风暴、超时设置不合理、跨服务依赖链路过长。</li>
+      <li>路由 / 元数据 / 服务发现 / DNS 的中心节点成为瓶颈；成员变更导致重平衡或请求错路由。</li>
+      <li>重平衡 / 数据迁移与在线流量争抢资源；见<a href="../storage-internal/fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
+    </ul>
+
+    <h4>组织 / 工程约束</h4>
+    <ul>
+      <li>测试时间、开发时间、团队规模、预算、代码债（原笔记列出的 Process 因素）。</li>
+      <li>这些不是单次请求的运行时瓶颈，但会限制你能做的优化、验证速度和演进能力；缺少压测 / 预算同样会变成问题。</li>
+    </ul>
+
+    <div class="info-box">
+      <p><strong>不要把清单当“全部检查项”：</strong>瓶颈清单是提示，不是保证。实际系统里最常见的是少数几个热点；先集中解决它们，再回到清单验证是否还有遗漏。</p>
+    </div>
+  
+</section>
+<section id="mistakes">
+<h2>常见错误</h2>
+    <h3>常见错误</h3>
+    <ul>
+      <li><strong>不测量就优化：</strong>凭直觉加缓存 / 加机器 / 改配置；可能优化了非关键路径，甚至引入新问题。</li>
+      <li><strong>只看平均值：</strong>p99 / p999 由慢依赖、GC、队列和 fan-out 支配；平均值下降不一定用户体验变好。</li>
+      <li><strong>把性能问题当可扩展性问题：</strong>加机器不能解决单线程 / 单 leader / 锁竞争 / 慢查询；扩容也不能替代算法和查询优化。</li>
+      <li><strong>缓存 / 队列 / 批处理解决所有问题：</strong>它们改变延迟和一致性 / 顺序 / 持久性；缓存会引入失效和雪崩，队列会积压，batch 会增加等待。</li>
+      <li><strong>把缓存和 buffer 混为一谈：</strong>cache 是重复数据 / 计算结果，buffer 是速率匹配；write buffer 不等于持久化，需单独设计 WAL / fsync / 恢复。</li>
+      <li><strong>为了“可能更快”做反范式：</strong>冗余数据会带来写放大和一致性维护；原笔记建议没有性能问题通常不要做。</li>
+      <li><strong>把全部数据加载进内存：</strong>working set、GC、swap、启动时间会反噬；应只缓存热数据 / 流式处理。</li>
+      <li><strong>在事务里做远程调用 / 等用户：</strong>长事务持有锁、快照和连接，放大等待和超时。</li>
+      <li><strong>读写分离 / 复制不考虑延迟：</strong>只读副本有复制延迟；如果业务要求 read-your-writes，需要读主、等待位置或版本检查。</li>
+      <li><strong>把复制当写扩展：</strong>复制主要提升可用性 / 读扩展 / 数据安全；写路径仍受 leader / quorum 限制，过多副本会放大写入成本。</li>
+      <li><strong>分片但不做路由 / 重平衡：</strong>新节点空载、热点分片、旧节点过载；数据不会自动均匀。</li>
+      <li><strong>忽略协调 / fan-out 成本：</strong>每跨一个服务、每多一个多数派 RTT、每多一个分片都可能放大延迟和尾延迟；局部优化抵不过全局协调。</li>
+      <li><strong>重试没有预算 / 抖动：</strong>超时重试层层叠加会放大负载、形成雷群；需要幂等、退避 + 抖动、断路器、请求 deadline。</li>
+      <li><strong>忽略尾部和对慢节点的监控：</strong>只看平均 CPU / QPS 会漏掉 straggler、GC 暂停、慢副本和队列积累。</li>
+      <li><strong>忽略资源硬限制：</strong>连接数、文件描述符、端口、TCP buffer、内存 limit / OOM、磁盘空间、网卡 / IRQ、服务配额。</li>
+      <li><strong>忽略数据库连接池：</strong>实例变多但 DB max_connections 不变，连接被打满；池太小又排队。连接池要按容量调。</li>
+      <li><strong>浏览器层面照搬旧规则：</strong>HTTP/2 / HTTP/3 下盲目域名分片未必有收益；但静态 / 动态分离、缓存头、压缩、减少主线程长任务仍有价值。</li>
+      <li><strong>把“profiling 缺失”当成正常：</strong>没有 tracing / metrics / profiling 就无法定位；在压测和生产中要能从入口追到依赖和资源。</li>
+      <li><strong>忽略成本 / 团队 / 运维：</strong>优化方案如果增加太多复杂度、无法部署和观测，长期会变成性能债；原笔记的 Process 因素（测试 / 开发时间、团队、预算、代码债）也是约束。</li>
+      <li><strong>把一次压测当结论：</strong>负载模型、数据分布、冷缓存、GC、网络、并发模式都影响结果；要持续测量并在生产验证。</li>
+    </ul>
+
+    <div class="info-box">
+      <p><strong>一句话：</strong>先找瓶颈，再按“算法 / 架构 → 数据访问 → 缓存 / 队列 / 批量 → 依赖 / 协调”逐层优化；性能是当前负载下的效率，可扩展性是负载增长时的能力。每次优化都要验证延迟、吞吐、正确性、成本和可运维性。</p>
+    </div>
+  
+</section>
+
+<div class="footer">
+<p>来源：《系统性能优化总结》（有道云笔记 · 链接所在目录）；1 张原图放在 <code>images/performance-browser-network.png</code>。</p>
+    <p>参考：<a href="https://www.postgresql.org/docs/current/performance-tips.html" target="_blank" rel="noopener">PostgreSQL: Performance Tips</a>、<a href="https://www.brendangregg.com/usemethod.html" target="_blank" rel="noopener">Brendan Gregg: The USE Method</a>、<a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching" target="_blank" rel="noopener">MDN: HTTP caching</a>、<a href="https://www.rfc-editor.org/rfc/rfc9113.html" target="_blank" rel="noopener">RFC 9113: HTTP/2</a>、<a href="https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf" target="_blank" rel="noopener">Scaling Memcache at Facebook</a>。</p>
+  <p>延伸阅读：<a href="caching-and-messaging.html">缓存与消息队列选型</a> · <a href="traffic-management.html">流量治理</a> · <a href="high-availability.html">高可用</a></p>
+</div>
+
+</body>
+</html>
