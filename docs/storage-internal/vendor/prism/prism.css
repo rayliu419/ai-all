@@ -1,0 +1,77 @@
+/*
+ * Prism token colors adapted to the storage-internal palette.
+ * Base code/pre typography lives in the page styles.
+ */
+.token.comment,
+.token.prolog,
+.token.doctype,
+.token.cdata {
+  color: var(--ink-3);
+  font-style: italic;
+}
+
+.token.punctuation {
+  color: var(--ink-2);
+}
+
+.token.property,
+.token.tag,
+.token.boolean,
+.token.number,
+.token.constant,
+.token.symbol,
+.token.deleted {
+  color: #7a4d00;
+}
+
+.token.selector,
+.token.attr-name,
+.token.string,
+.token.char,
+.token.builtin,
+.token.inserted {
+  color: #2f6f4f;
+}
+
+.token.operator,
+.token.entity,
+.token.url {
+  color: var(--ink-2);
+}
+
+.token.atrule,
+.token.attr-value,
+.token.keyword {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.token.function,
+.token.class-name {
+  color: #1f5f8b;
+}
+
+.token.regex,
+.token.important,
+.token.variable,
+.token.annotation {
+  color: #6b3fa0;
+}
+
+.token.namespace,
+.token.generics {
+  color: var(--ink-2);
+}
+
+.token.important,
+.token.bold {
+  font-weight: 600;
+}
+
+.token.italic {
+  font-style: italic;
+}
+
+.token.entity {
+  cursor: help;
+}

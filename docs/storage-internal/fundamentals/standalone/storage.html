@@ -22,6 +22,7 @@
       <ul>
         <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB5304e931dee43077e6fa7b804d2ef5ed/" target="_blank" rel="noopener"><span class="ref-title">内存和存储基础</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
         <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB1984624f04ddf495d71d543dd6ea4971/" target="_blank" rel="noopener"><span class="ref-title">基于单机构建分布式存储的范式</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB47bade980a538022953821daf41eb2a4/note/WEB6c072ac417baf4f37ce6c9ae18290036/" target="_blank" rel="noopener"><span class="ref-title">分布式架构的单机组件</span><span class="ref-meta">有道云笔记 · 基础架构设计</span></a></li>
       </ul>
     </div>
   </header>
@@ -145,6 +146,9 @@
           <tr><td>SSTable</td><td>键有序、不可变的数据块 + 索引 + 过滤器</td><td>点查、范围扫描、合并</td><td>顺序写 + compaction</td><td>LevelDB、RocksDB、Cassandra</td></tr>
           <tr><td>列式文件</td><td>行组内按列分块</td><td>扫描、聚合少数列</td><td>批量写</td><td>Parquet、ORC</td></tr>
           <tr><td>WAL 段</td><td>追加日志，记录重做/撤销信息</td><td>顺序写、恢复重放</td><td>追加</td><td>各类存储引擎的崩溃恢复</td></tr>
+          <tr><td>元数据镜像 + 操作日志</td><td>内存中的命名空间 / 文件映射 + edits 日志，周期 checkpoint 成快照（HDFS 称 fsimage）</td><td>元数据查询、重启恢复</td><td>追加操作日志 + 周期快照</td><td>GFS / HDFS NameNode 元数据</td></tr>
+          <tr><td>不可变倒排段</td><td>segment 中存词典、倒排表、stored fields、doc values 等；删除用 liveDocs 标记</td><td>全文检索、聚合</td><td>写新段 + 后台 merge</td><td>Lucene / Elasticsearch</td></tr>
+          <tr><td>追加消息日志 + 索引</td><td>CommitLog 按到达顺序追加；ConsumeQueue / IndexFile 另写定位索引</td><td>顺序写、按 offset 读、按 key 查</td><td>追加消息 + 后台构建索引</td><td>RocketMQ</td></tr>
         </tbody>
       </table>
     </div>
@@ -161,6 +165,13 @@
     <p><strong>SSTable</strong>（Sorted String Table）把键值对按 key 排好，写成不可变文件。常见结构是数据块 + 索引块 + 过滤器块（Bloom filter）+ footer；块级压缩和 checksum。不可变带来两个好处：写路径简单、读路径可以做二分和合并；代价是更新/删除要写新版本，旧版本靠 compaction 清理。</p>
     <p><strong>WAL</strong>（Write-Ahead Log）是追加写的日志。它先把“要改什么”顺序写下来，再改数据页；崩溃后从 WAL 重放。典型日志记录包含长度、类型、LSN、校验码和负载；实际系统还会做 group commit、checkpoint、日志段轮转。WAL 解决的是持久性和恢复，不是查询加速。</p>
     <p><strong>Manifest</strong> 这类元数据文件记录当前有哪些文件、属于哪一层、key 范围、序列号和 compaction 状态。系统用一次原子切换（例如 CURRENT 文件）发布一个新的版本，崩溃后从 manifest 恢复文件集合。</p>
+    <p>这三个系统例子来自《分布式架构的单机组件》，但它们并不是同一种“append log”：</p>
+    <ul class="plain">
+      <li><strong>GFS / HDFS 元数据</strong>：操作日志 + 周期 checkpoint。</li>
+      <li><strong>Lucene</strong>：写一次、不可变的 segment + 后台 merge。</li>
+      <li><strong>RocketMQ</strong>：追加 CommitLog + 派生索引。</li>
+    </ul>
+    <p>共同点是把随机更新尽量变成追加写或写一次，再用元数据 / 索引定位；压缩和合并整理则控制存储成本与读放大。</p>
 
     <div class="note">
       <p><strong>文件格式不只是“序列化”。</strong>它同时决定索引、压缩、校验、崩溃恢复、升级兼容和工具链。一个格式一旦落到磁盘上，改动成本往往比内存里的数据结构高得多。</p>
@@ -180,7 +191,12 @@
     </ul>
 
     <h3>LSM-tree：追加写 + 分层合并</h3>
-    <p>LSM（Log-Structured Merge-tree）把写入先变成顺序写：写 WAL，插入内存中的有序表（MemTable）；MemTable 满了就冻结成 Immutable MemTable，刷成 L0 SSTable；后台 compaction 再把 L0 与下层合并。</p>
+    <p>LSM（Log-Structured Merge-tree）把写入先变成顺序写：</p>
+    <ul class="plain">
+      <li>写 WAL，插入内存中的有序表（MemTable）。</li>
+      <li>MemTable 满了就冻结成 Immutable MemTable，刷成 L0 SSTable。</li>
+      <li>后台 compaction 再把 L0 与下层合并。</li>
+    </ul>
 
     <figure class="diagram">
       <div class="diagram-scroll">
@@ -255,6 +271,16 @@
       <li><strong>缓冲池</strong>：数据库 buffer pool 缓存页，配合 LRU/Clock 等淘汰策略；OS page cache 可能做二次缓存。考虑 direct I/O、mmap、write-back / write-through 时，要清楚数据在哪一层、谁负责 fsync。</li>
     </ul>
 
+    <div class="note">
+      <p><strong>内存和文件怎么分工：</strong></p>
+      <ul class="plain">
+        <li><strong>热路径</strong>：用内存数据结构满足查询和写入。</li>
+        <li><strong>持久性</strong>：靠顺序写日志落到文件；崩溃后加载 checkpoint / 快照，再重放 WAL 重建内存结构。</li>
+        <li><strong>确认边界</strong>：异步刷盘时，返回成功可能只表示数据已经写入 page cache；如果副本也只在 page cache，同时掉电仍可能丢。要严格持久，就在确认前 fsync。</li>
+      </ul>
+      <p>复制和持久化的区别见 <a href="responsibilities.html">单机职责</a>；这里只强调 page cache 的确认不等于 fsync。</p>
+    </div>
+
     <h3>索引本身也是存储结构</h3>
     <p>主索引决定数据的物理组织（聚簇），二级索引保存键到主键/RID 的映射；覆盖索引把查询需要的列放进索引。B-tree、哈希、位图、倒排、向量索引等各有适用查询。索引会增加写放大和空间占用，不是越多越好。</p>
 
@@ -290,6 +316,22 @@
   </section>
 
   <section class="panel" id="panel-paradigm" role="tabpanel" aria-labelledby="tab-paradigm" tabindex="0" hidden>
+    <h2>单机组件 + 分布式协议</h2>
+    <p>分布式架构通常由两类组件组成：</p>
+    <ul class="plain">
+      <li><strong>单机组件</strong>：负责本机的功能实现。</li>
+      <li><strong>分布式协议层</strong>：负责把多个单机组织成系统。</li>
+    </ul>
+    <p>把两者分开，是为了把“本机数据怎么放、怎么写、怎么恢复”和“多机之间怎么复制、选主、排序、路由”分开设计，避免把所有问题都塞进一个单体。</p>
+    <p>边界也不是绝对的。Kafka 早期把集群元数据交给 ZooKeeper，Broker 专注日志读写；新版本用 KRaft 把元数据管理收回 Kafka 自身。这相当于把一种分布式协议组件内聚进系统，并没有取消分层：日志存储、元数据和控制面仍然各有职责。</p>
+    <p>单机组件的难点主要在三处：</p>
+    <ul class="plain">
+      <li>通过 OS 提供的低层 API 做 I/O（page cache、<code>fsync</code>、<code>O_DIRECT</code>、<code>mmap</code>、<code>io_uring</code> 等边界要清楚）。</li>
+      <li>设计磁盘上的元数据、日志和索引格式。</li>
+      <li>协调内存与文件，让热路径留在内存、持久性落到文件。</li>
+    </ul>
+    <p>上面几节分别展开了这三点，下面再看它们怎样接到分布式层。</p>
+
     <h2>单机引擎 + 分布式中间层</h2>
     <p>从底层直接构建一个分布式存储很难，工作量也大。大多数系统采用一个更现实的范式：<strong>底层选一个成熟的单机存储引擎，上层实现分布式语义</strong>。分布式层不是替代单机引擎，而是在它之上补上复制、成员、路由、一致性和冲突处理。</p>
 
@@ -311,15 +353,33 @@
     <ul class="plain">
       <li><strong>元数据管理</strong>：有哪些表 / 索引 / 分片，位置、版本、schema、配置放在哪。</li>
       <li><strong>成员关系管理</strong>：新节点怎么发现集群、怎么加入、怎么离开；谁来决定。</li>
-      <li><strong>数据分割与路由</strong>：数据按什么规则分到节点；客户端请求找谁；位置信息怎么同步。</li>
+      <li><strong>数据分割与路由</strong>：
+        <ul class="plain">
+          <li>数据按什么规则分到节点。</li>
+          <li>客户端请求找谁。</li>
+          <li>位置信息怎么同步。</li>
+        </ul>
+      </li>
       <li><strong>集群状态维护</strong>：心跳、故障检测、节点宕机、副本不足时的告警与修复。</li>
-      <li><strong>数据复制</strong>：驱动单机引擎之间的复制；副本少于期望值时怎么补齐；bootstrap / repair 怎么和正常读写并存。</li>
+      <li><strong>数据复制</strong>：
+        <ul class="plain">
+          <li>驱动单机引擎之间的复制。</li>
+          <li>副本少于期望值时怎么补齐。</li>
+          <li>bootstrap / repair 怎么和正常读写并存。</li>
+        </ul>
+      </li>
       <li><strong>读写流程与语义</strong>：写几个副本、读几个副本、是否等待 quorum、暴露什么一致性/事务语义。</li>
       <li><strong>冲突处理</strong>：多主 / 无主场景下并发写的检测与解决；由系统、客户端还是用户来合并。</li>
     </ul>
 
     <h3>成员管理为什么常常需要一个主节点</h3>
-    <p>从原笔记的例子看：ES 新节点加入要由 master 处理，master 自身通常有备份；Etcd 节点通过已有集群加入，成员关系本身也是数据，需要通过 Raft 表决；Cassandra 新节点通过 seed 节点加入，seed 是 gossip 的热点，通常是每个数据中心 2–3 个。Kafka / Pulsar 则把这类元数据交给外置的 ZooKeeper / Etcd。</p>
+    <p>从原笔记的例子看：</p>
+    <ul class="plain">
+      <li>ES 新节点加入要由 master 处理，master 自身通常有备份。</li>
+      <li>Etcd 节点通过已有集群加入，成员关系本身也是数据，需要通过 Raft 表决。</li>
+      <li>Cassandra 新节点通过 seed 节点加入，seed 是 gossip 的热点，通常是每个数据中心 2–3 个。</li>
+      <li>Kafka / Pulsar 则把这类元数据交给外置的 ZooKeeper / Etcd。</li>
+    </ul>
     <p>共同点是：成员关系需要强一致，否则切换后不同节点对“谁是成员”会意见不一致。因此要么用共识实现，要么交给一个共识系统。成员管理本身也会成为吞吐和可用性的瓶颈，需要备份、选举和故障切换。</p>
 
     <h3>引擎的选择会改变分布式层的设计</h3>
@@ -336,7 +396,7 @@
   </section>
 
   <footer class="doc-foot">
-    <p>来源：《内存和存储基础》《基于单机构建分布式存储的范式》（有道云笔记 · 链接所在目录），补文件格式与存储引擎的通用原理。</p>
+    <p>来源：《内存和存储基础》《基于单机构建分布式存储的范式》（有道云笔记 · 链接所在目录）、《分布式架构的单机组件》（有道云笔记 · 基础架构设计），补文件格式与存储引擎的通用原理。</p>
     <p>图片：assets/storage/01.png（原《内存和存储基础》插图）；其余为本文内联 SVG。本组迁移只保留 html，不生成 md。</p>
     <p class="cite">延伸：<a href="https://github.com/google/leveldb/blob/main/doc/impl.md" target="_blank" rel="noopener">LevelDB 实现文档</a>（log / SSTable / compaction）、<a href="https://github.com/facebook/rocksdb/wiki/Compaction" target="_blank" rel="noopener">RocksDB Wiki: Compaction</a>、<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a> 第 3 章。</p>
   </footer>

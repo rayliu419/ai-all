@@ -58,7 +58,13 @@
       <li><strong>按服务看 RED：</strong>Rate（请求速率）、Errors（错误）、Duration（延迟）；判断是流量变多、错误重试，还是单请求变慢。</li>
       <li><strong>按资源看 USE：</strong>Utilization（使用率）、Saturation（排队 / 饱和）、Errors（错误）；CPU 很忙不等于瓶颈，可能是在等 I/O、等锁、等下游。</li>
       <li><strong>profiling：</strong>CPU profile、off-CPU / 阻塞分析、内存分配、GC、锁竞争、系统调用；数据库看执行计划和慢查询。</li>
-      <li><strong>对照基线并控制变量：</strong>一次改变一个因素；区分 workload 变化和代码变化；做有代表性的压测，覆盖热 key、慢依赖、尾部请求。</li>
+      <li><strong>对照基线并控制变量：</strong>
+        <ul class="plain">
+          <li>一次改变一个因素。</li>
+          <li>区分 workload 变化和代码变化。</li>
+          <li>做有代表性的压测，覆盖热 key、慢依赖、尾部请求。</li>
+        </ul>
+      </li>
       <li><strong>跟踪瓶颈漂移：</strong>修掉 CPU 后 I/O 变成瓶颈，修掉 DB 后网络 / fan-out 变成瓶颈；每轮重新测量。</li>
     </ol>
 
@@ -123,7 +129,13 @@
     <h3>常见硬件与架构层次的直觉</h3>
     <ul>
       <li><strong>算法复杂度：</strong>原笔记的瓶颈清单把 algorithm complexity 列为独立项；在数据量变大时，复杂度可能比常数因子更致命。</li>
-      <li><strong>CPU cache / TLB / 内存局部性：</strong>原清单提到 L1/L2 cache 和 TLB；顺序访问、紧凑布局、批处理、压缩数据上的直接计算可以改善缓存；反过来指针追逐、随机访问会变慢。</li>
+      <li><strong>CPU cache / TLB / 内存局部性：</strong>
+        <ul class="plain">
+          <li>原清单提到 L1/L2 cache 和 TLB。</li>
+          <li>顺序访问、紧凑布局、批处理、压缩数据上的直接计算可以改善缓存。</li>
+          <li>反过来，指针追逐、随机访问会变慢。</li>
+        </ul>
+      </li>
       <li><strong>同步 vs 异步 / 线程 vs 事件：</strong>线程模型可能带来上下文切换、锁和调试问题；事件驱动降低线程开销，但回调复杂、状态难追踪。需要按负载和团队能力选择。</li>
       <li><strong>依赖调用：</strong>DNS、RPC、TLS、授权、配置查询都可能阻塞在关键路径上；先看关键路径上的串行依赖，而不是只看本机 CPU。</li>
     </ul>
@@ -161,13 +173,19 @@
     <ul>
       <li><strong>Cache：</strong>内容是否最新、是否过期、何时失效；代表是 read-through / cache-aside / CDN / 对象缓存。</li>
       <li><strong>Buffer：</strong>空间是否足够、满了是丢弃还是阻塞 / 背压、失败时是否需要刷盘；代表是 socket buffer、WAL buffer、文件系统 buffer cache。</li>
-      <li><strong>Write buffer 的持久性：</strong>把写暂存在缓冲区减少慢设备等待，可能在崩溃时丢失；需要 fsync / WAL / 组提交等持久性设计。这也是<a href="../storage-internal/fundamentals/single-node/responsibilities.html">单机职责</a>里持久性与恢复的内容。</li>
+      <li><strong>Write buffer 的持久性：</strong>把写暂存在缓冲区减少慢设备等待，可能在崩溃时丢失；需要 fsync / WAL / 组提交等持久性设计。这也是<a href="../storage-internal/fundamentals/standalone/responsibilities.html">单机职责</a>里持久性与恢复的内容。</li>
     </ul>
 
     <h3>并行、异步与重试</h3>
     <ul>
       <li><strong>并行不总是更快：</strong>如果瓶颈是同一把锁、同一个 leader、同一个下游，增加并发只会增加等待 / 冲突；Fan-out 还会让尾延迟被最慢的分支支配。</li>
-      <li><strong>异步会改变错误模型：</strong>调用方拿到的“成功”可能只是“入队成功”；需要重试、幂等、顺序和最终状态监控；见<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>。</li>
+      <li><strong>异步会改变错误模型：</strong>
+        <ul class="plain">
+          <li>调用方拿到的“成功”可能只是“入队成功”。</li>
+          <li>需要重试、幂等、顺序和最终状态监控。</li>
+          <li>见<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>。</li>
+        </ul>
+      </li>
       <li><strong>批量与延迟：</strong>batch 能提高吞吐，但每条请求多等一段时间；需要按 SLO 设最大等待时间和批大小。</li>
       <li><strong>重试要有上限：</strong>无上限重试、同步重试、超时层层叠加会导致重试风暴；用指数退避 + 抖动、熔断、请求预算和幂等。</li>
     </ul>
@@ -200,7 +218,16 @@
       <li><strong>HTTP/1.1 与 HTTP/2 / HTTP/3：</strong>HTTP/1.1 下多域名分片（domain sharding）能绕过每个 origin 的连接数限制；HTTP/2 在一个连接上多路复用多个请求，HTTP/3 基于 QUIC，继续拆很多域名可能增加 DNS、TLS、连接建立和缓存键的复杂度，收益不再普遍。是否分域名要按协议、CDN、TLS / 连接复用、资源类型实测，而不是照搬旧规则。</li>
       <li><strong>源站合并与 CDN：</strong>关键静态资源可以放 CDN；同源静态 / 动态分离仍有助于缓存，但同源共享 cookie、鉴权和缓存策略，拆域也有隐私和配置成本。</li>
       <li><strong>HTTP 缓存语义：</strong><code>Cache-Control: immutable</code> + 带 hash 的文件名适合长期缓存；HTML / API 要按敏感性、个性化、Vary 和鉴权设置，不能一概缓存。</li>
-      <li><strong>减少主线程阻塞：</strong>把 CPU 工作移到 Web Worker；拆分长任务；懒加载；压缩 / 合并请求；对图片、字体、脚本做带宽和优先级控制。原笔记说 JS 单线程，不是“浏览器只有一个线程”——渲染、网络、worker 等可以并行，但页面主线程上的 JS 仍会互相阻塞。</li>
+      <li><strong>减少主线程阻塞：</strong>
+        <ul class="plain">
+          <li>把 CPU 工作移到 Web Worker。</li>
+          <li>拆分长任务。</li>
+          <li>懒加载。</li>
+          <li>压缩 / 合并请求。</li>
+          <li>对图片、字体、脚本做带宽和优先级控制。</li>
+          <li>原笔记说 JS 单线程，不是“浏览器只有一个线程”——渲染、网络、worker 等可以并行，但页面主线程上的 JS 仍会互相阻塞。</li>
+        </ul>
+      </li>
       <li><strong>测量：</strong>Network / Performance 面板、LCP / INP / CLS 等指标；在生产环境用 RUM（真实用户监控）观测不同设备、网络和地域，而不是只看本地开发机。</li>
     </ul>
 
@@ -227,7 +254,7 @@
           <tr><td>数据模型</td><td>简化表 / 字段、当前与历史数据分开、合理类型 / 编码；必要时垂直拆分宽表</td><td>减少 I/O、索引大小、缓存压力</td><td>schema / 应用迁移；拆分后 join 变多或需要中间层；历史数据归档要考虑查询</td></tr>
           <tr><td>反范式 / 冗余</td><td>在表里保存冗余字段、聚合结果</td><td>减少 join / 聚合计算</td><td>数据冗余、写放大、可能破坏一致性 / C 属性；原笔记建议没有性能问题通常不要做</td></tr>
           <tr><td>预计算 / 聚合表</td><td>把统计 / 报表结果写入新表或物化视图；定时 / 增量刷新</td><td>读快；适合读多写少 / 固定聚合</td><td>刷新成本、延迟 / 旧数据、写入 / 变更同步；物化视图 / 缓存的维护策略</td></tr>
-          <tr><td>事务 / 锁</td><td>缩短事务、避免长事务、减少锁粒度 / 锁持有时间、拆分大事务；检查死锁 / 写写冲突</td><td>降低阻塞、提升并发</td><td>原子性 / 业务边界；拆分后可能需要补偿；见<a href="../storage-internal/fundamentals/single-node/transactions.html">单机事务</a></td></tr>
+          <tr><td>事务 / 锁</td><td>缩短事务、避免长事务、减少锁粒度 / 锁持有时间、拆分大事务；检查死锁 / 写写冲突</td><td>降低阻塞、提升并发</td><td>原子性 / 业务边界；拆分后可能需要补偿；见<a href="../storage-internal/fundamentals/standalone/transactions.html">单机事务</a></td></tr>
           <tr><td>缓存</td><td>结果缓存、对象缓存、查询缓存、Redis / 本地缓存、CDN</td><td>挡住重复读；降低数据库负载</td><td>不一致 / 失效 / 雪崩；缓存不是主存储；见<a href="caching-and-messaging.html">缓存</a></td></tr>
           <tr><td>读写分离</td><td>只读副本承接读流量；路由读 / 写</td><td>扩展读；隔离分析 / 报表查询</td><td>副本延迟、旧读、read-your-writes；见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>；需要业务能容忍</td></tr>
           <tr><td>分表 / 分片</td><td>历史 / 时间分表；垂直分表（宽表拆成多张）；水平分表 / sharding（按业务 key）；读写分离 + 缓存</td><td>降低单表 / 单库容量和写压力；隔离冷热 / 宽表</td><td>跨分片 join / 事务；应用 / 中间件改造；需要路由与重平衡；见<a href="../storage-internal/fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a></td></tr>
@@ -257,7 +284,7 @@
       <p><strong>反范式的代价：</strong>冗余字段 / 聚合表能减少 join，但会带来写放大、更新异常和一致性问题；如果源数据还在变化，必须同步更新冗余。原笔记说“没有性能问题通常不要做”，因为维护成本可能超过收益。</p>
       <p><strong>配置不是魔法：</strong>PostgreSQL 的性能手册（原笔记链接的是旧版本的 9.1 文档）强调要从查询、索引、内存、连接、WAL / checkpoint 等系统看问题；配置值依赖硬件、数据量和负载，不能直接复制别人的参数。</p>
     </div>
-    <p>数据库优化与存储引擎、事务和复制密切相关：buffer pool / page cache / WAL 见<a href="../storage-internal/fundamentals/single-node/storage.html">单机存储</a>，事务 / 锁 / 隔离见<a href="../storage-internal/fundamentals/single-node/transactions.html">单机事务</a>，副本延迟见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>。</p>
+    <p>数据库优化与存储引擎、事务和复制密切相关：buffer pool / page cache / WAL 见<a href="../storage-internal/fundamentals/standalone/storage.html">单机存储</a>，事务 / 锁 / 隔离见<a href="../storage-internal/fundamentals/standalone/transactions.html">单机事务</a>，副本延迟见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>。</p>
   </section>
 
   <section class="panel" id="panel-distributed" role="tabpanel" aria-labelledby="tab-distributed" tabindex="0" hidden>
@@ -296,16 +323,46 @@
     <h3>协调成本与“不要过度分布式”</h3>
     <ul>
       <li><strong>共识 / quorum：</strong>每条写都需要多数派持久化；group commit、批处理、pipeline 复制可以摊薄成本，但会增加延迟 / 事务语义。</li>
-      <li><strong>2PC / 分布式事务：</strong>跨节点 RTT、锁和 prepare 阻塞会放大延迟；尽量按业务 key 切分，让事务落在单分片；必要时用 saga / outbox（见<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>）。</li>
-      <li><strong>跨服务调用：</strong>每多一跳就多一次网络、排队和失败概率；能本地聚合 / 批量 / 缓存的，不要拆成同步 RPC；异步化要评估结果可见性。</li>
-      <li><strong>路由 / 服务发现：</strong>每请求查询中心目录会放大延迟；客户端缓存 / 本地缓存加版本变更；同时注意旧路由。</li>
+      <li><strong>2PC / 分布式事务：</strong>
+        <ul class="plain">
+          <li>跨节点 RTT、锁和 prepare 阻塞会放大延迟。</li>
+          <li>尽量按业务 key 切分，让事务落在单分片。</li>
+          <li>必要时用 saga / outbox（见<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>）。</li>
+        </ul>
+      </li>
+      <li><strong>跨服务调用：</strong>
+        <ul class="plain">
+          <li>每多一跳就多一次网络、排队和失败概率。</li>
+          <li>能本地聚合 / 批量 / 缓存的，不要拆成同步 RPC。</li>
+          <li>异步化要评估结果可见性。</li>
+        </ul>
+      </li>
+      <li><strong>路由 / 服务发现：</strong>
+        <ul class="plain">
+          <li>每请求查询中心目录会放大延迟。</li>
+          <li>客户端缓存 / 本地缓存加版本变更。</li>
+          <li>同时注意旧路由。</li>
+        </ul>
+      </li>
       <li><strong>复制：</strong>多副本提高可用性和读扩展，但写路径更重、跨地域 RTT 更大；不要用复制硬扛写吞吐。</li>
-      <li><strong>局部性：</strong>跨 AZ / 跨地域会引入 RTT；尽量数据就近、读本地副本、按地域分区；同时理解一致性 / 容灾取舍。</li>
+      <li><strong>局部性：</strong>
+        <ul class="plain">
+          <li>跨 AZ / 跨地域会引入 RTT。</li>
+          <li>尽量数据就近、读本地副本、按地域分区。</li>
+          <li>同时理解一致性 / 容灾取舍。</li>
+        </ul>
+      </li>
     </ul>
 
     <div class="note">
       <p><strong>分布式性能优化的优先级：</strong>先减少不必要的网络调用和 fan-out，再优化关键依赖的延迟 / 连接 / 批量，最后才考虑在容错协议上做微调。很多“性能问题”其实是慢依赖、重试、队列或锁造成的。</p>
-      <p><strong>吞吐与延迟的取舍：</strong>批处理 / 异步 / 预计算提升吞吐但可能增加单次延迟或旧读；并行 / fan-out 降低平均等待但放大尾延迟；一致性 / 协调增加延迟但保证语义。要把这些取舍写进 SLO，而不是只看 QPS。</p>
+      <p><strong>吞吐与延迟的取舍：</strong></p>
+      <ul class="plain">
+        <li>批处理 / 异步 / 预计算提升吞吐，但可能增加单次延迟或旧读。</li>
+        <li>并行 / fan-out 降低平均等待，但放大尾延迟。</li>
+        <li>一致性 / 协调增加延迟，但保证语义。</li>
+      </ul>
+      <p>要把这些取舍写进 SLO，而不是只看 QPS。</p>
     </div>
   </section>
 

@@ -80,7 +80,7 @@
 
     <h3>Lost update（丢失更新）</h3>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/01.png" alt="Lost update 示意图：User 1 和 User 2 都读到计数器 42，各自加一写回 43；后写的覆盖前写的，相当于丢了一次更新。">
+      <img src="../../assets/standalone-transactions/01.png" alt="Lost update 示意图：User 1 和 User 2 都读到计数器 42，各自加一写回 43；后写的覆盖前写的，相当于丢了一次更新。">
       <figcaption>Lost update：两个事务都执行 read-modify-write，各自基于读到的 42 计算 43 并写回；后提交的写覆盖前一个，计数器最终只有一次加一。</figcaption>
     </figure>
     <ul class="plain">
@@ -91,7 +91,7 @@
 
     <h3>Dirty write（脏写）</h3>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/02.png" alt="Dirty write 示意图：Alice 的更新尚未提交时，Bob 的写覆盖了它；Bob 后提交，Alice 再提交也会覆盖 Bob 的写。">
+      <img src="../../assets/standalone-transactions/02.png" alt="Dirty write 示意图：Alice 的更新尚未提交时，Bob 的写覆盖了它；Bob 后提交，Alice 再提交也会覆盖 Bob 的写。">
       <figcaption>Dirty write：A 事务写了记录还没提交，B 事务的写覆盖了这次未提交的写。它比 lost update 更早发生：lost update 是覆盖已经提交的写，dirty write 是覆盖尚未提交的写。</figcaption>
     </figure>
     <p>常见处理是让第二个事务的写等待（用行锁 / 写锁），或让第二个事务回滚重试；几乎所有隔离级别都倾向于禁止 dirty write，但具体锁行为仍取决于数据库实现。</p>
@@ -101,7 +101,7 @@
 
     <h3>Non-repeatable read（不可重复读）与 read skew（读偏斜）</h3>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/03.png" alt="读偏斜示意图：Alice 先读到账户 1 余额 500，Transfer 事务更新账户 1 和账户 2 并提交，Alice 再读账户 2 余额 400，两次读来自不同快照。">
+      <img src="../../assets/standalone-transactions/03.png" alt="读偏斜示意图：Alice 先读到账户 1 余额 500，Transfer 事务更新账户 1 和账户 2 并提交，Alice 再读账户 2 余额 400，两次读来自不同快照。">
       <figcaption>读偏斜（read skew）：Alice 先读账户 1 得到 500，转账事务随后把账户 1 改为 600、账户 2 改为 400 并提交；Alice 再读账户 2 得到 400。两次读来自不同快照，合起来与任何一致状态都不对应。</figcaption>
     </figure>
     <ul class="plain">
@@ -113,20 +113,32 @@
 
     <h3>Write skew（写偏斜）</h3>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/04.png" alt="写偏斜示意图：Alice 和 Bob 各自查询当前值班医生数为 2，各自决定把自己设为不值班，并更新不同的行；两个事务提交后没有医生值班。">
+      <img src="../../assets/standalone-transactions/04.png" alt="写偏斜示意图：Alice 和 Bob 各自查询当前值班医生数为 2，各自决定把自己设为不值班，并更新不同的行；两个事务提交后没有医生值班。">
       <figcaption>Write skew：Alice 和 Bob 都读到当前有 2 名医生值班，于是各自把“自己”设为不值班（更新不同的行）；两个事务都提交后可能变成 0 人值班，违反了“至少 2 人值班”的不变式。</figcaption>
     </figure>
     <ul class="plain">
       <li><strong>与 lost update 的区别：</strong>lost update 是两个事务更新同一个对象；write skew 是两个事务读取同一组对象、然后更新不同的对象，基于相同的过期读做决定。</li>
       <li><strong>与 phantom read 的区别：</strong>write skew 通常是读到的现有行在提交前变得不满足条件；phantom read 是查询条件范围内出现了新的行（或行被删除），使同一谓词再次执行时结果不同。两者都可能需要可串行化或范围锁才能避免。</li>
-      <li><strong>解决：</strong>使用 serializable（SSI / 2PL）；或显式锁定读取的行 / 谓词范围；或在某些场景使用“物化冲突”（materializing conflicts）——把谓词冲突转换成具体行上的写冲突。原笔记也认为用 serializable 避免更好，物化冲突不推荐作为通用方案。</li>
+      <li><strong>解决：</strong>
+        <ul class="plain">
+          <li>使用 serializable（SSI / 2PL）。</li>
+          <li>或显式锁定读取的行 / 谓词范围。</li>
+          <li>或在某些场景使用“物化冲突”（materializing conflicts）——把谓词冲突转换成具体行上的写冲突。原笔记也认为用 serializable 避免更好，物化冲突不推荐作为通用方案。</li>
+        </ul>
+      </li>
     </ul>
 
     <h3>Phantom read（幻读）</h3>
     <p>同一事务两次执行相同查询，第二次多出（或少掉）了满足条件的行，因为另一个事务插入 / 删除了行。SQL Server 的 repeatable read 允许插入新行（见 SQL Server 实验），而 serializable 用范围锁阻止范围内的插入；PostgreSQL 的 repeatable read 基于快照，通常也不会看到幻读（但与 serializable 的写偏斜处理不同）。</p>
 
     <div class="note">
-      <p><strong>术语边界：</strong>write skew 是读同一组行、基于过期读更新不同的行；lost update 是两个事务更新同一个对象；phantom read 是查询谓词范围内出现或消失行。三者常被混用，但对应的并发控制手段不同。</p>
+      <p><strong>术语边界：</strong></p>
+      <ul class="plain">
+        <li>write skew 是读同一组行、基于过期读更新不同的行。</li>
+        <li>lost update 是两个事务更新同一个对象。</li>
+        <li>phantom read 是查询谓词范围内出现或消失行。</li>
+      </ul>
+      <p>三者常被混用，但对应的并发控制手段不同。</p>
       <p><strong>隔离级别不是“异常名的证明”：</strong>很多数据库对 isolation level 的实际实现比 SQL-99 更细；同一名字在不同数据库上的行为可能不同。原笔记也建议“根据数据库文档判断它能搞定什么并发问题”。</p>
     </div>
   </section>
@@ -134,7 +146,7 @@
   <section class="panel" id="panel-levels" role="tabpanel" aria-labelledby="tab-levels" tabindex="0" hidden>
     <h2>SQL-99 的四个隔离级别</h2>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/05.png" alt="SQL-99 隔离级别表：Read uncommitted 允许脏读、不可重复读、幻读；Read committed 禁止脏读但允许不可重复读和幻读；Repeatable read 禁止脏读、不可重复读但允许幻读；Serializable 全部禁止。">
+      <img src="../../assets/standalone-transactions/05.png" alt="SQL-99 隔离级别表：Read uncommitted 允许脏读、不可重复读、幻读；Read committed 禁止脏读但允许不可重复读和幻读；Repeatable read 禁止脏读、不可重复读但允许幻读；Serializable 全部禁止。">
       <figcaption>原《事务与隔离总结》图：SQL-99 的四个隔离级别与 dirty read / nonrepeatable read / phantom read 的关系。表里没有列 lost update、write skew 等异常，实际数据库还会提供 snapshot isolation、SSI 等更细的级别。</figcaption>
     </figure>
 
@@ -188,7 +200,13 @@
     <ul class="plain">
       <li><strong>Read Uncommitted：</strong>PostgreSQL 不支持，设置为该级别时会按 read committed 处理。</li>
       <li><strong>Read Committed（默认）：</strong>看不到脏读 / 脏写；每条 SELECT 看到该语句开始前已经提交的数据。因此同一事务里的同一条 SELECT 两次执行可能得到不同结果（两个语句之间的窗口里可能有其他事务提交）。</li>
-      <li><strong>Repeatable Read：</strong>一个事务内多个相同的 SELECT 看到同一个快照；PostgreSQL 的实现是快照隔离（snapshot isolation），不会出现 SQL 标准里允许的 phantom read，但仍可能出现 write skew；并发更新同一行时可能以 serialization failure 中止。</li>
+      <li><strong>Repeatable Read：</strong>
+        <ul class="plain">
+          <li>一个事务内多个相同的 SELECT 看到同一个快照。</li>
+          <li>PostgreSQL 的实现是快照隔离（snapshot isolation），不会出现 SQL 标准里允许的 phantom read，但仍可能出现 write skew。</li>
+          <li>并发更新同一行时可能以 serialization failure 中止。</li>
+        </ul>
+      </li>
       <li><strong>Serializable：</strong>PostgreSQL 的 Serializable 使用 SSI；可能因为序列化冲突而 abort 事务，应用必须重试。它比 Repeatable Read 更严格，不是“Repeatable Read 就等于 Serializable”。</li>
       <li><strong>显式锁：</strong>除了隔离级别，PostgreSQL 还提供 <code>SELECT ... FOR UPDATE / FOR SHARE</code> 等显式锁；有些约束 / 业务不变式需要在这些锁和隔离级别之间组合实现。</li>
     </ul>
@@ -203,69 +221,69 @@
     <h2>SQL Server 隔离级别实验</h2>
     <p>原笔记用 SQL Server 做了四个隔离级别的实验，每个例子前重置数据。下面的表是初始数据：ID 1–3 的 David、Steve、Chris，薪资 1000 / 2000 / 3000。实验截图保留原样，说明按事务隔离语义整理；不同 SQL Server 版本和 <code>READ_COMMITTED_SNAPSHOT</code> 等配置会影响具体加锁 / 读版本行为。</p>
     <figure class="fig narrow">
-      <img src="../../assets/single-node-transactions/06.png" alt="初始数据表 Emp：ID 1 David 1000，ID 2 Steve 2000，ID 3 Chris 3000。">
+      <img src="../../assets/standalone-transactions/06.png" alt="初始数据表 Emp：ID 1 David 1000，ID 2 Steve 2000，ID 3 Chris 3000。">
       <figcaption>初始 Emp 表。</figcaption>
     </figure>
 
     <h3>Read committed</h3>
     <p>Read committed 下，写锁会阻塞要读同一行的 SELECT；普通 SELECT 只持有语句级共享锁，读取已提交数据，不会在整个事务期间锁表。</p>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/07.png" alt="Session 1：begin tran，update emp set Salary=999 where ID=1，waitfor delay 15 秒，commit；Session 2：设置 read committed，select Salary from Emp where ID=1。">
+      <img src="../../assets/standalone-transactions/07.png" alt="Session 1：begin tran，update emp set Salary=999 where ID=1，waitfor delay 15 秒，commit；Session 2：设置 read committed，select Salary from Emp where ID=1。">
       <figcaption>Session 1 更新 ID=1 的薪资但未提交并等待 15 秒；Session 2 在 read committed 下查询该行，会被写锁阻塞，直到 Session 1 提交后再读取（得到提交后的值）。</figcaption>
     </figure>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/08.png" alt="Session 1：begin tran，select * from Emp，waitfor delay 15 秒，commit；Session 2：设置 read committed，select * from Emp。">
+      <img src="../../assets/standalone-transactions/08.png" alt="Session 1：begin tran，select * from Emp，waitfor delay 15 秒，commit；Session 2：设置 read committed，select * from Emp。">
       <figcaption>Session 1 只做 SELECT 时，不会像 UPDATE 那样长期持有排他锁；Session 2 的 SELECT 不会被阻塞，读取当前已提交数据。</figcaption>
     </figure>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/09.png" alt="Session 1：begin tran，select * from emp，waitfor delay 15 秒，update emp set Salary=999 where ID=1，commit；Session 2：设置 read committed，select Salary from Emp where ID=1。">
+      <img src="../../assets/standalone-transactions/09.png" alt="Session 1：begin tran，select * from emp，waitfor delay 15 秒，update emp set Salary=999 where ID=1，commit；Session 2：设置 read committed，select Salary from Emp where ID=1。">
       <figcaption>Session 1 先查询、再更新；在查询后的等待期间尚未持有更新锁，Session 2 的 SELECT 不被阻塞；真正执行到 UPDATE 时才会对行加排他锁，影响随后想读该行的事务。</figcaption>
     </figure>
 
     <h3>Repeatable read</h3>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/10.png" alt="Session 1：设置 repeatable read，begin tran，select * from emp where ID in(1,2)，waitfor delay 15 秒，再执行一次 select，rollback；Session 2：update emp set Salary=999 where ID=1。">
+      <img src="../../assets/standalone-transactions/10.png" alt="Session 1：设置 repeatable read，begin tran，select * from emp where ID in(1,2)，waitfor delay 15 秒，再执行一次 select，rollback；Session 2：update emp set Salary=999 where ID=1。">
       <figcaption>Session 1 在 repeatable read 下查询 ID 1、2 并持有共享锁；Session 2 更新 ID=1 会等待到 Session 1 结束，因为该行在 Session 1 事务中被锁定。</figcaption>
     </figure>
     <div class="fig-pair">
       <figure class="fig">
-        <img src="../../assets/single-node-transactions/11.png" alt="Session 1：设置 repeatable read，begin tran，select * from emp，waitfor delay 15 秒，再执行 select，rollback；Session 2：insert into Emp(ID,Name,Salary) values(11,'Stewart',11000)。">
+        <img src="../../assets/standalone-transactions/11.png" alt="Session 1：设置 repeatable read，begin tran，select * from emp，waitfor delay 15 秒，再执行 select，rollback；Session 2：insert into Emp(ID,Name,Salary) values(11,'Stewart',11000)。">
         <figcaption>Repeatable read 下 Session 2 插入新行（ID=11）不会被阻塞。</figcaption>
       </figure>
       <figure class="fig">
-        <img src="../../assets/single-node-transactions/12.png" alt="Session 1 的两次查询结果：第一次 1 David 1000、2 Steve 2000、3 Chris 3000；第二次多了 4 11 Stewart 11000，说明读到了新插入的行。">
+        <img src="../../assets/standalone-transactions/12.png" alt="Session 1 的两次查询结果：第一次 1 David 1000、2 Steve 2000、3 Chris 3000；第二次多了 4 11 Stewart 11000，说明读到了新插入的行。">
         <figcaption>输出：Session 1 的第二次 SELECT 能看到新插入的 ID=11——标准 repeatable read 允许幻读。</figcaption>
       </figure>
     </div>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/13.png" alt="Session 1：设置 repeatable read，查询 ID in(1,2)，等待 15 秒，再查一次，rollback；Session 2：update emp set Salary=999 where ID=3。">
+      <img src="../../assets/standalone-transactions/13.png" alt="Session 1：设置 repeatable read，查询 ID in(1,2)，等待 15 秒，再查一次，rollback；Session 2：update emp set Salary=999 where ID=3。">
       <figcaption>Session 2 更新未被 Session 1 查询的 ID=3，不被阻塞；repeatable read 只锁定 / 保护它实际读到的行。</figcaption>
     </figure>
 
     <h3>Serializable</h3>
     <div class="fig-pair">
       <figure class="fig">
-        <img src="../../assets/single-node-transactions/14.png" alt="Session 1：设置 serializable，begin tran，select * from emp，waitfor delay 15 秒，再查一次，rollback；Session 2：insert into Emp(ID,Name,Salary) values(11,'Stewart',11000)。">
+        <img src="../../assets/standalone-transactions/14.png" alt="Session 1：设置 serializable，begin tran，select * from emp，waitfor delay 15 秒，再查一次，rollback；Session 2：insert into Emp(ID,Name,Salary) values(11,'Stewart',11000)。">
         <figcaption>Serializable 下 Session 1 查询全表；Session 2 插入新行 11 会被阻塞，因为表 / 索引范围被锁住。</figcaption>
       </figure>
       <figure class="fig">
-        <img src="../../assets/single-node-transactions/15.png" alt="Session 1 两次查询结果都只有 1 David、2 Steve、3 Chris 三行。">
+        <img src="../../assets/standalone-transactions/15.png" alt="Session 1 两次查询结果都只有 1 David、2 Steve、3 Chris 三行。">
         <figcaption>输出：Session 1 两次查询都只看到原来的 3 行；新行 11 未进入结果。</figcaption>
       </figure>
     </div>
     <figure class="fig">
-      <img src="../../assets/single-node-transactions/16.png" alt="Session 1：设置 serializable，查询 ID between 1 and 3，等待 15 秒，再查一次，rollback；Session 2：insert into Emp(ID,Name,Salary) values(11,'Stewart',11000)。">
+      <img src="../../assets/standalone-transactions/16.png" alt="Session 1：设置 serializable，查询 ID between 1 and 3，等待 15 秒，再查一次，rollback；Session 2：insert into Emp(ID,Name,Salary) values(11,'Stewart',11000)。">
       <figcaption>Serializable 的锁基于查询条件 / 索引范围：ID 在 1–3 之间的范围被锁，但 ID=11 不在范围内，不会被阻塞；如果表没有合适索引，锁的范围可能扩大到全表。</figcaption>
     </figure>
 
     <h3>Snapshot</h3>
     <div class="fig-pair">
       <figure class="fig">
-        <img src="../../assets/single-node-transactions/17.png" alt="Session 1：设置 snapshot，begin tran，select * from Emp，等待 15 秒，再查一次，rollback；Session 2：插入 ID=11 的 Stewart，更新 ID=4 的薪资，并查询 Emp。">
+        <img src="../../assets/standalone-transactions/17.png" alt="Session 1：设置 snapshot，begin tran，select * from Emp，等待 15 秒，再查一次，rollback；Session 2：插入 ID=11 的 Stewart，更新 ID=4 的薪资，并查询 Emp。">
         <figcaption>Snapshot 隔离下 Session 1 不锁表，Session 2 可以并发插入 / 更新；Session 1 两次查询看到同一快照。</figcaption>
       </figure>
       <figure class="fig">
-        <img src="../../assets/single-node-transactions/18.png" alt="输出：Session 1 两次查询仍是 1 David、2 Steve、3 Chris；Session 2 查询包含新增的 11 Stewart 11000。">
+        <img src="../../assets/standalone-transactions/18.png" alt="输出：Session 1 两次查询仍是 1 David、2 Steve、3 Chris；Session 2 查询包含新增的 11 Stewart 11000。">
         <figcaption>输出：Session 1 仍看到旧快照的 3 行；Session 2 看到新插入的 ID=11。Snapshot 读不阻塞写，但写冲突仍需检测。</figcaption>
       </figure>
     </div>
@@ -305,7 +323,13 @@
     <h2>选型与实现建议</h2>
     <ul class="plain">
       <li><strong>先明确不变式：</strong>余额不能为负、计数不能丢、同一时间只能有一个值班医生……这些决定需要哪种隔离和锁，而不是先选一个“高级别”。</li>
-      <li><strong>用最低够用的隔离级别：</strong>read committed 适合多数默认场景；repeatable read / snapshot 适合需要一致快照的读；serializable / SSI 适合对 write skew 等不变式敏感的场景。</li>
+      <li><strong>用最低够用的隔离级别：</strong>
+        <ul class="plain">
+          <li>read committed 适合多数默认场景。</li>
+          <li>repeatable read / snapshot 适合需要一致快照的读。</li>
+          <li>serializable / SSI 适合对 write skew 等不变式敏感的场景。</li>
+        </ul>
+      </li>
       <li><strong>计数器 / 库存扣减：</strong>优先数据库原子更新和条件更新（<code>UPDATE ... WHERE stock &gt;= 1</code>），避免应用层 read-modify-write 造成 lost update；必要时版本号 / CAS。</li>
       <li><strong>唯一性与范围约束：</strong>用唯一索引 / 约束把不变式下沉到数据库，减少依赖应用层检查；范围条件（不能多个人同时在岗）需要 serializable、范围锁或预留 / 物化策略。</li>
       <li><strong>serializable 的重试：</strong>SSI / 2PL 都可能让事务 abort；应用要有重试循环、幂等和退避，不能把“serialization failure”当成致命错误。</li>
@@ -324,7 +348,13 @@
     </ul>
 
     <h2>单机与分布式的边界</h2>
-    <p>这里的所有保证都限定在单个数据库 / 存储引擎内。多个服务、多个数据库、多个分片之间，本地事务不会自动变成全局事务：原子提交要看 2PC / saga / outbox；副本之间的一致性看复制与共识；跨节点的并发隔离要看全局并发控制。详见<a href="../problems/transactions.html">分布式事务</a>、<a href="../problems/replication.html">复制</a>和<a href="../problems/consistency-and-consensus.html">一致性与共识</a>。</p>
+    <p>这里的所有保证都限定在单个数据库 / 存储引擎内。多个服务、多个数据库、多个分片之间，本地事务不会自动变成全局事务：</p>
+    <ul class="plain">
+      <li>原子提交要看 2PC / saga / outbox。</li>
+      <li>副本之间的一致性看复制与共识。</li>
+      <li>跨节点的并发隔离要看全局并发控制。</li>
+    </ul>
+    <p>详见<a href="../problems/transactions.html">分布式事务</a>、<a href="../problems/replication.html">复制</a>和<a href="../problems/consistency-and-consensus.html">一致性与共识</a>。</p>
 
     <h2>常见错误</h2>
     <ul class="plain">
@@ -346,7 +376,7 @@
   </section>
 
   <footer class="doc-foot">
-    <p>来源：《事务与隔离总结》（有道云笔记 · 链接所在目录）；18 张原图按正文出现顺序放在 <code>assets/single-node-transactions/</code>（分布式事务部分的那张原图放在<a href="../problems/transactions.html">分布式事务</a>篇的 <code>assets/transactions/</code>）。</p>
+    <p>来源：《事务与隔离总结》（有道云笔记 · 链接所在目录）；18 张原图按正文出现顺序放在 <code>assets/standalone-transactions/</code>（分布式事务部分的那张原图放在<a href="../problems/transactions.html">分布式事务</a>篇的 <code>assets/transactions/</code>）。</p>
     <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://www.postgresql.org/docs/current/transaction-iso.html" target="_blank" rel="noopener">PostgreSQL Transaction Isolation</a>、<a href="https://www.postgresql.org/docs/current/sql-prepare-transaction.html" target="_blank" rel="noopener">PostgreSQL PREPARE TRANSACTION</a>、<a href="https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql" target="_blank" rel="noopener">SQL Server SET TRANSACTION ISOLATION LEVEL</a>、<a href="https://dev.mysql.com/doc/refman/8.0/en/innodb-transaction-isolation-levels.html" target="_blank" rel="noopener">MySQL InnoDB isolation levels</a>、<a href="https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html" target="_blank" rel="noopener">Hibernate User Guide</a>。</p>
   </footer>
 

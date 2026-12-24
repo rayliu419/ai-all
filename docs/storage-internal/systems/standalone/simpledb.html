@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MIT simpleDB：教学数据库的存储与执行内核 — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../vendor/prism/prism.css">
+<style>
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>standalone（单机）</span>
+    </nav>
+    <h1>MIT simpleDB：教学数据库的存储与执行内核</h1>
+    <p class="lede">SimpleDB 是 MIT 6.830 / 6.814 的课程实验框架，用 Java 实现一个小型关系数据库。它把单机存储从页到查询执行的完整链路放进同一个代码库，适合用来观察每个机制的分工、边界和代价；本文按“概览 → 存储层 → 执行层 → 查询优化 → 事务与恢复 → B+ 树 → 延伸”整理原笔记。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBb694a4e5aa4cedf1bc06ae21f55928ec/note/WEBa6ab339f28bf96dc4e7cd76b7f5b3711/" target="_blank" rel="noopener"><span class="ref-title">MIT simpleDB</span><span class="ref-meta">有道云笔记 · 开源系统内核单机</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="MIT simpleDB" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-storage" role="tab" aria-controls="panel-storage" aria-selected="false" tabindex="-1">存储层：页与文件</button>
+    <button type="button" class="tab" id="tab-execution" role="tab" aria-controls="panel-execution" aria-selected="false" tabindex="-1">执行层：Operator</button>
+    <button type="button" class="tab" id="tab-optimizer" role="tab" aria-controls="panel-optimizer" aria-selected="false" tabindex="-1">查询优化</button>
+    <button type="button" class="tab" id="tab-transactions" role="tab" aria-controls="panel-transactions" aria-selected="false" tabindex="-1">事务与恢复</button>
+    <button type="button" class="tab" id="tab-btree" role="tab" aria-controls="panel-btree" aria-selected="false" tabindex="-1">B+ 树索引</button>
+    <button type="button" class="tab" id="tab-extension" role="tab" aria-controls="panel-extension" aria-selected="false" tabindex="-1">延伸：Join 与存储引擎</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>SimpleDB 是什么</h2>
+    <p>SimpleDB 是 MIT 6.830 / 6.814 数据库系统课程的实验框架，用 Java 实现了一个小型关系数据库。它没有副本、分片、leader 选举或跨节点协调，目标也不是生产可用；它的价值在于把数据库内核的关键机制压缩到一个可以读、可以改的代码库，按六个实验逐步实现。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:10%"><col style="width:18%"><col style="width:44%"><col style="width:28%"></colgroup>
+        <thead>
+          <tr><th>实验</th><th>主题</th><th>你会实现什么</th><th>存储内核关注点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Lab 1</td><td>页与基础查询</td><td>HeapPage / HeapFile / BufferPool / SeqScan</td><td>页格式、页缓存、文件与内存的边界</td></tr>
+          <tr><td>Lab 2</td><td>查询执行</td><td>Operator / SeqScan / Filter / Join / Aggregate / OrderBy / Insert / Delete</td><td>迭代器拉取、算子链、写页与脏页</td></tr>
+          <tr><td>Lab 3</td><td>查询优化</td><td>TableStats / IntHistogram / JoinOptimizer / Selinger DP</td><td>统计信息、选择率、连接基数与代价</td></tr>
+          <tr><td>Lab 4</td><td>事务与锁</td><td>LockManager / strict 2PL / NO STEAL + FORCE</td><td>页级锁、提交与回滚、死锁处理</td></tr>
+          <tr><td>Lab 5</td><td>B+ 树索引</td><td>BTreeFile / internal page / leaf page / header page / root ptr page</td><td>分裂、合并、范围扫描、next-key locking</td></tr>
+          <tr><td>Lab 6</td><td>回滚与恢复</td><td>日志、before-image / after-image、rollback、recover</td><td>WAL、崩溃恢复、STEAL / NO-FORCE</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <figure class="fig">
+      <img src="../../assets/simpledb/01.png" alt="SimpleDB 架构图：上方是 parser、DB Iterator、Operator，以及 SeqScan、Filter、Join、Aggregate、Insert、Delete；下方是 Database、BufferPool、LockManager、LogFile、Catalog，以及 DbFile、HeapFile、Page、HeapPage、Tuple。">
+      <figcaption>原《MIT simpleDB》架构图：上面是解析、查询执行和算子；下面是 BufferPool、LockManager、LogFile、Catalog，以及由 DbFile / HeapFile / Page / HeapPage / Tuple 组成的存储层。</figcaption>
+    </figure>
+
+    <h2>为什么归在 standalone</h2>
+    <p>它没有副本、分片和跨节点协调，所有页都在本机磁盘和一个进程里，所以放在第 3 层的「单机（standalone）」组。选它作为系统案例，不是为了讨论某个线上系统的规模，而是因为它的代码把单机存储的边界露得很清楚：</p>
+    <ul class="plain">
+      <li><strong>文件、页、tuple：</strong>三个层次各自负责什么，页格式如何编码进 4 KB 字节。</li>
+      <li><strong>缓冲池：</strong>哪一页留在内存、什么时候写回、脏页如何处理。</li>
+      <li><strong>执行层：</strong>查询算子如何建立在页和 tuple 之上，什么时候会触发读盘。</li>
+      <li><strong>事务：</strong>锁和日志如何给这些页上的读写加上原子性、隔离性和持久性。</li>
+    </ul>
+    <p>这些边界在分布式系统里同样存在：分布式层负责把多个单机组织起来，最终的正确性和持久性仍要落在每个单机的页、锁和日志上。相关原理见<a href="../../fundamentals/standalone/responsibilities.html">单机职责</a>和<a href="../../fundamentals/standalone/storage.html">单机存储</a>。</p>
+
+    <h2>源码与资料</h2>
+    <ul class="plain">
+      <li><a href="https://github.com/MIT-DB-Class/simple-db-hw-2021" target="_blank" rel="noopener">GitHub：simple-db-hw-2021</a> — 课程实验骨架与各 lab 手册。</li>
+      <li><a href="https://gitee.com/DaHuYuXiXi/simple-db-hw-2021" target="_blank" rel="noopener">Gitee：simple-db-hw-2021</a> — 原笔记参照的实现，笔记提到 <code>lab/six</code> 分支包含全部实验。</li>
+      <li><a href="https://www.cnblogs.com/cpaulyz" target="_blank" rel="noopener">cpaulyz 的 simpleDB 笔记</a> — 原笔记列出的参考资料。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-storage" role="tabpanel" aria-labelledby="tab-storage" tabindex="0" hidden>
+    <h2>数据模型：从 Schema 到 Tuple</h2>
+    <p>SimpleDB 的存储对象很小，关系都压在几个类上。先记住这条链：TupleDesc 描述一行有哪些字段，Tuple 是一行数据，HeapPage 把多行放进一个 4 KB 页，HeapFile 把多个页组成一个表，BufferPool 把这些页缓存到内存。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:44%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>类</th><th>职责</th><th>边界 / 注意</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>TupleDesc</td><td>schema 的字段元数据：一组 TDItem（字段类型 + 字段名）。</td><td>只描述字段，不包含表名；表级元数据在 Catalog 的 Table 中。</td></tr>
+          <tr><td>Tuple</td><td>一行数据，带 TupleDesc 和 Field[]。</td><td>Field 是具体值；TupleDesc 回答它有哪些字段。</td></tr>
+          <tr><td>Catalog</td><td>数据库目录：通过 tableId 找 DbFile；保存所有 Table（DbFile、表名、主键等）。</td><td>把“表存在哪”和“一行的字段是什么”分开，便于 addTable / loadSchema。</td></tr>
+          <tr><td>Database</td><td>全局状态入口：Catalog、BufferPool、LogFile 等。</td><td>所有查询和事务共享这一组对象。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Catalog 里的每个 Table 都带着对应的 DbFile；DbFile（HeapFile）本身也带一个 TupleDesc，所以表级元数据和行级元数据是分开的。原笔记把这套拆分的目的归为支持 addTable()、loadSchema() 等操作。</p>
+
+    <figure class="fig">
+      <img src="../../assets/simpledb/02.png" alt="Tuple、TupleDesc、HeapPage、HeapFile 关系图：HeapFile 包含多个 HeapPage，HeapPage 包含 Tuple，Tuple 由 TupleDesc 描述字段。">
+      <figcaption>原图：Tuple / TupleDesc、HeapPage、HeapFile 的关系。HeapFile 是表在磁盘上的文件，HeapPage 是其中一页在内存中的表示。</figcaption>
+    </figure>
+
+    <h2>HeapPage：4 KB 页里的 header 与 slot</h2>
+    <p>SimpleDB 的页大小是 4 KB。一个 HeapPage 由 header 和一组 slot 组成：header 是位图，每个 slot 占 1 bit；slot 里放一个 tuple。同一张表的 tuple 大小相同，所以一页能放多少行可以提前算出来。</p>
+    <div class="note">
+      <p><strong>页内布局：</strong><code>tupsPerPage = floor((pageSize * 8) / (tupleSize * 8 + 1))</code>，<code>headerBytes = ceil(tupsPerPage / 8)</code>。每个 tuple 需要 tupleSize 字节再加 1 bit 占用位，因此先算出一页能容纳的 slot 数，再算 header 需要多少字节。</p>
+    </div>
+    <p>原笔记列出的 HeapPage 重要字段：</p>
+<pre><code class="language-java">final HeapPageId pid;
+final TupleDesc td;
+final byte[] header;
+final Tuple[] tuples;
+final int numSlots;
+byte[] oldData;</code></pre>
+    <ul class="plain">
+      <li><strong>header 位图：</strong>位为 1 表示该 slot 有效；为 0 表示空闲、已删除或从未初始化。</li>
+      <li><strong>slot：</strong>每个 slot 最多放一个 tuple；实际使用的 slot 由 header 标记。</li>
+      <li><strong>读页：</strong><code>HeapPage(HeapPageId id, byte[] data)</code> 把磁盘上的 header + tuples 解析成内存对象。</li>
+      <li><strong>读 tuple：</strong><code>readNextTuple()</code> 遇到 bit = 0 的 slot 直接跳过；否则按字段类型逐字节解析。</li>
+      <li><strong>写回：</strong><code>getPageData()</code> 把 header 和 tuples 序列化为磁盘格式；无效 slot 用 0 填充，末尾也用 0 补齐。</li>
+      <li><strong>磁盘格式：</strong>SimpleDB 在磁盘上的 Heap 文件格式与内存中的页结构大致相同。</li>
+      <li><strong>迭代：</strong>页的 <code>iterator()</code> 只返回有效元组，供上层 HeapFile / SeqScan 使用。</li>
+    </ul>
+
+    <h2>HeapFile：把页组成表</h2>
+    <p>HeapFile 是 DbFile 的实现，表示磁盘上的一个表文件。它不保证记录顺序，只是一组页的集合；它也不负责“页内的 tuple 长什么样”，只负责页级 I/O：通过 RandomAccessFile 定位、读写页，再把页交给 HeapPage 解析；页缓存在 BufferPool 中。</p>
+    <ul class="plain">
+      <li><strong>page id：</strong>HeapPageId 由 tableId 和页号组成，保证不同表、不同页不会冲突。</li>
+      <li><strong>readPage：</strong>通过 RandomAccessFile 的 seek / read 读出一页字节，构造 HeapPage；读完建立内存结构后，磁盘的 byte[] 不再保留。</li>
+      <li><strong>writePage：</strong>把内存中的 HeapPage 写回文件。</li>
+      <li><strong>迭代器：</strong>DbFileIterator 把“页不在内存时从磁盘读”藏在内部；HeapFileIterator 通过 BufferPool.getPage 取页，对上层透明。</li>
+      <li><strong>RecordId：</strong>定位一个 tuple 通常是 page id 加页内 tuple 标识；它和 PageId 不是同一个东西。</li>
+    </ul>
+    <p>原笔记的 HeapPageId 构造函数：</p>
+<pre><code class="language-java">public HeapPageId(int tableId, int pgNo) {
+    this.tableId = tableId;
+    this.pgNo = pgNo;
+}</code></pre>
+
+    <figure class="fig">
+      <img src="../../assets/simpledb/03.png" alt="SeqScan 调用关系图：SeqScan 通过 DbFileIterator、DbFile、BufferPool 访问 Page 和 HeapPage；HeapFile 实现 DbFile，HeapPage 实现 Page。">
+      <figcaption>原图：SeqScan 经过 DbFileIterator、BufferPool、DbFile 最终读到 Page / HeapPage。上层只依赖迭代器和 Page 接口，文件 I/O 藏在 HeapFile 里。</figcaption>
+    </figure>
+
+    <figure class="fig">
+      <img src="../../assets/simpledb/04.png" alt="SeqScan.hasNext 的时序图：Actor 调用 HeapFileIterator.hasNext，HeapFileIterator 调用 BufferPool.getPage，BufferPool 调用 Catalog.getDatabaseFile 和 DbFile.readPage，最后取得 HeapPage 的 iterator。">
+      <figcaption>原图：一次 hasNext 的时序。页缺失时从磁盘读入；上层算子不需要知道这次读页发生在哪一层。</figcaption>
+    </figure>
+
+    <h2>BufferPool：内存中的页缓存</h2>
+    <p>BufferPool 用 <code>Map&lt;PageId, Page&gt;</code> 缓存最近用过的页。构造函数接收 numPages，表示最多缓存多少页。算子和 HeapFile 都通过 BufferPool.getPage() 取页，因此这里也是后面加锁、管理事务页状态的位置。Lab 1 的范围只需要实现构造函数和 getPage()。</p>
+    <ul class="plain">
+      <li><strong>getPage：</strong>先查缓存；没有就通过 Catalog 找 DbFile，再 readPage(pid)，放进缓存并返回。</li>
+      <li><strong>容量：</strong>Lab 1 只要求最多保存 numPages 页；超出时可以直接抛 DbException，不必实现淘汰策略。</li>
+      <li><strong>淘汰：</strong>
+        <ul>
+          <li>后续实验才加 eviction；淘汰算法可以是 FIFO 或 LRU。</li>
+          <li>淘汰前先 flushPage，否则会出现数据不一致。</li>
+          <li>在 NO STEAL 下，evictPage 不能淘汰脏页，只能淘汰干净页。</li>
+          <li>如果所有页都是脏页，就抛异常。</li>
+        </ul>
+      </li>
+      <li><strong>discardPage：</strong>从 Map 中删除一页，不负责写盘。</li>
+      <li><strong>刷盘：</strong>flushPage 通过 Page 的 pageSize / pageNumber 定位 DbFile 的 offset，调用 writePage；flushAllPages 刷出全部页。</li>
+      <li><strong>脏页：</strong>写入、插入、删除后的页要 markDirty；提交时由 FORCE 刷盘，或在 Lab 6 里由日志支持更灵活的刷盘。</li>
+    </ul>
+    <p>原笔记给出的 Lab 1 <code>getPage</code> 实现（Lab 4 再在这里加锁）：</p>
+<pre><code class="language-java">public Page getPage(TransactionId tid, PageId pid, Permissions perm)
+        throws TransactionAbortedException, DbException {
+    if (!pageCache.containsKey(pid)) {
+        DbFile dbFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
+        Page page = dbFile.readPage(pid);
+        pageCache.put(pid, page);
+    }
+    return pageCache.get(pid);
+}</code></pre>
+    <div class="note">
+      <p><strong>关键边界：</strong>HeapFile 负责“页在文件里的位置和字节读写”，HeapPage 负责“这一页内部的 header / tuple 解析”，BufferPool 负责“这一页现在在不在内存、什么时候写回”。三层分开后，上层算子看到的只是 Tuple 迭代器，而不是文件偏移。</p>
+    </div>
+
+    <h2>插入与删除：HeapFile 与 HeapPage 的写路径</h2>
+    <ul class="plain">
+      <li><strong>插入：</strong>从文件第 0 页开始找空闲 slot；找到就插入，找不到就新开一页，放进 BufferPool，并标记为 dirty。</li>
+      <li><strong>删除：</strong>
+        <ul class="plain">
+          <li>先找到 tuple 所在的页。</li>
+          <li>如果页不在内存，先从磁盘读入。</li>
+          <li>把该 slot 的 used bit 清零，并标记为 dirty。</li>
+        </ul>
+      </li>
+      <li><strong>委托关系：</strong>HeapFile 的 insertTuple / deleteTuple 最终调用 HeapPage 的对应方法。</li>
+      <li><strong>入口：</strong>HeapFile 的 insert / delete / iterator 访问页面时都必须走 BufferPool.getPage；这样后面的加锁和事务实验才能统一生效。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-execution" role="tabpanel" aria-labelledby="tab-execution" tabindex="0" hidden>
+    <h2>Iterator 模型</h2>
+    <p>SimpleDB 的执行层是一棵 Operator 树。每个 Operator 实现 OpIterator：<code>open()</code>、<code>hasNext()</code>、<code>next()</code>、<code>close()</code>。根算子被调用 next 时，向孩子 next 取元组，孩子再向自己的输入取，直到叶子算子从磁盘读出 tuple；结果沿树向上返回。</p>
+    <ul class="plain">
+      <li><strong>拉取（pull）：</strong>上层要一行，下层才产生一行；算子是 iterator，链路可以自由组合。</li>
+      <li><strong>叶子算子：</strong>SeqScan 负责从表里读 tuple；它下面是 DbFileIterator / BufferPool，不再有算子孩子。</li>
+      <li><strong>阻塞算子：</strong>OrderBy、Aggregate 在 open 时会把输入全部读进内存再输出；它们不是流式的。</li>
+      <li><strong>TupleDesc：</strong>Project 等算子会改变输出 schema，所以要提供 getTupleDesc()。</li>
+      <li><strong>实现入口：</strong>Operator 的实现主要围绕 getTupleDesc() 和取下一个元组的 fetchNext() 展开。</li>
+    </ul>
+
+    <figure class="fig">
+      <img src="../../assets/simpledb/05.png" alt="IntelliJ 的 OpIterator 子类型层级截图：包括 SeqScan、Filter、Join、Project、OrderBy、Aggregate、Insert、Delete、BTreeScan 等。">
+      <figcaption>原图：IDE 里 OpIterator / Operator 的实现。SeqScan、Filter、Join、Project、OrderBy、Aggregate、Insert、Delete 都挂在同一套迭代器协议下。</figcaption>
+    </figure>
+
+    <h2>常见算子</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:38%"><col style="width:46%"></colgroup>
+        <thead>
+          <tr><th>算子</th><th>做什么</th><th>存储边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>SeqScan</td><td>顺序扫描一个表，通过 DbFileIterator 读页。</td><td>每页经 BufferPool.getPage；页不在内存时由 DbFile 读盘。</td></tr>
+          <tr><td>Filter</td><td>按 Predicate 丢弃不满足条件的 tuple。</td><td>纯内存；不改页。</td></tr>
+          <tr><td>Project</td><td>选择字段、裁剪输出 schema。</td><td>TupleDesc 会变；纯内存。</td></tr>
+          <tr><td>Join</td><td>按 JoinPredicate 把两个孩子连接。</td><td>Lab 2 是嵌套循环；输入从孩子迭代器取。</td></tr>
+          <tr><td>OrderBy / Aggregate</td><td>排序、聚合；输出前要看完所有输入。</td><td>open() 把输入读进内存；Aggregate 依赖 IntegerAggregator / StringAggregator（实现 Aggregator 接口）。</td></tr>
+          <tr><td>Insert / Delete</td><td>从孩子读取要插入、删除的 tuple。</td><td>经 BufferPool 修改页并 markDirty；返回影响行数。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Insert / Delete 算子</h2>
+    <ul class="plain">
+      <li><strong>InsertOperator：</strong>
+        <ul class="plain">
+          <li>child 提供要插入的 tuple（例如 SELECT 的结果）。</li>
+          <li>需要 tableId。</li>
+          <li>直接调用 BufferPool.insertTuple。</li>
+        </ul>
+      </li>
+      <li><strong>DeleteOperator：</strong>
+        <ul class="plain">
+          <li>遍历要删除的 tuple。</li>
+          <li>直接调用 BufferPool.deleteTuple。</li>
+          <li>tableId 从 RecordId 获取。</li>
+        </ul>
+      </li>
+      <li><strong>返回值：</strong>插入或删除的数量，而不是一行数据。</li>
+      <li><strong>页访问：</strong>所有页访问都应走 BufferPool.getPage，否则后面的锁与事务实验会失效。</li>
+    </ul>
+    <div class="note">
+      <p><strong>与存储层的分界：</strong>执行层默认只操作内存里的 Tuple；真正碰磁盘的入口集中在叶子算子（SeqScan / BTreeScan）和 BufferPool。这样才能把“查询怎么算”和“页怎么读写”分开测试。</p>
+    </div>
+
+    <h2>算子使用示例</h2>
+    <p>原笔记用下面两个例子说明 SQL 和执行计划之间的对应关系。</p>
+    <h3>SeqScan</h3>
+    <p>对应 SQL：<code>SELECT * FROM some_data_file</code>。下面用手工创建 TupleDesc、HeapFile 和 SeqScan 的方式执行全表扫描。</p>
+<pre><code class="language-java">// SQL
+SELECT * FROM some_data_file
+
+// 代码中对应使用SeqScan
+public static void main(String[] argv) {
+    Type types[] = new Type[]{ Type.INT_TYPE, Type.INT_TYPE, Type.INT_TYPE };
+    String names[] = new String[]{ "field0", "field1", "field2" };
+    TupleDesc descriptor = new TupleDesc(types, names);
+    // create the table, associate it with some_data_file.dat
+    // and tell the catalog about the schema of this table.
+    HeapFile table1 = new HeapFile(new File("some_data_file.dat"), descriptor);
+    Database.getCatalog().addTable(table1, "test");
+    // construct the query: we use a simple SeqScan, which spoonfeeds
+    // tuples via its iterator.
+    TransactionId tid = new TransactionId();
+    SeqScan f = new SeqScan(tid, table1.getId());
+    try {
+        f.open();
+        while (f.hasNext()) {
+            Tuple tup = f.next();
+            System.out.println(tup);
+        }
+        f.close();
+        Database.getBufferPool().transactionComplete(tid);
+    } catch (Exception e) {
+        System.out.println ("Exception : " + e);
+    }
+}</code></pre>
+
+    <h3>Join</h3>
+    <p>下面的 SQL 被翻译成 SeqScan、Filter 和 Join 组成的算子链。</p>
+<pre><code class="language-java">// SQL语句
+SELECT *
+FROM some_data_file1, some_data_file2
+WHERE some_data_file1.field1 = some_data_file2.field1
+AND some_data_file1.id > 1
+
+// 等效Java代码
+SeqScan ss1 = new SeqScan(tid, table1.getId(), "t1");
+SeqScan ss2 = new SeqScan(tid, table2.getId(), "t2");
+
+// create a filter for the where condition
+Filter sf1 = new Filter(new Predicate(0, Predicate.Op.GREATER_THAN, new IntField(1)), ss1);
+JoinPredicate p = new JoinPredicate(1, Predicate.Op.EQUALS, 1);
+Join j = new Join(p, sf1, ss2);
+// and run it
+try {
+    j.open();
+    while (j.hasNext()) {
+        Tuple tup = j.next();
+        System.out.println(tup);
+    }
+    j.close();
+    Database.getBufferPool().transactionComplete(tid);
+} catch (Exception e) {
+    e.printStackTrace();
+}</code></pre>
+  </section>
+
+  <section class="panel" id="panel-optimizer" role="tabpanel" aria-labelledby="tab-optimizer" tabindex="0" hidden>
+    <h2>RBO 与 CBO</h2>
+    <p>原笔记把查询优化分成 RBO（Rule-Based Optimization）和 CBO（Cost-Based Optimization）。RBO 用通用规则改计划，CBO 用统计信息估算代价再选计划。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:12%"><col style="width:40%"><col style="width:24%"><col style="width:24%"></colgroup>
+        <thead>
+          <tr><th>方式</th><th>做法</th><th>依赖</th><th>优点 / 限制</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>RBO</td><td>按经验规则改写，例如把 filter 下推到 join 之前。</td><td>规则库和查询形状。</td><td>实现简单；不知道数据分布，规则可能不适用。</td></tr>
+          <tr><td>CBO</td><td>用统计信息估算 selectivity、cardinality、scan cost，再比较计划。</td><td>表和列的统计、代价模型。</td><td>更贴近数据；依赖统计准确性和代价模型。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>最典型的 RBO 规则是 filter 下推：把过滤放到 join 之前，先减少参与连接的行数。</p>
+    <figure class="fig">
+      <img src="../../assets/simpledb/06.png" alt="filter 下推前后对比图：下推前 Filter 位于 Join 上方；下推后 Filter 移到 Join 的左右两个输入，各自在 Table Scan 上方。">
+      <figcaption>原图：filter 下推前（Filter 在 Join 上）与下推后（Filter 在 Join 下）。下推后 Join 的输入行数通常更少。</figcaption>
+    </figure>
+
+    <p>下面这张图把优化流程里的主要类放在一起；后面两节再展开统计信息和代价估算。</p>
+    <figure class="fig">
+      <img src="../../assets/simpledb/07.png" alt="查询优化相关的类交互图：Parser 构造 TableStats，TableStats 使用 IntHistogram 和 StringHistogram；LogicalPlan 产生 LogicalPlan 与 physicalPlan；JoinOptimizer 的 orderJoins、estimateJoinCost、estimateJoinCardinality 参与物理计划选择。">
+      <figcaption>原图：Parser、TableStats、LogicalPlan 与 JoinOptimizer 在查询优化流程里的关系；JoinOptimizer 负责连接顺序和代价估算。</figcaption>
+    </figure>
+    <p>估计入口在 <code>Parser.java</code>：它为每个表创建 TableStats，再交给 JoinOptimizer 选择连接顺序。</p>
+
+    <h2>选择率与基数</h2>
+    <p>CBO 的第一个问题不是“哪个算子快”，而是“这一步会剩多少行、要读多少页”。SimpleDB 用 selectivity（选择率）和 cardinality（基数）来回答。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:38%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>概念</th><th>定义</th><th>在 SimpleDB 里怎么用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Filter selectivity</td><td>一个过滤条件留下的行比例：<code>sel = |σ_p(R)| / |R|</code>，范围 0–1；越小说明过滤越强（留下的行越少）。</td><td>IntHistogram / TableStats.estimateSelectivity；乘以输入基数得到估计行数。</td></tr>
+          <tr><td>Join cardinality</td><td>连接后结果的行数。等值连接时，如果一侧是主键，结果行数不会超过另一侧的行数；非主键的等值连接需要统计信息估算。</td><td>JoinOptimizer 用它估算每个子计划的输出大小，再比较 join 顺序。</td></tr>
+          <tr><td>Scan cost</td><td>读一个表需要多少 I/O。SimpleDB 用页数和每页 I/O 成本做简化估算。</td><td>TableStats.estimateScanCost。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="note">
+      <p><strong>术语提醒：</strong>这里的 selectivity 指通过谓词的比例，所以数值小表示过滤强。有些资料把“选择性高”说成“过滤掉得多”，方向正好相反；比较两个系统或两篇文章时，先确认它的定义。</p>
+    </div>
+
+    <h2>直方图：用桶近似分布</h2>
+    <p>IntHistogram 把整型字段的取值范围切成 100 个桶，记录每个桶里的值数量；估计时按谓词与桶的相交面积算比例。StringHistogram 复用整型直方图的思路，对字符串谓词做同样的估计。</p>
+    <figure class="fig">
+      <img src="../../assets/simpledb/08.png" alt="直方图选择率示意图：一个桶内有若干柱，桶的边界为 b.left 和 b.right，常量 const 落在桶内，阴影部分表示 f > const 满足谓词的区域。">
+      <figcaption>原图：用一个桶内的值分布估计 <code>f &gt; const</code> 的选择率。阴影部分是满足谓词的“面积”，桶高是该桶的计数，桶宽是值域宽度。</figcaption>
+    </figure>
+
+    <h2>TableStats 与 JoinOptimizer</h2>
+    <ul class="plain">
+      <li><strong>TableStats：</strong>Parser 为每个表创建 TableStats；它扫描表，收集字段的 min/max 和分布，构造 IntHistogram / StringHistogram，对外提供 estimateSelectivity、estimateScanCost、estimateTableCardinality。</li>
+      <li><strong>JoinOptimizer：</strong>估算 join 代价和 join cardinality；对多个表的连接顺序使用 Selinger 风格的动态规划：对每个子集保留当前最优计划，再逐步扩展，避免枚举 n! 种顺序。</li>
+      <li><strong>连接基数估计：</strong>主键等值连接有简单上界；非主键连接可能从 0 到笛卡尔积，统计信息不足时只能粗略估算。范围 join 比相同规模的等值 join 更难估。</li>
+      <li><strong>代价模型：</strong>SimpleDB 用的是教学用的简化代价模型，Join 主要是嵌套循环的 I/O + CPU 估算；它不能直接套到生产优化器的复杂代价模型上。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>原笔记的代价口径：</strong>总计划按 scancost 和 joincost 逐段累加。Join 的 I/O 部分按“驱动侧扫描 + 驱动行数 × 被驱动侧扫描代价”估算，CPU 部分按“驱动行数 × 被驱动行数”估算；比较不同连接顺序时，各子计划的 cost 与 cardinality 必须使用同一口径，scan cost 不要在总计划里重复累计。原笔记的实现还把 estimateScanCost 按 pageNum × pageIOCost × 2 估算（建直方图先取 min/max，再统计分布），这是该实验脚手架的简化口径，不是通用规则。</p>
+    </div>
+    <div class="note">
+      <p><strong>RBO 与 CBO 的关系：</strong>RBO 不是过时的东西；很多优化器先做规则改写（谓词下推、投影裁剪、常量折叠），再用 CBO 在可选计划里比代价。统计信息缺失或过时的时候，CBO 也会选错，因此统计信息的维护也是系统问题。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-transactions" role="tabpanel" aria-labelledby="tab-transactions" tabindex="0" hidden>
+    <h2>ACID 由哪些机制兑现</h2>
+    <p>SimpleDB 的 Lab 4 用页级严格两阶段锁（strict 2PL）和 NO STEAL / FORCE 缓冲策略实现事务；Lab 4 的重点是加锁和释放锁的时机，细节很多。Lab 6 再引入日志，做基于日志的回滚和崩溃恢复。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:44%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>性质</th><th>SimpleDB 的机制</th><th>边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Atomicity</td><td>strict 2PL + abort 回滚；Lab 6 用 before-image / 日志做 undo。</td><td>锁保证并发事务看不到中间状态；崩溃恢复需要日志。</td></tr>
+          <tr><td>Consistency</td><td>事务的原子性 + 应用不变量。</td><td>SimpleDB 不检查主键、外键等约束。</td></tr>
+          <tr><td>Isolation</td><td>页级 shared / exclusive lock，严格 2PL。</td><td>锁粒度是页；B+ 树上的 next-key locking 用来防幻读。</td></tr>
+          <tr><td>Durability</td><td>FORCE：提交时把脏页写盘；Lab 6 先 force 日志再写页。</td><td>提交过程中崩溃需要 redo / undo。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>NO STEAL + FORCE</h2>
+    <p>这两个策略分别约束“能不能把未提交的脏页写盘”和“提交时是否必须写盘”。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>策略</th><th>含义</th><th>代价</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>NO STEAL</td><td>事务未提交前，不淘汰它修改过的脏页；abort 时可以直接丢弃脏页并从磁盘重读。</td><td>缓冲池可用的干净页变少；所有页都脏时可能没有可淘汰页。</td></tr>
+          <tr><td>FORCE</td><td>提交时，把该事务修改的脏页强制写回磁盘。</td><td>提交延迟受写盘影响；写放大。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Lab 4 的假设是：不淘汰未提交的脏页，提交时强制刷盘，并且 <code>transactionComplete</code> 期间不会崩溃；因此 Lab 4 不需要日志。Lab 6 用日志把这个假设打开：缓冲池可以采用 STEAL / NO-FORCE，崩溃后再通过 redo / undo 恢复。</p>
+
+    <h2>页级锁与严格两阶段锁</h2>
+    <ul class="plain">
+      <li>读页前要 shared lock；写页前要 exclusive lock。</li>
+      <li>多个事务可以同时持有同一页的 shared lock；exclusive lock 同一时间只属于一个事务。</li>
+      <li>如果当前事务是唯一的 shared lock 持有者，可以升级为 exclusive lock。</li>
+      <li>拿不到锁就阻塞等待；严格 2PL 要求事务提交或回滚前不释放任何锁。</li>
+      <li><strong>锁入口：</strong>锁的获取集中在 BufferPool.getPage。getPage / unsafeReleasePage / holdsLock 底层都调用 LockManager。调用方通过 Permissions 说明读或写，getPage 在循环里等待 acquireLock（acquireLock 返回 false 时不保证已拿到锁）。</li>
+      <li><strong>锁表：</strong>LockManager 用 pageLockMap（<code>Map&lt;PageId, Map&lt;TransactionId, PageLock&gt;&gt;</code>）记录每个页面的锁，方法都加 synchronized 保护。acquireLock 按页面已有锁的情况决定能否授予。</li>
+    </ul>
+
+    <figure class="fig">
+      <img src="../../assets/simpledb/09.png" alt="LockManager 加锁判定树：页面无锁时直接获取；事务已持有读锁时，重读直接获取，写锁升级要求它是唯一读锁持有者；事务已持有写锁时直接获取；其他事务持有锁时，读锁可共享或等待，写锁需要等待。">
+      <figcaption>原图：LockManager 的加锁判定。页面无锁、当前事务已持有读锁 / 写锁、其他事务持有读锁 / 写锁、升级是否唯一持有者，都走不同分支。</figcaption>
+    </figure>
+
+    <figure class="fig">
+      <img src="../../assets/simpledb/10.png" alt="超时式死锁检测代码片段：在 while(true) 循环里调用 lockManager.acquireLock，捕获 InterruptedException；如果等待超过 500 毫秒，就抛出 TransactionAbortedException。">
+      <figcaption>原图：一个超时式死锁检测的实现片段：轮询加锁，超过 500 ms 就抛 TransactionAbortedException。课程 handout 把单纯超时当作 strawman，要求至少做到 wait-for graph 环检测。</figcaption>
+    </figure>
+
+    <h2>死锁处理</h2>
+    <ul class="plain">
+      <li><strong>检测：</strong>维护 wait-for graph，在加锁时或周期性检查环；发现环后回滚一个事务。</li>
+      <li><strong>预防：</strong>用事务时间戳，通过 wait-die、wound-wait 等规则决定等待或中止。</li>
+      <li><strong>超时：</strong>实现最简单，但可能误杀、恢复慢；只适合教学或兜底，不是生产级方案。</li>
+    </ul>
+
+    <h2>transactionComplete：提交与回滚的收尾</h2>
+    <p><code>transactionComplete(tid, commit)</code> 负责在事务结束时收尾：</p>
+    <ul class="plain">
+      <li><strong>commit：</strong>把该 tid 影响过的内存页刷到磁盘。</li>
+      <li><strong>abort：</strong>如果该事务让某个页面变脏，从磁盘读回旧页，替换 BufferPool 里的这一页。</li>
+      <li><strong>释放锁：</strong>无论 commit 还是 abort，最后都要释放该事务持有的所有锁。</li>
+    </ul>
+
+    <h2>页面访问与加锁</h2>
+    <ul class="plain">
+      <li><strong>HeapFile：</strong>insertTuple / deleteTuple 操作页面时都通过 BufferPool.getPage；加锁集中在 getPage 里。</li>
+      <li><strong>HeapFileIterator：</strong>hasNext 也需要调用 getPage；它通过 HeapFile.getPageTuples() 给页加 shared lock。</li>
+    </ul>
+
+    <h2>Lab 6：日志、回滚与崩溃恢复</h2>
+    <p>Lab 6 用日志把缓冲管理从 NO STEAL / FORCE 的约束里解放出来。日志记录的是物理整页的 before-image 和 after-image：一次更新写一条日志记录，包含修改前的页内容（用于 undo）和修改后的页内容（用于 redo）。</p>
+    <ul class="plain">
+      <li><strong>写日志顺序：</strong>flushPage 写页前先写 update 记录并 force 日志，保证日志先落盘；这就是 WAL 的顺序要求。</li>
+      <li><strong>回滚：</strong>abort 时扫描日志，找到该事务的 update 记录，把 before-image 写回表文件，并丢弃缓存里的对应页。</li>
+      <li><strong>恢复：</strong>从 checkpoint 开始扫描；重做已提交事务（winner）的 update，回滚未提交事务（loser）的 update。</li>
+      <li><strong>为什么可以整页 undo：</strong>页级锁保证一个页在事务持有 exclusive lock 时不会被别的写事务并发修改；SimpleDB 没有需要逻辑 undo 的索引结构（与 ARIES 的逻辑 undo 不同）。</li>
+      <li><strong>影响：</strong>有了日志，就可以采用 STEAL / NO-FORCE，让缓冲池更灵活地淘汰脏页、延迟写盘；代价是必须维护日志和恢复流程。</li>
+    </ul>
+    <div class="note">
+      <p><strong>恢复的目标：</strong>把数据库带回“已提交事务都在、未提交事务都不在”的状态。日志是让这个目标在崩溃后仍可达到的手段，而不是让事务变快的优化。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-btree" role="tabpanel" aria-labelledby="tab-btree" tabindex="0" hidden>
+    <h2>B+ 树：按 key 组织的页</h2>
+    <p>Lab 5 实现 B+ 树索引。和 B 树不同，B+ 树的数据都在叶子页，内部页只存 key 和子页指针；叶子页之间用左右 sibling 指针相连，范围扫描找到第一个叶子后可以顺着指针走，不需要回到根。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:42%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>页类型</th><th>存什么</th><th>作用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>BTreeRootPtrPage</td><td>文件开头的单例页，存根页 id / 类型和第一个 header 页。</td><td>文件级入口；根变化时更新它。</td></tr>
+          <tr><td>BTreeHeaderPage</td><td>跟踪文件中哪些页正在使用；header 页通过 next / prev 指针串起来，用 byte 数组标记可用页。</td><td>分裂 / 合并会产生内部碎片，需要回收空页，避免文件无限增长。</td></tr>
+          <tr><td>BTreeInternalPage</td><td>header、有序 key 和 child pointers；m 个 key 对应 m+1 个孩子。</td><td>只做路由，不存数据行。</td></tr>
+          <tr><td>BTreeLeafPage</td><td>header + slot（结构类似 HeapPage）；有序 tuple；左右 sibling 指针；插入时移动 tuple 以保持有序。</td><td>范围扫描顺着 sibling 走。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <figure class="fig">
+      <img src="../../assets/simpledb/11.png" alt="BTreeFile 页面组织图：文件开头是 BTreeRootPtrPage，后面是连续的页面，每个页面可能是 BTreeHeaderPage、BTreeLeafPage 或 BTreeInternalPage。">
+      <figcaption>原图：BTreeFile 的文件布局。文件开头是 BTreeRootPtrPage，后面是 header / internal / leaf 页面；页不是按类型连续存放，而是由 root ptr 和 header 页跟踪。</figcaption>
+    </figure>
+
+    <h2>查找、分裂、合并</h2>
+    <ul class="plain">
+      <li><strong>查找：</strong>findLeafPage 从根按 key 比较往下走，直到叶子；key 为 null 时一直走最左孩子，得到最小的叶子页。</li>
+      <li><strong>插入：</strong>
+        <ul>
+          <li>叶子满了就分裂；叶子分裂把中间 key “复制”到父页。</li>
+          <li>内部页满了也分裂；内部页分裂把 key “推”到父页。</li>
+          <li>根分裂会创建新根，并更新 BTreeRootPtrPage。</li>
+        </ul>
+      </li>
+      <li><strong>删除：</strong>叶子下溢时先从兄弟借 tuple（redistribute），借不到就合并；合并可能向父页递归传播。被删空的页通过 setEmptyPage 交给 header 页复用。</li>
+      <li><strong>指针：</strong>分裂和合并时要更新父指针、叶子兄弟指针和 BTreeHeaderPage 的占用状态；BTreeFile.getPage 用 dirtypages 跟踪本次操作修改过的页。</li>
+      <li><strong>新页：</strong>createEmptyPage() 创建新页后要写回磁盘，并重新调用 BufferPool.getPage()，保证缓存和磁盘一致。</li>
+      <li><strong>锁：</strong>B+ 树操作仍走 BufferPool 的页锁；查找路径上通常给访问的页加 shared lock。页级 strict 2PL 下，范围扫描通过 next-key locking 防止幻读。</li>
+    </ul>
+    <div class="note">
+      <p><strong>为什么叶子页存数据：</strong>如果内部页只放 key 和指针，同样的页能装更多路由信息，树更矮；数据行集中在叶子页后，范围扫描只要找到起始叶子，再沿 sibling 顺序读下去。代价是每次查找都必须走到叶子，且叶子页需要维护兄弟链。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-extension" role="tabpanel" aria-labelledby="tab-extension" tabindex="0" hidden>
+    <h2>单机 JOIN 的几种做法</h2>
+    <p>SimpleDB 的 Join 是嵌套循环，足够教学。原笔记提到：SeqJoin 会读取左右表的记录。如果右表有索引，就不必扫描右表的所有页。生产数据库会根据索引、数据量、排序和内存选择不同算法。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:38%"><col style="width:22%"><col style="width:22%"></colgroup>
+        <thead>
+          <tr><th>算法</th><th>做法</th><th>适用</th><th>代价</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Nested-Loop Join</td><td>对左表每一行，扫描右表匹配。</td><td>一侧很小或没有可用索引。</td><td>无索引时是 O(N × M)。</td></tr>
+          <tr><td>Block Nested-Loop Join</td><td>把一侧按块读入内存，再扫描另一侧。</td><td>内存有限、避免重复读盘。</td><td>块数越多 I/O 越少，但仍需多轮扫描。</td></tr>
+          <tr><td>Index Nested-Loop / BKA</td><td>用连接键上的索引查内表；BKA 批量取 key，减少随机 I/O。</td><td>连接键有索引。</td><td>随机读和索引维护成本。</td></tr>
+          <tr><td>Hash Join</td><td>在较小输入上建 hash table，再用另一侧探测。</td><td>等值连接；两侧都较大。</td><td>需要内存；不适合范围谓词。</td></tr>
+          <tr><td>Sort-Merge Join</td><td>两侧按连接键排序，再归并。</td><td>输入已经有序，或索引能提供顺序。</td><td>排序成本；但归并阶段是顺序读。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>MySQL 的经验规则是：如果连接键在某一侧有索引，优化器通常会选基于索引的 Nested-Loop / BKA；如果两侧都没有可用索引，才会考虑 Hash Join。MySQL 8.0.18 引入 Hash Join；从 8.0.20 起，原先会使用 Block Nested-Loop 的场景改由 Hash Join 处理。</p>
+
+    <h2>分布式 JOIN：把计算搬到数据附近</h2>
+    <p>原笔记以阿里云 PolarDB-X 为例：SQL 层有多个 CN（计算节点），存储层有多个 DN（数据节点）。CN 做分布式 SQL 优化和执行，负责路由、拆分计算、跨 DN 拉取数据和分布式事务协调；DN 负责存储，用 Paxos 提供高可靠，并用 MVCC 支持并发控制。原笔记把分布式 JOIN 概括为：把数据拆开后分别 JOIN，再做 REDUCE 汇总。</p>
+    <figure class="fig">
+      <img src="../../assets/simpledb/12.png" alt="PolarDB-X 的 CN 与 DN 连接示意图：上层三个 CN（计算节点），下层三个 DN（数据节点），CN 与多个 DN 之间有多条连接。">
+      <figcaption>原图：CN 与 DN 的连接关系。CN 负责计算和路由，DN 负责存储；一个查询可能需要访问多个 DN。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>原笔记的简化理解：</strong>先从驱动表取一部分行，按分片和路由把访问发到相关 DN，拉回满足连接条件的行；驱动表和被驱动表都可能分布在多个 DN 上，所以一次 JOIN 可能跨多个节点往返。</li>
+      <li><strong>co-located join：</strong>两边按相同的分区 key 存放，JOIN 可以在本地完成，避免网络搬运。</li>
+      <li><strong>broadcast：</strong>把小表复制到所有节点，大表本地扫描。</li>
+      <li><strong>shuffle / repartition：</strong>两边都按 join key 重新分发，保证相同 key 落到同一节点。</li>
+      <li><strong>remote / index lookup：</strong>根据连接键到远端节点查索引，拉回匹配行。</li>
+    </ul>
+    <div class="note">
+      <p><strong>隔离不是本地锁就够了：</strong>单机 DN 用 MVCC / 锁处理本地并发；跨 DN 的原子性和全局隔离还要靠分布式事务协议（例如 2PC）、全局版本或时间戳。优化器要在网络搬运、计算下推和事务开销之间取舍。</p>
+    </div>
+
+    <h2>数据库引擎与索引</h2>
+    <p>原笔记把数据库引擎理解为“怎么组织内存数据结构和磁盘文件来读写数据”，索引是其中的关键部分。索引能加快读，但会降低写的性能，因为每次写还要更新索引内容。</p>
+
+    <h2>B+ 树与 LSM-tree</h2>
+    <p>SimpleDB 的索引是 B+ 树；生产存储引擎的另一大路线是 LSM-tree（log-structured merge-tree）。两者的核心差异是“原地更新”还是“追加 + 后台合并”。</p>
+    <figure class="fig">
+      <img src="../../assets/simpledb/13.png" alt="LSM 初始版本示意图：内存中的 hash map 记录 key 到磁盘字节偏移，磁盘上是追加写的日志文件，示例 key 123456 对应偏移 0，key 42 对应偏移 64。">
+      <figcaption>原图：LSM 的初始版本。内存里用 hash map 记录 key 到磁盘字节偏移，磁盘上是追加写的日志文件；更新不覆盖旧值，而是追加一条新记录。</figcaption>
+    </figure>
+    <p>初始版本会不断 merge 来整理文件，但有两个明显限制：索引全在内存，key 多时内存放不下；也不支持高效范围查询，按 key 找 value 只能逐个位置查。</p>
+    <p>进阶版本会用 sparse index、排序的磁盘数据、内存中的有序结构、WAL、merge / compaction 和 Bloom filter 来解决这些问题：</p>
+    <ul class="plain">
+      <li><strong>有序磁盘数据：</strong>SSTable 按 key 排序，配合 sparse index 做范围扫描和二分查找。</li>
+      <li><strong>内存表：</strong>新写入先进入内存中的有序结构（如红黑树）；满了再落成新的 SSTable。</li>
+      <li><strong>WAL：</strong>内存表丢数据前，用追加日志保证可恢复。</li>
+      <li><strong>compaction：</strong>后台合并多个 SSTable，清理旧版本，控制读放大和空间放大。</li>
+      <li><strong>Bloom filter：</strong>快速判断某个 key 是否不在某个 SSTable 里，减少无效磁盘读。</li>
+    </ul>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:43%"><col style="width:43%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>B+ 树</th><th>LSM-tree</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>写入</td><td>原地更新页；随机写、页分裂 / 合并；写放大来自脏页与树结构调整。</td><td>先写 WAL / memtable，再批量落成有序 SSTable；后台 compaction 合并，顺序写为主，但 compaction 会写放大。</td></tr>
+          <tr><td>读取</td><td>按树高逐层查页；范围扫描顺着叶子指针。</td><td>可能要查内存表和多个 SSTable；Bloom filter 减少不存在的 key 的磁盘读。</td></tr>
+          <tr><td>空间</td><td>页内利用率、分裂留下的碎片；更新可能造成空间放大。</td><td>旧版本在 compaction 前会占用空间；层级策略影响空间放大。</td></tr>
+          <tr><td>典型取向</td><td>读多、范围查询多、事务型工作负载。</td><td>写多、追加型负载、需要高写入吞吐。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>更系统的介质、文件格式和引擎对比见<a href="../../fundamentals/standalone/storage.html">单机存储：介质、文件格式与引擎</a>，事务与锁见<a href="../../fundamentals/standalone/transactions.html">单机事务</a>，单机在分布式系统里的职责见<a href="../../fundamentals/standalone/responsibilities.html">单机职责</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《MIT simpleDB》（有道云笔记 · 开源系统内核单机）；13 张原图按正文出现顺序放在 <code>assets/simpledb/01.png</code>–<code>13.png</code>。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>课程主页：<a href="http://dsg.csail.mit.edu/6.830/" target="_blank" rel="noopener">MIT 6.830 Database Systems</a></li>
+      <li>实验骨架：<a href="https://github.com/MIT-DB-Class/simple-db-hw-2021" target="_blank" rel="noopener">simple-db-hw-2021</a></li>
+      <li>对照实现：<a href="https://gitee.com/DaHuYuXiXi/simple-db-hw-2021" target="_blank" rel="noopener">Gitee simple-db-hw-2021</a></li>
+      <li>实验手册：<a href="https://github.com/MIT-DB-Class/simple-db-hw-2021/blob/master/lab1.md" target="_blank" rel="noopener">Lab 1</a> / <a href="https://github.com/MIT-DB-Class/simple-db-hw-2021/blob/master/lab2.md" target="_blank" rel="noopener">Lab 2</a> / <a href="https://github.com/MIT-DB-Class/simple-db-hw-2021/blob/master/lab3.md" target="_blank" rel="noopener">Lab 3</a> / <a href="https://github.com/MIT-DB-Class/simple-db-hw-2021/blob/master/lab4.md" target="_blank" rel="noopener">Lab 4</a> / <a href="https://github.com/MIT-DB-Class/simple-db-hw-2021/blob/master/lab5.md" target="_blank" rel="noopener">Lab 5</a> / <a href="https://github.com/MIT-DB-Class/simple-db-hw-2021/blob/master/lab6.md" target="_blank" rel="noopener">Lab 6</a>。</li>
+      <li>MySQL 8.0 文档：<a href="https://dev.mysql.com/doc/refman/8.0/en/join.html" target="_blank" rel="noopener">Join 优化</a> 与 <a href="https://dev.mysql.com/doc/refman/8.0/en/hash-joins.html" target="_blank" rel="noopener">Hash Join</a>。</li>
+      <li>PolarDB-X 架构：<a href="https://www.alibabacloud.com/help/en/polardb/polardb-for-xscale/architecture-6" target="_blank" rel="noopener">Alibaba Cloud</a>。</li>
+      <li>LSM-tree 论文：<a href="https://dl.acm.org/doi/10.1007/S002360050048" target="_blank" rel="noopener">The log-structured merge-tree (LSM-tree)</a>。</li>
+      <li>原笔记参考资料：<a href="https://www.cnblogs.com/cpaulyz" target="_blank" rel="noopener">cpaulyz 的 simpleDB 笔记</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../vendor/prism/prism.js" data-manual></script>
+<script src="../../vendor/prism/prism-java.min.js"></script>
+<script>Prism.highlightAll();</script>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

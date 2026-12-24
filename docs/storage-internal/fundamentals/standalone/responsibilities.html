@@ -126,9 +126,30 @@
 
     <p>不同系统的选择不同，但责任分层类似：</p>
     <ul class="plain">
-      <li><strong>Spanner：</strong>每个 tablet 用 Paxos 复制；跨 tablet 用 2PC；用 TrueTime 提供外部一致性。分布式的提交 / 时钟 / 复制协议与单机的事务、日志、状态机配合，才构成“分布式事务”。</li>
-      <li><strong>CockroachDB：</strong>Raft 复制 range；MVCC 管版本；跨 range 事务通过事务记录和并行提交协调；单机引擎仍要负责本地事务执行、WAL 和恢复。</li>
-      <li><strong>TiDB：</strong>TiKV region 用 Raft 复制；事务层使用 2PC / Percolator 风格协议；PD 管路由和调度；单机引擎提供本地 MVCC / WAL / 恢复。</li>
+      <li><strong>Spanner：</strong>
+        <ul class="plain">
+          <li>每个 tablet 用 Paxos 复制。</li>
+          <li>跨 tablet 用 2PC。</li>
+          <li>用 TrueTime 提供外部一致性。</li>
+        </ul>
+        分布式的提交 / 时钟 / 复制协议与单机的事务、日志、状态机配合，才构成“分布式事务”。
+      </li>
+      <li><strong>CockroachDB：</strong>
+        <ul class="plain">
+          <li>Raft 复制 range。</li>
+          <li>MVCC 管版本。</li>
+          <li>跨 range 事务通过事务记录和并行提交协调。</li>
+          <li>单机引擎仍要负责本地事务执行、WAL 和恢复。</li>
+        </ul>
+      </li>
+      <li><strong>TiDB：</strong>
+        <ul class="plain">
+          <li>TiKV region 用 Raft 复制。</li>
+          <li>事务层使用 2PC / Percolator 风格协议。</li>
+          <li>PD 管路由和调度。</li>
+          <li>单机引擎提供本地 MVCC / WAL / 恢复。</li>
+        </ul>
+      </li>
       <li><strong>微服务：</strong>没有单机数据库能覆盖跨服务事务，于是用 saga（补偿）或 outbox + 幂等消费。这时“单机事务”体现在本地业务表和 outbox 的原子写入；“分布式”体现在消息、重试、补偿和幂等。</li>
     </ul>
 

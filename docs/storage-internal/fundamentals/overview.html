@@ -87,7 +87,12 @@
     <p>所以第 2 层的阅读顺序是：先用“问题”视角看分布式新增了什么、有哪些方案；等分布式特有的问题讲完，再回到单机，看本地存储、事务和恢复各自要承担什么。</p>
 
     <div class="note">
-      <p><strong>一个判断标准：</strong>如果一个问题的答案只涉及“这台机器上数据怎么放、怎么写、怎么恢复”，它属于单机存储；如果答案必须提到“多台机器之间怎么知道彼此、怎么排序、怎么容错”，它属于分布式问题；如果答案必须提到“这个系统为什么选这个方案”，它属于系统选择。</p>
+      <p><strong>一个判断标准：</strong></p>
+      <ul class="plain">
+        <li>如果一个问题的答案只涉及“这台机器上数据怎么放、怎么写、怎么恢复”，它属于单机存储。</li>
+        <li>如果答案必须提到“多台机器之间怎么知道彼此、怎么排序、怎么容错”，它属于分布式问题。</li>
+        <li>如果答案必须提到“这个系统为什么选这个方案”，它属于系统选择。</li>
+      </ul>
     </div>
   </section>
 
@@ -268,7 +273,7 @@
   </section>
 
   <section class="panel panel-wide" id="panel-responsibility" role="tabpanel" aria-labelledby="tab-responsibility" tabindex="0" hidden>
-    <p class="section-intro">分布式问题讲完，最后要回到单机：分布式层把多个单机组织起来，但最终的正确性仍要由每个单机兑现。下面用强一致性写一条时间线，说明“谁负责什么”。完整版见 <a href="single-node/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a>。</p>
+    <p class="section-intro">分布式问题讲完，最后要回到单机：分布式层把多个单机组织起来，但最终的正确性仍要由每个单机兑现。下面用强一致性写一条时间线，说明“谁负责什么”。完整版见 <a href="standalone/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a>。</p>
 
     <div class="table-wrap">
       <table class="thin table-fixed">
@@ -333,11 +338,11 @@
       <div class="page-row">
         <span class="page-group">单机问题</span>
         <span class="page-items">
-          <a href="single-node/storage.html">单机存储：介质、文件格式与引擎</a><span class="badge">已出</span>
+          <a href="standalone/storage.html">单机存储：介质、文件格式与引擎</a><span class="badge">已出</span>
           <span class="from">介质、文件格式、B-tree / LSM、WAL、单机事务边界、单机到分布式</span>
-          <a href="single-node/transactions.html">单机事务与隔离</a><span class="badge">已出</span>
+          <a href="standalone/transactions.html">单机事务与隔离</a><span class="badge">已出</span>
           <span class="from">ACID、并发异常、隔离级别、SQL Server / PostgreSQL 实例、Hibernate</span>
-          <a href="single-node/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a><span class="badge">已出</span>
+          <a href="standalone/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a><span class="badge">已出</span>
           <span class="from">强一致写时间线、持久性 / 恢复、事务 / 隔离、分片 / 缓存 / 幂等的职责边界</span>
         </span>
       </div>
@@ -391,7 +396,7 @@
     <h2>当前状态</h2>
     <ul class="plain">
       <li>本页：第 2 层通用原理总览（单机 vs 分布式、问题—方案地图、系统速览、分工）。</li>
-      <li>已出：<a href="single-node/storage.html">单机存储</a>、<a href="single-node/responsibilities.html">单机职责</a>、<a href="single-node/transactions.html">单机事务与隔离</a>、<a href="problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="problems/replication.html">复制</a>、<a href="problems/consistency-and-consensus.html">一致性与共识</a>、<a href="problems/transactions.html">分布式事务</a>、<a href="problems/membership-and-failure.html">成员与故障检测</a>、<a href="problems/scalability.html">扩展性</a>。</li>
+      <li>已出：<a href="standalone/storage.html">单机存储</a>、<a href="standalone/responsibilities.html">单机职责</a>、<a href="standalone/transactions.html">单机事务与隔离</a>、<a href="problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="problems/replication.html">复制</a>、<a href="problems/consistency-and-consensus.html">一致性与共识</a>、<a href="problems/transactions.html">分布式事务</a>、<a href="problems/membership-and-failure.html">成员与故障检测</a>、<a href="problems/scalability.html">扩展性</a>。</li>
       <li><strong>第 2 层已全部迁完。</strong>缓存、性能两篇按内容归属移至系统设计（<a href="../../system-design/caching-and-messaging.html">缓存与消息队列选型</a>、<a href="../../system-design/performance.html">性能优化</a>）；下一步是第 3 层系统案例。</li>
       <li>第 3 层：系统案例会展开本页“系统速览”的每一行；第 1 层 Linux 已暂停。</li>
     </ul>
