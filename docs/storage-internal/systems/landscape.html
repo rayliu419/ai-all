@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>分布式存储系统总览：分区、复制与一致性 — 存储内核</title>
+<link rel="stylesheet" href="../fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.landscape-table { font-size: .82rem; }
+.landscape-table th, .landscape-table td { line-height: 1.55; }
+.landscape-table thead th { font-size: .78rem; }
+.landscape-table tbody td:first-child { font-weight: 600; color: var(--ink); }
+.landscape-table .sys { white-space: nowrap; }
+.term-table tbody td:first-child { white-space: nowrap; }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+.fig.read img { max-width: 760px; }
+.fig.tall img { max-width: 620px; }
+.fig.small img { max-width: 560px; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>总览 · landscape</span>
+    </nav>
+    <h1>分布式存储<span class="nw">系统总览：</span><span class="nw">分区、复制</span>与<span class="nw">一致性</span></h1>
+    <p class="lede">把 Bayou、GFS、DDB / Cassandra、Etcd、MySQL、TiDB 和 ES 放进同一组问题里：数据放在哪、请求怎么找到副本、写入何时算成功、读到的东西有多新、并发冲突由谁收拾。第 3 层后续的单个系统页会展开实现，这篇先给出横向地图和判断坐标。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB774fa4d68d6078742e606b4d29c79a3e/" target="_blank" rel="noopener"><span class="ref-title">分布式存储系统的详细比较</span><span class="ref-meta">有道云笔记 · 通用理论及思考</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="分布式存储系统总览" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">总览与比较</button>
+    <button type="button" class="tab" id="tab-consistency" role="tab" aria-controls="panel-consistency" aria-selected="false" tabindex="-1">一致性与冲突</button>
+    <button type="button" class="tab" id="tab-bayou" role="tab" aria-controls="panel-bayou" aria-selected="false" tabindex="-1">Bayou</button>
+    <button type="button" class="tab" id="tab-gfs" role="tab" aria-controls="panel-gfs" aria-selected="false" tabindex="-1">GFS</button>
+    <button type="button" class="tab" id="tab-cassandra" role="tab" aria-controls="panel-cassandra" aria-selected="false" tabindex="-1">DDB / Cassandra</button>
+    <button type="button" class="tab" id="tab-etcd" role="tab" aria-controls="panel-etcd" aria-selected="false" tabindex="-1">Etcd</button>
+    <button type="button" class="tab" id="tab-tidb" role="tab" aria-controls="panel-tidb" aria-selected="false" tabindex="-1">TiDB</button>
+    <button type="button" class="tab" id="tab-es" role="tab" aria-controls="panel-es" aria-selected="false" tabindex="-1">ES</button>
+  </div>
+
+  <section class="panel panel-wide" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>七个系统，七个不同的答案</h2>
+    <p>这不是一份选型排名。它把七个系统放在同一组问题上比较，避免只记住各自的组件名，却看不出它们到底在交换什么。</p>
+    <ul class="plain">
+      <li><strong>分区与路由：</strong>谁决定一条数据落在哪个节点，请求又怎么找到它。</li>
+      <li><strong>复制与故障：</strong>写入要等几个副本确认，谁负责选主、检测和修复。</li>
+      <li><strong>读写与冲突：</strong>读会不会合并多个版本，冲突是覆盖、合并，还是由应用定义。</li>
+      <li><strong>一致性：</strong>承诺的是线性一致、强一致、快照隔离、最终一致，还是搜索上的近实时。</li>
+    </ul>
+    <p>这四个问题互相牵连。分区方式决定事务边界，复制方式决定写入延迟和故障切换，读写路径和冲突规则又决定最后给客户端什么样的“一致性”。</p>
+
+    <h2>定位、分区与复制</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed landscape-table">
+<colgroup><col style="width:9%"><col style="width:17%"><col style="width:24%"><col style="width:27%"><col style="width:23%"></colgroup>
+        <thead>
+          <tr><th>系统</th><th>定位</th><th>分区与路由</th><th>复制</th><th>故障检测 / 成员</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="sys">Bayou</td>
+            <td>弱连接 / 移动环境下的复制数据库研究系统</td>
+            <td>不按中心节点分配；客户端可读写任意可达副本</td>
+            <td>write-any；副本之间通过两两 anti-entropy 交换写日志，再按依赖和合并过程收敛</td>
+            <td>无中心 master；断连是常态，副本可达性和同步进度不靠全局协调</td>
+          </tr>
+          <tr>
+            <td class="sys">GFS</td>
+            <td>面向大规模批处理（MapReduce）的分布式文件系统</td>
+            <td>文件切成 64MB chunk；master 存命名空间与 chunk 位置；client 向 master 取位置</td>
+            <td>每个 chunk 默认 3 副本；chunk primary 决定写顺序；data 在副本间管道传输，全部确认</td>
+            <td>master 与 chunkserver 心跳；元数据靠 checkpoint + operation log 恢复；master 是控制面单点</td>
+          </tr>
+          <tr>
+            <td class="sys">DDB /<br>Cassandra</td>
+            <td>Dynamo 系列：高可用 KV（例如购物车写不阻塞用户）<br>Cassandra：多 DC 宽表</td>
+            <td>Dynamo / DynamoDB：按分区键分发<br>Cassandra：token 环 + vnode<br>Cassandra 客户端可连任意节点，由该节点当 coordinator</td>
+            <td>Cassandra：N 副本 + 写读 CL，commit log / memtable，hinted handoff 和反熵修复<br>Dynamo 2007：sloppy quorum + hinted handoff<br>DynamoDB：每个分区 Multi-Paxos 复制组</td>
+            <td>Cassandra：gossip + phi accrual<br>Dynamo 2007：gossip 和 hinted handoff<br>DynamoDB：服务端托管，节点对客户端不可见</td>
+          </tr>
+          <tr>
+            <td class="sys">Etcd</td>
+            <td>强一致的小型 KV，用于配置、服务发现、选主和分布式协调</td>
+            <td>不做数据分区；每个成员保存全量数据；客户端可连任意节点，写转给 Raft leader</td>
+            <td>Raft 复制到多数派；leader 提交写；followers 从 leader 同步</td>
+            <td>Raft 心跳与 leader 选举；成员变更走 Raft 配置；通常 3 / 5 / 7 节点跨 AZ 部署</td>
+          </tr>
+          <tr>
+            <td class="sys">MySQL</td>
+            <td>传统单机关系数据库（RDS）基线</td>
+            <td>单机无内置分片；Mycat / ShardingSphere 等中间件可做路由，但不等于 TiDB 的分布式事务</td>
+            <td>主从 binlog 复制（默认异步，可半同步）；Group Replication / InnoDB Cluster 提供内置多副本协议</td>
+            <td>传统主从需要 MHA / Orchestrator 等外部工具；Group Replication 内置成员管理和选主</td>
+          </tr>
+          <tr>
+            <td class="sys">TiDB</td>
+            <td>兼容 MySQL 协议的分布式 SQL</td>
+            <td>TiDB Server 无状态；TiKV 按 Range 切成 Region；PD 存元数据，TiDB 经 PD 找到 Region</td>
+            <td>每个 Region 通常 3 副本，Raft 复制；PD 调度 leader / peer，TiKV 存数据</td>
+            <td>TiKV store / Region 心跳；PD 检测并调度；扩缩容通过加 store 和迁移 Region 完成</td>
+          </tr>
+          <tr>
+            <td class="sys">ES</td>
+            <td>基于 Lucene 的分布式搜索 / 分析引擎</td>
+            <td>索引拆成主分片；按 routing 值（默认 _id）哈希到分片；coordinating node 依据 cluster state 路由</td>
+            <td>每个分片一个 primary + replica；写入先到 primary，再同步到 in-sync replica；master 管分片分配</td>
+            <td>master 选举和节点心跳；master 维护集群状态；primary 故障时提升 replica，并重新分配分片</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>读写、冲突与一致性</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed landscape-table read-table">
+<colgroup><col style="width:9%"><col style="width:22%"><col style="width:19%"><col style="width:13%"><col style="width:18%"><col style="width:19%"></colgroup>
+        <thead>
+          <tr><th>系统</th><th>写</th><th>读</th><th>读写亲和</th><th>冲突解决</th><th>一致性</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="sys">Bayou</td>
+            <td>write-any；本地先执行 dependency_check，失败时运行应用提供的 mergeproc；可能是 tentative</td>
+            <td>read-any；可读本地副本当前状态，也提供只读 committed / stable 数据的方式</td>
+            <td>读写都偏向本地可达副本</td>
+            <td>应用定义：依赖检查 + 合并过程；时间戳 + 暂定写 / 提交写</td>
+            <td>最终一致；断连时仍可读写</td>
+          </tr>
+          <tr>
+            <td class="sys">GFS</td>
+            <td>client 把数据推到副本；写请求由 chunk primary 定序；所有副本确认后返回</td>
+            <td>client 向 master 要 chunk 位置，直接读最近的 chunkserver；chunk 位置会缓存</td>
+            <td>大数据量顺序读、批量写；数据面不经过 master</td>
+            <td>chunk primary 串行化并发写；chunk version 用于校验和恢复；record append 允许重复</td>
+            <td>文件级偏松；write / append 分 defined 与 consistent 情况；不是通用事务系统</td>
+          </tr>
+          <tr>
+            <td class="sys">DDB /<br>Cassandra</td>
+            <td>Cassandra：coordinator 写副本，追加 commit log / memtable，等 CL<br>Dynamo 2007：write-any + sloppy quorum<br>DynamoDB：复制组 leader 串行化写</td>
+            <td>Cassandra：coordinator 按 CL 读多个副本，合并并读修复<br>Dynamo 2007：读 R 个副本，版本合并<br>DynamoDB：eventual read 可读副本，strong read 走 leader</td>
+            <td>Cassandra：写亲和（追加 LSM），读可 fan-out<br>DynamoDB：写由 leader 定序，eventual read 可走副本</td>
+            <td>Dynamo 2007：vector clock + 应用合并<br>Cassandra：每个 cell 时间戳 LWW<br>DynamoDB：复制组 leader 定序</td>
+            <td>Cassandra：最终一致，CL 可调<br>Dynamo 2007：最终一致<br>DynamoDB：strong 或 eventual 读</td>
+          </tr>
+          <tr>
+            <td class="sys">Etcd</td>
+            <td>写请求交给 Raft leader；复制到多数派并提交后返回</td>
+            <td>默认线性一致读；也可显式做串行化读，从本地副本返回可能稍旧的数据</td>
+            <td>读亲和；写必须经过 leader 和多数派</td>
+            <td>Raft 全序；没有多主写冲突</td>
+            <td>强一致；线性一致读可默认使用，也可降级为串行化读</td>
+          </tr>
+          <tr>
+            <td class="sys">MySQL</td>
+            <td>直接写单机；主从复制由 binlog 异步或半同步传播</td>
+            <td>直接读主库；读写分离由应用 / 中间件选择从库</td>
+            <td>单机无分布式亲和；读写分离时读从库</td>
+            <td>隔离级别 + 行锁 / MVCC；乐观锁由应用加版本号</td>
+            <td>单机事务强一致；异步从库可能落后，failover 可能丢已提交事务</td>
+          </tr>
+          <tr>
+            <td class="sys">TiDB</td>
+            <td>TiDB 做 SQL 和事务协调；通过 2PC 写 TiKV；Region leader 用 Raft 复制</td>
+            <td>从 TiKV 读快照；默认强一致，可显式使用 follower read / stale read</td>
+            <td>TiDB Server 无状态；写入 Region leader；读可走 leader 或 follower（取决于模式）</td>
+            <td>Raft 定序；事务用 start_ts / commit_ts 的 MVCC，冲突通过 2PC 和重试处理</td>
+            <td>线性一致快照读 + 跨 Region 事务；默认 REPEATABLE READ（快照隔离）</td>
+          </tr>
+          <tr>
+            <td class="sys">ES</td>
+            <td>写请求路由到 primary shard；先写 primary，再同步到 in-sync replica；refresh 后对搜索可见</td>
+            <td>GET by id 可实时读 primary / replica；搜索走分片 query + fetch，近实时</td>
+            <td>读亲和；写只能走 primary，副本不直接接写</td>
+            <td>每个 shard 一个 primary 串行化写；用 seq_no / primary_term 做乐观并发</td>
+            <td>写复制默认同步到 in-sync 副本；搜索是近实时，不是跨分片强一致，也没有分布式事务</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>“DDB / Cassandra”这一列需要拆开看。</strong></p>
+      <ul class="plain">
+        <li><strong>Dynamo（2007）：</strong>无主、sloppy quorum，使用 vector clock 和应用层合并。</li>
+        <li><strong>DynamoDB（当前）：</strong>每个分区是 Multi-Paxos 复制组，leader 服务写和强一致读。</li>
+        <li><strong>Cassandra：</strong>无主、token 环、可调一致性，冲突用 per-cell 时间戳 LWW。</li>
+      </ul>
+      <p>因此表中的“无主 / quorum”对照主要对应原版 Dynamo 和 Cassandra，不是今天 DynamoDB 的复制实现。</p>
+    </div>
+
+    <h2>先把几个角色词分开</h2>
+    <p>“master”“primary”“leader”“coordinator”在不同系统中经常重名，但负责的事情并不一样。尤其是 master，不能简单理解成“负责所有读写的主节点”。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed term-table">
+<colgroup><col style="width:18%"><col style="width:37%"><col style="width:45%"></colgroup>
+        <thead>
+          <tr><th>术语</th><th>主要职责</th><th>在这个总览里的例子</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>master</td><td>集群状态、元数据和成员管理，通常不直接处理数据面的每次读写</td><td>GFS master 管命名空间和 chunk 位置；ES master 管 cluster state 和分片分配；TiDB 对应的是 PD</td></tr>
+          <tr><td>primary</td><td>某一份数据或某条复制链上的写主副本 / 复制源</td><td>MySQL primary 是复制源；GFS chunk primary 持有写租约、定序写入；ES primary shard 负责写</td></tr>
+          <tr><td>leader</td><td>通过共识选出的写入口或顺序来源</td><td>Etcd 的 Raft leader；TiKV / PD 的 Raft leader；DynamoDB 每个复制组的 Multi-Paxos leader</td></tr>
+          <tr><td>coordinator</td><td>接收客户端请求，找到副本，合并结果</td><td>Cassandra 任意节点都可以当 coordinator；ES coordinating node；TiDB Server 负责 SQL 解析和路由</td></tr>
+          <tr><td>chunk / shard / region</td><td>数据切分单位</td><td>GFS 64MB chunk；ES primary shard；TiKV Range Region；Cassandra token range</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>把结论收起来</h2>
+    <ul class="plain">
+      <li><strong>要小数据、强一致的协调面：</strong>Etcd 用 Raft 把每次写复制到多数派。写吞吐受 leader、quorum 和磁盘限制，节点不是越多越好。</li>
+      <li><strong>要极高可用、多 DC、可调一致性：</strong>Cassandra / Dynamo 这类无主 + quorum 模型读和写都能分散到多节点；代价是读合并、时间戳冲突和最终一致。</li>
+      <li><strong>要兼容 SQL 并且水平扩展：</strong>TiDB 把 SQL 层、PD 控制面和 TiKV Raft 存储层分开；分布式事务和强一致读是它的主要卖点，写路径也比单机 MySQL 长。</li>
+      <li><strong>要大规模批处理文件：</strong>GFS 把元数据集中在 master、数据交给 chunkserver 和 chunk primary；吞吐和简单性优先，记录级语义较弱。</li>
+      <li><strong>要全文 / 结构化搜索：</strong>ES 用主分片 + 副本 + 近实时 refresh；它适合搜索和分析，不是通用事务数据库。</li>
+      <li><strong>MySQL 是对照基线：</strong>单机事务成熟，传统主从复制与 Group Replication 是两代高可用方案，不能都用“无内置故障检测”概括。单机实现见 <a href="standalone/mysql.html">MySQL / InnoDB</a>。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-consistency" role="tabpanel" aria-labelledby="tab-consistency" tabindex="0" hidden>
+    <h2>一致性不是一个开关</h2>
+    <p>“强一致”“最终一致”经常被用成一个词，但它们在系统里其实是几条不同的问题叠在一起。</p>
+    <ol>
+      <li><strong>写什么时候算成功：</strong>一个副本收到就返回，还是多数派、全部副本 ACK？</li>
+      <li><strong>数据什么时候可见：</strong>写入后立刻能读到，还是要等 refresh、复制或读修复。</li>
+      <li><strong>并发写谁定序：</strong>primary 的租约、Raft leader，还是时间戳 / 版本号。</li>
+      <li><strong>冲突怎么解决：</strong>覆盖、LWW、vector clock + 应用合并，还是由系统在提交前定序。</li>
+      <li><strong>失败后怎么收敛：</strong>hinted handoff、read repair、anti-entropy，还是 Raft 自动选主并补齐日志。</li>
+    </ol>
+
+    <h2>几类常见机制的边界</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:21%"><col style="width:17%"><col style="width:31%"><col style="width:31%"></colgroup>
+        <thead>
+          <tr><th>机制</th><th>代表</th><th>提供了什么</th><th>代价 / 边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>单 primary 定序</td><td>GFS chunk、ES primary shard、单机 MySQL</td><td>同一份数据的并发写在 primary 处串行化，副本按同样顺序应用</td><td>primary 故障时需要切换；网络分区和租约要处理；只覆盖一个 chunk / shard，不等于全局顺序</td></tr>
+          <tr><td>Raft / Multi-Paxos</td><td>Etcd、TiKV、PD、DynamoDB 复制组</td><td>多数派提交、日志顺序、leader 选举和成员变更</td><td>需要多数派在线；leader 和磁盘是写瓶颈；跨地域部署会拉长提交延迟</td></tr>
+          <tr><td>quorum + 修复</td><td>Cassandra、Dynamo 2007</td><td>可调的 R / W，读时合并版本，失败副本靠 hinted handoff / read repair / anti-entropy 收敛</td><td>R + W &gt; N 只是集合相交；LWW 和时钟偏移仍可能吞掉并发写，通常不提供线性一致</td></tr>
+          <tr><td>应用层合并</td><td>Bayou、Dynamo 2007</td><td>冲突不被系统悄悄覆盖，而是运行用户提供的依赖检查 / merge 过程，保留语义</td><td>应用必须定义合并规则；最终一致，读到的中间状态可能是暂定的</td></tr>
+          <tr><td>2PC + 全局时间戳</td><td>TiDB</td><td>跨分片事务的原子提交；PD 分配全局单调 TSO；TiKV 用 MVCC 存储版本</td><td>事务协调在 TiDB Server，冲突和重试要处理；TSO 是全局顺序来源</td></tr>
+          <tr><td>异步复制</td><td>传统 MySQL 主从</td><td>主库写成功后 binlog 再传从库，正常路径简单</td><td>复制的 RPO 不为 0；主库故障切到从库可能丢已提交事务，半同步只能缩小窗口</td></tr>
+          <tr><td>搜索 refresh</td><td>ES</td><td>写入先落到 primary / replica，再由 refresh 让文档进入可搜索段</td><td>搜索是近实时；写入 ack 不等于立刻可搜索，跨分片也没有快照事务</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>R + W &gt; N 不是线性一致性的证明。</strong>它做的只是在稳定副本集合里让读集合和写集合相交，从而有更大机会读到最近一次成功写。sloppy quorum、hinted handoff、并发写、时间戳偏斜和读修复都会改变实际结果。</p>
+    </div>
+
+    <h2>冲突处理的三种性格</h2>
+    <ul class="plain">
+      <li><strong>提交前定序：</strong>Raft、Multi-Paxos 或 primary 在应用写之前就排好顺序；提交过的写不会出现两个分叉的提交顺序。</li>
+      <li><strong>提交后检测：</strong>vector clock 记录因果关系，发现并发版本后交给应用或数据库合并；Dynamo 2007 和 Bayou 属于这一类。</li>
+      <li><strong>用时间戳定胜负：</strong>LWW 为每个单元取“时间戳最大”的版本；Cassandra 用 per-cell timestamp。实现简单，但依赖时钟，可能丢并发更新。</li>
+    </ul>
+    <p>所以谈“冲突解决”时，要追问：冲突在什么粒度上检测？谁有资格合并？合并结果是否会被所有副本以同样顺序重放？只回答“用 LWW”“用 vector clock”还不够。</p>
+
+    <p>GFS 还提供了一个特别容易混淆的区分：<strong>consistent</strong> 指所有副本内容相同，<strong>defined</strong> 还要让客户端能从写操作确定文件内容。并发写可以让区域 consistent 但 undefined；record append 甚至可能出现 defined 和 inconsistent 交错。详细案例在 <a href="#gfs">GFS</a> 的 tab。</p>
+
+    <p>要回到原理层看完整的问题场景，见 <a href="../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../fundamentals/problems/replication.html">复制</a> 和 <a href="../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-bayou" role="tabpanel" aria-labelledby="tab-bayou" tabindex="0" hidden>
+    <h2>弱连接不是故障，而是工作条件</h2>
+    <p>Bayou 是一个面向移动、弱连接环境的复制数据库研究系统。它假设设备之间的网络经常断开，因此不把“立刻和其他副本保持一致”当作每次写入的前提。用户可以读写任何可达的副本，写入先在本地生效，再在副本有机会通信时通过 anti-entropy 传播和合并。</p>
+    <p>因此 Bayou 的首要目标是可用性和最终收敛，而不是线性一致。它也不规定统一的冲突策略，而是让应用提供“这条写依赖什么状态”和“冲突时怎么办”。</p>
+
+    <figure class="fig">
+      <a href="../assets/landscape/01.png" target="_blank" rel="noopener"><img src="../assets/landscape/01.png" alt="Bayou 系统模型：客户端通过 Bayou API 读写任意服务器副本，服务器之间用 anti-entropy 交换更新。" loading="lazy"></a>
+      <figcaption>Bayou 的系统模型：客户端只和任意一个可达副本交互；服务器之间异步执行 anti-entropy。原图来自原笔记。</figcaption>
+    </figure>
+
+    <h2>写操作带着冲突处理程序</h2>
+    <p>Bayou 的写不是一个单纯的“把新值覆盖进去”。一条写包括三部分：</p>
+    <ul class="plain">
+      <li><strong>update：</strong>希望执行的数据更新。</li>
+      <li><strong>dependency_check：</strong>查询当前状态，并给出写者预期看到的结果。</li>
+      <li><strong>mergeproc：</strong>依赖检查失败时，由应用定义的合并 / 替代过程。</li>
+    </ul>
+    <p>副本收到写后先在本地评估依赖。如果没有冲突，就直接应用 update；如果检测到冲突，就执行 mergeproc，得到一个符合业务约束的替代更新，再写入。依赖检查和合并过程都属于写请求本身，因此副本在离线、延迟收到其他写之后仍然能重复这个判断。</p>
+
+    <figure class="fig tall">
+      <a href="../assets/landscape/02.png" target="_blank" rel="noopener"><img src="../assets/landscape/02.png" alt="Bayou Write 的伪代码，以及会议预约冲突时用 merge procedure 选择替代时间点的例子。" loading="lazy"></a>
+      <figcaption>原图包含两段内容：Bayou_Write 的处理流程，以及会议预约例子如何用依赖检查发现冲突、用 mergeproc 选择替代时间。图较长，可点开查看细节。</figcaption>
+    </figure>
+
+    <p>把图里的第一段伪代码整理成文本：</p>
+<pre><code>Bayou_Write(update, dependency_check, mergeproc) {
+  IF (DB_Eval(dependency_check.query) &lt;&gt; dependency_check.expected_result)
+      resolved_update = Interpret(mergeproc);
+  ELSE
+      resolved_update = update;
+  DB_Apply(resolved_update);
+}</code></pre>
+
+    <p>会议预约的例子体现了这个接口的用途：写者本来想插入一个 12/18 13:30–14:30 的会议，dependency_check 查询同一时间段是否已有会议。如果查到冲突，mergeproc 依次尝试当天 15:00、次日 09:30 等备选时间；如果全部不可行，就把一次 ErrorLog 插入当作合并结果。合并规则是业务语义，不是数据库统一规定的 LWW。</p>
+
+    <h2>复制与最终收敛</h2>
+    <p>本地接受的写最初是暂定的，客户端可以立刻读到这个暂定值。服务器之间执行 anti-entropy 时交换写日志，并按照依赖、时间戳和合并过程重新排序或重放；最终目标是任意两个收到同一组写的副本得到相同的数据库状态。</p>
+    <ul class="plain">
+      <li><strong>read-any：</strong>从本地副本读取，可能包含尚未传播到其他副本、甚至还会被合并改写的暂定写。</li>
+      <li><strong>committed / stable 读：</strong>如果应用不能接受暂定值，就要表达对已提交 / 稳定数据的需求，只读已经进入稳定顺序的写。</li>
+      <li><strong>收敛依赖的前提：</strong>网络最终会恢复、副本最终会完成 anti-entropy，并且合并过程是确定性的、每个副本都按相同顺序重放。</li>
+    </ul>
+    <p>这也解释了 Bayou 在比较表里为什么是“最终一致”。它不提供跨副本的全局写锁，也不保证任意时刻读到同一个值；它提供的是断连可用，以及在网络条件允许时把写收敛成同一份状态。</p>
+
+    <h2>它给后面的系统留下了什么</h2>
+    <p>Bayou 展示了“无主 + 接受本地写 + 事后协调”的完整路线：可用性可以通过 write-any 换到，冲突可以通过语义合并而不是覆盖来处理。后来的无主存储系统用 quorum、hinted handoff、vector clock 或 LWW 等不同机制解决类似问题，但都没有消除同一个代价：写的时候不排队，冲突和一致性的复杂度就会转移到读、合并和修复阶段。</p>
+    <p>用它来读 Cassandra 和 Dynamo 时，会更容易看到差别：Cassandra 用时间戳 LWW 取代应用 merge 过程，Dynamo 2007 用 vector clock 检测并发版本；Bayou 则把语义合并直接放进写 API。</p>
+  </section>
+
+  <section class="panel" id="panel-gfs" role="tabpanel" aria-labelledby="tab-gfs" tabindex="0" hidden>
+    <h2>一个 master 管元数据，chunkserver 存数据</h2>
+    <p class="cite">单个系统的完整展开见 <a href="distributed-fs/gfs.html">GFS：大文件、chunk 副本与宽松一致性</a>。</p>
+    <p>GFS 面向大规模文件、批量读取和 MapReduce 这类顺序扫描。它把控制面和数据面拆开。</p>
+    <ul class="plain">
+      <li><strong>master：</strong>维护命名空间、文件到 chunk 的映射、chunk 位置和租约。</li>
+      <li><strong>chunkserver：</strong>真正存 chunk 数据。</li>
+      <li><strong>客户端：</strong>拿到位置后直接和 chunkserver 交换数据。</li>
+    </ul>
+
+    <figure class="fig">
+      <a href="../assets/landscape/03.png" target="_blank" rel="noopener"><img src="../assets/landscape/03.png" alt="GFS 架构：client 向 master 询问 chunk 位置，master 管理文件命名空间和 chunk 元数据，client 与 chunkserver 直接读写数据。" loading="lazy"></a>
+      <figcaption>GFS 架构：细箭头是控制消息，粗箭头是数据消息。master 不转发 chunk 数据，client 拿到位置后直接访问 chunkserver。原图来自原笔记。</figcaption>
+    </figure>
+
+    <ul class="plain">
+      <li><strong>master：</strong>单点元数据服务，保存文件命名空间、文件到 chunk 的映射、每个 chunk 的版本号和副本位置；给某个副本授予写租约，使它成为 chunk primary。</li>
+      <li><strong>chunkserver：</strong>在本地 Linux 文件系统上保存 chunk 文件，处理读写和 checksum；按 master 指令复制 chunk。</li>
+      <li><strong>client：</strong>向 master 查询 chunk handle 和位置，缓存结果，之后直接和 chunkserver 读写。</li>
+      <li><strong>chunk：</strong>文件被切成固定大小的块，原始 GFS 设计使用 64MB；每个 chunk 通常有 3 个副本。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>master 和 chunk primary 不是同一个角色。</strong>master 管元数据和租约；chunk primary 是 master 把写租约授予的某个副本，负责给这个 chunk 的并发写入定序。读路径也不需要 chunk primary 参与，client 可以直接读任意一个最近的副本。</p>
+    </div>
+
+    <h2>写：primary 定序，数据在副本间管道传输</h2>
+    <p>写请求的控制流和数据流分开。client 先把数据推给副本，再把写请求发给 chunk primary；primary 决定这一批变更的偏移量和顺序，通知 secondary 按同样顺序应用。所有副本确认后，primary 才回复 client。</p>
+
+    <figure class="fig read">
+      <a href="../assets/landscape/04.png" target="_blank" rel="noopener"><img src="../assets/landscape/04.png" alt="GFS 写流程：client 向 master 查询位置，然后把数据推送给副本；primary 决定写入顺序并转发给 secondary，全部确认后 client 收到结果。" loading="lazy"></a>
+      <figcaption>GFS 的写流程：细箭头是控制消息，粗箭头是数据；primary 串行化并发写，secondary 按 primary 决定的顺序执行。原图来自原笔记。</figcaption>
+    </figure>
+
+    <ol>
+      <li><strong>取位置：</strong>client 向 master 查询目标 chunk 的 handle、primary 和 secondary 副本位置。</li>
+      <li><strong>定主：</strong>master 把写租约授予一个副本，该副本成为这个 chunk 的 primary；租约期间由它排序写。</li>
+      <li><strong>推数据：</strong>client 把数据沿副本之间的管道推送；数据面不经过 master。</li>
+      <li><strong>发写请求：</strong>client 把写请求发给 primary；primary 决定写入顺序并转发给 secondary。</li>
+      <li><strong>应用与确认：</strong>各副本按 primary 指定的顺序应用，全部 ACK 后 primary 回复 client。</li>
+    </ol>
+
+    <h2>读：拿到位置后直接访问副本</h2>
+    <p>读请求更简单：client 向 master 查询 chunk 位置并缓存，然后选择最近的 chunkserver，把 chunk handle 和字节范围发给它。master 不在数据路径上，所以 master 的负载主要是元数据和租约，而不是文件内容本身。</p>
+
+    <h2>一致性：consistent 和 defined 不是一回事</h2>
+    <p>GFS 对 chunk 的数据修改只承诺较弱的一致性，它不提供数据库式的事务隔离。要读懂它，先区分两个词：</p>
+    <ul class="plain">
+      <li><strong>consistent（一致）：</strong>所有副本对同一个字节区域返回相同内容，不管客户端读哪个副本。</li>
+      <li><strong>defined（确定）：</strong>在 consistent 的基础上，客户端还能从写入序列确定这个区域最终是什么。并发写即使让所有副本得到相同内容，也可能是 undefined。</li>
+    </ul>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:38%"><col style="width:24%"><col style="width:38%"></colgroup>
+        <thead>
+          <tr><th>场景</th><th>结果</th><th>原因</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>write：无并发、成功</td><td>defined（consistent）</td><td>同一个写按 primary 确定的顺序应用到所有副本</td></tr>
+          <tr><td>write：并发、成功</td><td>consistent but undefined</td><td>primary 选了一个顺序，所有副本最终都一致，但客户端无法确定采用哪个并发写的版本</td></tr>
+          <tr><td>write：失败，部分副本未完成</td><td>inconsistent</td><td>重试成功前，不同副本可能处于不同状态</td></tr>
+          <tr><td>record append：无论无并发或并发、成功或失败</td><td>defined interspersed with inconsistent</td><td>至少一次语义；失败、重试和补空洞可能留下重复或空洞，但由 primary 选定的记录位置是 defined</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>write 失败也不能简单说“不影响一致性”。</strong>如果只有一部分副本写成功，在重试成功前该区域仍可能不一致。固定 offset 的 write 重写同一条 record 是幂等的，重试同一 offset 可以收敛；并发的 write 或 record append 会改变顺序或 offset，重试仍可能留下空洞、覆盖或重复。GFS 依靠重试、chunk version、checksum 和读取校验来发现并处理这些问题。</p>
+    </div>
+
+    <p>record append 的典型失败过程如下（对应原笔记里的例子）：</p>
+    <ul class="plain">
+      <li>primary 在 offset1 追加 A，secondary1 成功，secondary2 没写成。</li>
+      <li>client 重试；primary 在当前文件末尾 offset2 再追加 A，并通知所有副本。</li>
+      <li>secondary2 的 offset2 不是末尾，于是先补空洞，再写入 offset2 的 A。</li>
+      <li>client 拿到 offset2。offset2 的 A 是确定的，但 offset1 在 secondary2 上是空洞，文件中间出现 inconsistent。</li>
+    </ul>
+    <p>并发 append 还可能重复：primary 先排 B、后排 A，B 失败后重试，primary 可能把 B 再追加一次；于是某个区域出现重复 B 或空洞。record append 是至少一次语义，应用需要自己处理重复。</p>
+
+    <div class="callout">
+      <p><strong>MapReduce 不会自动把重复记录消掉。</strong>GFS 的 record append 允许重复记录和跨 chunk 的空洞，应用通常要在记录里放唯一 ID 或校验和，读侧据此去重或过滤。GFS 提供的是能容忍这些异常的文件语义，而不是“每条记录恰好一次”。</p>
+    </div>
+
+    <h2>master 故障不等于 chunk 数据丢失</h2>
+    <p>master 的元数据在内存中服务，但命名空间和 chunk 映射的变更会写入 operation log，并定期生成 checkpoint；新 master 可以从最近 checkpoint 重放 operation log 恢复元数据。chunk 数据本身存放在 chunkserver 的本地文件系统上，并按副本复制，所以 master 进程崩溃通常不会让已持久化的 chunk 文件消失。真正需要担心的是控制面单点、元数据操作的可用性和故障切换过程，而不是简单地说“master 宕机就丢已写文件”。</p>
+    <p>这也解释了 GFS 的取舍：用一个 master 换简单、全局的元数据决策和位置管理；数据面由 chunkserver 和副本承担吞吐与容量。对 MapReduce 这种主要跑大文件顺序读的工作负载，这个结构比通用数据库的事务语义更划算。</p>
+  </section>
+
+  <section class="panel" id="panel-cassandra" role="tabpanel" aria-labelledby="tab-cassandra" tabindex="0" hidden>
+    <h2>无主架构：每次请求临时找一个 coordinator</h2>
+    <p>Cassandra 没有一个负责所有写的主节点。客户端可以连接任意节点，被连接的节点在这个请求里充当 coordinator：它根据分区键算出 token，找到负责的副本，转发请求并汇总应答。每个节点都知道集群的 token 到节点映射，集群状态由 gossip 传播。</p>
+    <p>这张表把“DDB / Cassandra”放在一起比较无主和 quorum 的思路。这里先以 Cassandra 为主，再在冲突与一致性部分标出 Dynamo 和 DynamoDB 的差别。</p>
+
+    <figure class="fig">
+      <a href="../assets/landscape/06.png" target="_blank" rel="noopener"><img src="../assets/landscape/06.png" alt="Cassandra 多数据中心架构：两个数据中心各由多个机架组成，客户端连接本地的 Cassandra 数据中心，数据中心之间进行复制。" loading="lazy"></a>
+      <figcaption>Cassandra 的多数据中心视图：每个数据中心内部由多个机架组成，数据中心之间复制数据。原图来自原笔记。</figcaption>
+    </figure>
+
+    <h2>数据分布与 gossip</h2>
+    <ul class="plain">
+      <li><strong>token 环：</strong>分区键经过 Murmur3 等 partitioner 映射为 token；token 环上的连续区间由节点负责，默认还可用 vnode 把区间打散到更多节点。</li>
+      <li><strong>副本：</strong>副本因子（RF）按 keyspace / table 设置，表示一份数据保存几份。读写的 Consistency Level（CL）则是“这次操作要等几个副本响应”，不是副本数量。</li>
+      <li><strong>coordinator：</strong>任意节点都可以做 coordinator；它不需要是数据的所有者，只负责路由和汇总。</li>
+      <li><strong>gossip：</strong>传播节点存活、token 归属、schema 版本等集群元数据，不传播用户的行数据。用户数据沿正常的副本写入和修复路径走。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>“每个节点都是 coordinator”意味着客户端不需要找一个固定入口。</strong>但这不等于每个请求都由所有节点参与。一个请求通常只涉及它的副本集合；coordinator 本身也会成为额外的 fan-out / 汇总节点。</p>
+    </div>
+
+    <h2>写路径：写入任意 coordinator，等待 CL 个副本</h2>
+    <p>写请求先进入 coordinator。coordinator 根据分区键确定副本，并把写发给这些副本。每个副本把写追加到 commit log，再更新内存中的 memtable；写成功与否取决于客户端设置的 Consistency Level 得到了多少个副本应答。</p>
+
+    <figure class="fig tall">
+      <a href="../assets/landscape/07.png" target="_blank" rel="noopener"><img src="../assets/landscape/07.png" alt="Cassandra 单数据中心写请求：客户端连接节点 10，节点 10 作为 coordinator 把写转发给副本 1、2、7。" loading="lazy"></a>
+      <figcaption>单数据中心的写：客户端连接的节点 10 作为 coordinator，把写转发给持有目标行的副本。原图来自原笔记。</figcaption>
+    </figure>
+
+    <ul class="plain">
+      <li><strong>CL 决定等待几个副本：</strong>例如 ONE、QUORUM、LOCAL_QUORUM、ALL；写返回不代表所有副本都已经收到，只代表达到了指定数量的成功应答。</li>
+      <li><strong>失败副本：</strong>暂时不可达的副本可能先收到 hinted handoff；等它恢复后再补写，避免每次都阻塞在慢节点上。</li>
+      <li><strong>durability：</strong>写先落在 commit log，再进 memtable；memtable 满后 flush 为 SSTable。commit log 的持久化策略决定节点掉电后的恢复窗口。</li>
+      <li><strong>写亲和：</strong>Cassandra 的写是追加式，不需要读到旧值再覆盖；这一点和 LSM 的写路径一致，所以写通常比需要合并多副本的读便宜。</li>
+    </ul>
+
+    <h2>读路径：读多个副本，合并版本，再做读修复</h2>
+    <p>coordinator 按读 CL 向多个副本发起读请求，合并各副本返回的版本，返回时间戳较新的值；如果发现某个副本落后，就在后台发起 read repair。客户端把 R 设得较大、写时把 W 设得较小，是一种常见调法，但这实际上是在读侧承担更多的合并和延迟。</p>
+
+    <figure class="fig read">
+      <a href="../assets/landscape/09.png" target="_blank" rel="noopener"><img src="../assets/landscape/09.png" alt="Cassandra 读请求与读修复：coordinator 读副本 1 和 7，从副本 2 读到旧值后用虚线回写修复副本 2。" loading="lazy"></a>
+      <figcaption>读修复：coordinator 从多个副本读取，比较版本，发现副本 2 落后时回写较新的数据。原图来自原笔记。</figcaption>
+    </figure>
+
+    <div class="callout">
+      <p><strong>R + W &gt; N 解决的是读写集合相交，不是时钟问题。</strong>用 R + W &gt; N 可以让读有机会看到最近写，但如果写使用任意节点时间戳、并发写被 LWW 覆盖、或者读到了 hinted handoff，最终值仍取决于时间戳和修复过程。</p>
+    </div>
+
+    <h2>多数据中心：能等就等，不能等就本地 quorum</h2>
+    <p>多 DC 写入时，每个数据中心可以有自己的 coordinator，负责本地的副本。要等另一个 DC 的响应，取决于这次操作的 CL：例如 LOCAL_QUORUM 只要求本 DC 内的多数副本确认；EACH_QUORUM 要求每个 DC 各自达到 quorum。这样可以把跨地域 RTT 从每次写入的关键路径上移除。</p>
+
+    <figure class="fig read">
+      <a href="../assets/landscape/08.png" target="_blank" rel="noopener"><img src="../assets/landscape/08.png" alt="Cassandra 多数据中心写：DC1 的 coordinator 写本地副本，并复制到 DC2 的副本。" loading="lazy"></a>
+      <figcaption>多 DC 写：DC1 的 coordinator 写本地副本，绿色虚线表示跨 DC 的复制。原图来自原笔记。</figcaption>
+    </figure>
+
+    <h2>反熵修复：读写修复不够时做全量 repair</h2>
+    <p>read repair 只在读路径发现落后副本时发生；hinted handoff 只覆盖短暂失败。如果频繁宕机、节点长时间离线，或者读写路径没有覆盖到某些数据，集群就需要周期性的 anti-entropy repair。Cassandra 的 <code>nodetool repair</code> 会按 token range 比较副本并同步差异；大规模持续修复本身也会消耗网络和磁盘。</p>
+    <p>反熵修复和 read repair 解决的是两个时间尺度的问题：前者是系统性的后台修复，后者是读时顺手修正。它们都不能让无主架构获得强一致事务。</p>
+
+    <h2>每个节点的存储：LSM，不是 LevelDB</h2>
+    <p>Cassandra 单节点的持久化引擎采用 LSM 思路：写 commit log 和 memtable，memtable flush 成 SSTable，后台 compaction 合并文件。它和 LevelDB 有相似的数据结构，也有大量实现差异；Cassandra 不是用 LevelDB 实现的。</p>
+
+    <figure class="fig">
+      <a href="../assets/landscape/10.png" target="_blank" rel="noopener"><img src="../assets/landscape/10.png" alt="LSM 写入路径示意：写进入 memtable 和 commit log，memtable flush 为 SSTable，SSTable 带索引。" loading="lazy"></a>
+      <figcaption>原笔记在“单节点底层实现，跟 LevelDB 是类似的”处放了这张 LSM 写入路径示意。它说明 memtable / commit log / SSTable 的分工，不表示 Cassandra 基于 LevelDB。原图来自原笔记。</figcaption>
+    </figure>
+
+    <h2>冲突与一致性</h2>
+    <ul class="plain">
+      <li><strong>Cassandra 的冲突：</strong>每个 cell 带时间戳，取最大时间戳的版本，即 LWW。它没有 vector clock；两个并发的写如果时间戳靠得很近，最终结果依赖时间戳来源和时钟。</li>
+      <li><strong>Dynamo（2007）的冲突：</strong>保留 vector clock，让应用识别并发版本并合并；这和 Cassandra 的 LWW 是两条不同的路。</li>
+      <li><strong>DynamoDB（当前）的冲突：</strong>每个分区内部由 Multi-Paxos 复制组串行化，写和强一致读走 leader；它不再等同于 2007 Dynamo 的无主模型。</li>
+      <li><strong>Cassandra 的一致性：</strong>最终一致，但 R / W / CL 可以调。即使读到了 QUORUM，也通常不承诺线性一致，不能拿来当跨行事务或强一致数据库。</li>
+    </ul>
+    <p>如果要详细比较 Dynamo 的 vector clock、Cassandra 的 LWW 与 Bayou 的应用合并，见 <a href="../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a> 和 <a href="../fundamentals/problems/replication.html">复制</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-etcd" role="tabpanel" aria-labelledby="tab-etcd" tabindex="0" hidden>
+    <h2>小型协调 KV，而不是大规模数据存储</h2>
+    <p>Etcd 的定位是“存放少量、但必须可靠一致的元数据”：配置、服务注册、选主信息、分布式锁、集群成员表等。它不是把数据打散到很多节点来扩容的存储系统，而是让一组节点用 Raft 保存同一份小数据。</p>
+    <p>每个成员都保存全量数据，写请求交给 Raft leader，复制到多数派并提交后才返回；读默认要求线性一致，也可以显式降级为读本地副本的串行化读。由于所有数据都在每个成员上，而且写要过 Raft 日志和本地持久化，etcd 不适合大数据量、高写吞吐的场景。</p>
+
+    <figure class="fig">
+      <a href="../assets/landscape/11.png" target="_blank" rel="noopener"><img src="../assets/landscape/11.png" alt="Etcd 架构：leader 和 followers 各自包含 BoltDB、WAL、Snapshot 和 gRPC Server，节点之间通过 Raft 共识复制。" loading="lazy"></a>
+      <figcaption>Etcd 的单节点组成：BoltDB 存 KV 和 MVCC 版本，WAL / snapshot 支持 Raft 持久化；leader 与 followers 通过 Raft 复制。原图来自原笔记。</figcaption>
+    </figure>
+
+    <h2>写路径：leader 和 Raft 多数派</h2>
+    <ul class="plain">
+      <li><strong>写入口：</strong>客户端可以连接任意节点；写请求会转发给当前 Raft leader。</li>
+      <li><strong>复制：</strong>leader 把请求追加到本地的 Raft 日志，复制给 followers；多数派持久化后该日志项才算提交。</li>
+      <li><strong>应用：</strong>提交的日志项按顺序应用到 MVCC KV，底层是 bbolt；WAL 和 snapshot 支撑重启后的恢复。</li>
+      <li><strong>返回：</strong>leader 在提交后回复客户端。节点数量增加会扩大 quorum，也会增加复制和确认成本，所以不是“加节点就加写吞吐”。</li>
+    </ul>
+
+    <h2>读路径：线性一致读与串行化读</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:24%"><col style="width:36%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>读模式</th><th>怎么读</th><th>保证</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>线性一致读</td><td>默认；通过 leader 的 ReadIndex / lease 确认当前 leadership，再读已提交状态</td><td>读到调用开始前已经完成的最近写，符合线性一致</td></tr>
+          <tr><td>串行化读</td><td>显式请求，直接读本地成员当前已应用的状态</td><td>只保证本地读是一致的，可能落后于 leader，也可能看不到刚提交的写</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>它没有 Cassandra 那种“读多个副本再合并”的 quorum read；线性一致读的关键是确认 leader 身份和最新提交点，而不是把读取发到任意 quorum。</p>
+
+    <h2>成员、故障与部署</h2>
+    <ul class="plain">
+      <li><strong>成员变更：</strong>通过 Raft 的成员变更流程增删节点；新增节点先追上日志，再成为投票成员。</li>
+      <li><strong>故障检测：</strong>Raft 心跳和选举处理 leader 失效；quorum 丢失时集群不能提交写，这是强一致性的代价。</li>
+      <li><strong>典型部署：</strong>3 / 5 / 7 个成员，跨 AZ；偶数是多数派成本的浪费，通常不推荐。</li>
+      <li><strong>容量边界：</strong>数据量、写频率、磁盘 fsync 和所有成员的全量复制决定了它不适合大存储；它更像是控制面的“小型强一致数据库”。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>Etcd 是强一致的，不是最终一致。</strong>Raft 对写进行多数派提交，线性一致读也要求确认 leader 的最新状态。只有显式使用串行化读时，才会接受本地副本可能落后的代价。</p>
+    </div>
+
+    <p>PD 在 TiDB 里使用内嵌的 etcd 保存元数据、进行选主和保证元数据一致，可以把它看成“etcd 作为控制面”的一个具体例子。</p>
+  </section>
+
+  <section class="panel" id="panel-tidb" role="tabpanel" aria-labelledby="tab-tidb" tabindex="0" hidden>
+    <h2>SQL 层、控制面、存储层分开</h2>
+    <p>TiDB 把 SQL 计算、集群元数据 / 调度和 KV 存储拆成不同角色。TiDB Server 是无状态的 SQL 层，数据本身不在它上；PD 是控制面；TiKV 存 Key-Value 数据；TiFlash 提供列存副本；TiSpark 把 Spark 的计算接到这套存储上。</p>
+
+    <figure class="fig">
+      <a href="../assets/landscape/12.png" target="_blank" rel="noopener"><img src="../assets/landscape/12.png" alt="TiDB 架构：PD 集群、TiDB 集群、TiKV 存储集群、TiFlash 和 TiSpark 组成分布式 SQL 与 OLAP 架构。" loading="lazy"></a>
+      <figcaption>TiDB 的组件关系：PD 提供 TSO、元数据和调度；TiDB Server 通过 DistSQL / KV API 访问 TiKV；TiSpark 和 TiFlash 扩展分析能力。原图来自原笔记。</figcaption>
+    </figure>
+
+    <h2>三个核心角色</h2>
+    <ul class="plain">
+      <li><strong>TiDB Server：</strong>接收 SQL，做解析、优化和执行，通过 PD 找到数据所在的 TiKV Region，再和 TiKV 交互。它本身不存储数据，通常无状态，可水平扩展，前面可以用 LVS / HAProxy / F5 之类的负载均衡。</li>
+      <li><strong>PD：</strong>保存集群元信息（某个 Key / Region 在哪些 TiKV 上）、调度和负载均衡（数据迁移、Raft group leader 迁移等）、分配全局唯一递增的事务 ID。PD 自己用 Raft 保证元数据安全，leader 处理操作，其他成员做高可用。</li>
+      <li><strong>TiKV：</strong>分布式的、提供事务能力的 Key-Value 存储。数据按 Range 切成 Region（左闭右开），每个 TiKV 节点负责多个 Region；副本以 Region 为单位管理，多个 Region 副本构成一个 Raft group。</li>
+      <li><strong>TiFlash / TiSpark：</strong>TiFlash 用列存副本服务分析查询；TiSpark 把 Spark SQL 运行在 TiDB 的存储层之上。二者让同一套数据同时服务 OLTP 和 OLAP 场景。</li>
+    </ul>
+
+    <h2>路由与 Region</h2>
+    <p>TiDB 不是像 Cassandra 那样按 hash 分片，而是按 Key 的 Range 切 Region。TiDB Server 先通过 PD 查 Region 的位置，再把请求发给对应的 TiKV；PD 监控 Region 的大小、负载和副本分布，通过拆分、合并和 leader 迁移来平衡。</p>
+    <p>Range 分区的好处是范围扫描（<code>ORDER BY</code>、范围条件）可以集中在相邻 Region，坏处是连续写热点可能落在同一个 Region；这也是 PD 调度要处理的问题。</p>
+
+    <h2>SQL 行到 KV 的映射</h2>
+    <p>TiKV 只认识 Key-Value，所以 TiDB 要把关系表的行和索引编码成 KV。通常一类 key 表示“表的某一行”，另一类 key 表示“某个二级索引项到主键的映射”；表 ID、索引 ID 和行 handle 会被编码进 key，value 保存行数据或索引定位信息。具体编码随版本演进，但关键点是：<strong>TiDB 的关系模型建立在 TiKV 的有序 KV 之上</strong>，范围扫描和索引查找最终都变成对 Region 内 key range 的访问。</p>
+    <p>原笔记给出的内部原理入口是 <a href="https://pingcap.com/zh/blog/tidb-internal-2" target="_blank" rel="noopener">TiDB 内部原理</a>。</p>
+
+    <h2>事务、复制与一致性</h2>
+    <ul class="plain">
+      <li><strong>Raft：</strong>每个 Region 通常 3 副本，TiKV 用 Raft 保持数据一致性和容灾；Region leader 处理该 Region 的请求。</li>
+      <li><strong>事务：</strong>TiDB 负责 SQL 和事务协调，使用 start_ts / commit_ts、MVCC 和跨 Region 的 2PC 来实现原子提交。事务涉及多个 Region 时，协调和重试由 TiDB 处理。</li>
+      <li><strong>强一致读：</strong>默认读快照一致的数据；需要更低延迟时可以显式使用 follower read 或 stale read，但这是用一致性换延迟，应用要接受读到的版本可能稍旧。</li>
+      <li><strong>PD 的 TSO：</strong>TiDB 的事务时间戳由 PD 分配，TiDB 自己不需要维护全局时钟；因此 PD 的可用性会影响事务提交路径。</li>
+      <li><strong>故障处理：</strong>TiKV store 和 Region 的心跳发给 PD。某个 Region leader 失效时，其 Raft group 重新选主。PD 再把副本 / leader 迁移到其他 store。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>TiDB 不是“MySQL + 分库分表中间件”。</strong>它的 SQL 层下面直接是带 Raft 的分布式 KV，跨 Region 的事务、快照读和全局时间戳由 TiDB / PD / TiKV 内部协作完成；Mycat 这类中间件主要解决路由和分片，跨分片的一致性和事务能力取决于中间件和具体方案。</p>
+    </div>
+
+    <h2>故障、扩容和运维边界</h2>
+    <ul class="plain">
+      <li><strong>TiKV 节点故障：</strong>拥有 Region leader 的节点失效时，Raft 重新选举；PD 将缺失副本补到其他 store。</li>
+      <li><strong>扩容：</strong>加 TiKV store 后，PD 逐步迁移 Region 并平衡 leader / 负载；加 TiDB Server 通常只扩 SQL 计算能力。</li>
+      <li><strong>TiFlash：</strong>列存副本通过 Raft learner 等方式保持与行存一致；它增加分析能力，不是替代 TiKV 事务存储。</li>
+      <li><strong>瓶颈：</strong>跨 Region 的大事务、热点 Region、PD / TSO 和 Raft 提交延迟都会成为成本；它比单机 MySQL 的写路径更长。</li>
+    </ul>
+    <p>单机数据库的索引、MVCC、日志和恢复仍是这套分布式事务的地基，见 <a href="standalone/mysql.html">MySQL / InnoDB</a> 和 <a href="../fundamentals/standalone/storage.html">单机存储</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-es" role="tabpanel" aria-labelledby="tab-es" tabindex="0" hidden>
+    <h2>搜索系统不是通用数据库</h2>
+    <p>ES 以 Lucene 为单分片存储和检索内核，在它上面实现了集群发现、主节点选举、分片分配、副本复制和跨节点查询。它解决的是“把文档切开、并行检索、合并结果”的问题，不是跨文档的强一致事务问题。</p>
+    <p>原笔记提到，ES 的架构资料没有一张特别好的总图；这里用角色和数据路径把关键关系拆开。ES 的节点角色可以重叠，下面说的是典型职责。</p>
+
+    <h2>节点角色</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:17%"><col style="width:43%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>角色</th><th>做什么</th><th>不做什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>master node</td><td>维护集群状态、索引元数据、节点成员和分片分配；处理节点加入 / 离开和分片重新分配</td><td>不负责每一次索引写入的路由，也不参与每条查询的 fan-out（除非它也承担数据 / 协调角色）</td></tr>
+          <tr><td>data node</td><td>持有分片，在分片内执行 Lucene 索引和查询，保存主分片或副本分片</td><td>不负责全局集群状态和选主</td></tr>
+          <tr><td>coordinating node</td><td>接收客户端请求，根据 cluster state 路由到分片，做 query / fetch 合并</td><td>不存数据，也不做选主；早期资料里的“client node”通常就是只做协调、不存数据 / 不选主的节点</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>分片、路由和复制</h2>
+    <ul class="plain">
+      <li><strong>主分片：</strong>索引在创建时确定主分片数量，每个文档通过 routing 值（默认是 <code>_id</code>）的哈希映射到某个主分片；主分片数量变更需要 reindex。</li>
+      <li><strong>副本分片：</strong>每个主分片可以有若干副本；副本可以动态调整数量。副本既提供读副本，也在主分片故障时接替。</li>
+      <li><strong>路由：</strong>coordinating node 用集群状态决定目标分片，不向 master 发一次逐请求查询；master 维护的是“分片在哪里 / 谁拥有它”的状态。</li>
+      <li><strong>副本写入：</strong>写先到 primary shard，primary 再把操作复制到 in-sync 的副本，等待其确认。</li>
+    </ul>
+
+    <h2>写路径：先写主分片，再等副本</h2>
+    <ol>
+      <li>客户端向任一节点发送索引请求，该节点成为本次请求的 coordinating node。</li>
+      <li>coordinating node 根据 routing 值确定主分片，并把请求转给该分片的 primary。</li>
+      <li>primary 执行写入，然后把操作复制到 in-sync 副本。</li>
+      <li>主副本和副本确认后，coordinating node 返回结果。</li>
+      <li>文档要经过 refresh 进入可搜索段，之后普通的 search 请求才能看到它。</li>
+    </ol>
+    <p>“写入成功”只表示主分片和要求的副本已经处理了这次写，不代表文档立刻能被搜索到；<code>refresh</code> 决定搜索可见性。可以按请求或索引设置 refresh 策略，但强制刷新会增加段合并压力。</p>
+
+    <h2>读路径：实时 GET 和近实时 search</h2>
+    <ul class="plain">
+      <li><strong>GET by id：</strong>只需定位一个分片，默认可以实时读取到已索引的文档，不必先等 refresh；读到的内容已包含写入结果。</li>
+      <li><strong>search query：</strong>请求会 fan-out 到所有分片，先算候选文档，再获取完整文档并合并排序，所以分片越多，协调和网络成本越高。</li>
+      <li><strong>近实时：</strong>文档在 refresh 后才进入可搜索段；refresh 之前搜索看不到，refresh 之后也不代表跨分片有一个全局快照。</li>
+      <li><strong>分片数：</strong>主分片数在建索引时固定，决定了最大并行度和路由空间；副本数影响读吞吐和可用性，不改变主分片路由。</li>
+    </ul>
+
+    <h2>故障、成员和主分片切换</h2>
+    <p>master 负责把分片分配给节点。某个节点失效时，master 将它持有的主分片对应的副本提升为新的 primary，并保证每个主分片都有足够副本；恢复的节点重新加入后会进行分片恢复和再平衡。master 的选举需要多数票，集群状态通过带版本号的更新在节点间传播。</p>
+    <ul class="plain">
+      <li><strong>master 选举：</strong>多个候选者参与投票，得到多数票的节点成为 master；旧 master 可能因为网络分区暂时不可见，投票配置和选举机制用于避免两个 master 同时做分配。</li>
+      <li><strong>失败检测：</strong>master 与节点之间的心跳和 cluster state 更新会发现失效节点；primary 故障时副本提升由 master 驱动。</li>
+      <li><strong>数据丢失边界：</strong>如果某个主分片的所有副本都不可用，该分片的数据可能暂时或永久丢失；这正是主分片 + 副本要解决的问题。</li>
+    </ul>
+
+    <h2>冲突与一致性</h2>
+    <ul class="plain">
+      <li><strong>单主分片串行化：</strong>同一个分片的写都经过 primary；多个写并发到同一文档时，primary 决定处理顺序，副本按同一顺序执行。</li>
+      <li><strong>乐观并发：</strong>文档带 <code>_seq_no</code> 和 <code>_primary_term</code>；更新时可以带版本条件，冲突时返回错误，由应用重试或合并。</li>
+      <li><strong>复制默认同步：</strong>primary 等 in-sync 副本确认；但搜索可见性仍由 refresh 决定，搜索不是线性一致，也没有跨分片事务。</li>
+      <li><strong>副本不接收写：</strong>写入只能走 primary；副本用于读和故障接管，因此不存在多个 primary 同时接受同一分片写的多主合并。</li>
+    </ul>
+    <p>原笔记里“master 负责复制状态”的说法容易让人误以为 master 在追踪每一次写；实际上 master 维护的是分片分配和集群状态，写复制由 primary 与 in-sync 副本直接完成。</p>
+
+    <p>ES 的官方文档见 <a href="https://www.elastic.co/guide/en/elasticsearch/reference/current/index.html" target="_blank" rel="noopener">Elasticsearch Guide</a>；原笔记也引用了 <a href="https://www.fatalerrors.org/a/high-availability-cluster-configuration-of-elasticsearch.html" target="_blank" rel="noopener">ES 高可用集群配置</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《分布式存储系统的详细比较》（有道云笔记 · 通用理论及思考）。原笔记的 12 张图按出现顺序保存为 <code>assets/landscape/01.png</code>–<code>12.png</code>；GFS 架构图在原笔记出现两次（03、05），正文引用 03，其余 11 张用于各系统说明。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>Bayou：<a href="https://www.cs.princeton.edu/courses/archive/fall15/cos518/studpres/bayou.pdf" target="_blank" rel="noopener">Managing Update Conflicts in Bayou</a></li>
+      <li>GFS：<a href="https://research.google/pubs/the-google-file-system/" target="_blank" rel="noopener">The Google File System</a></li>
+      <li>Dynamo：<a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf" target="_blank" rel="noopener">Dynamo: Amazon's Highly Available Key-value Store</a></li>
+      <li>DynamoDB 2022：<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service</a></li>
+      <li>Cassandra：<a href="https://www.cs.cornell.edu/projects/ladis2009/papers/lakshman-ladis2009.pdf" target="_blank" rel="noopener">Cassandra: A Decentralized Structured Storage System</a>；接口细节见 <a href="https://cassandra.apache.org/doc/latest/" target="_blank" rel="noopener">Apache Cassandra Docs</a></li>
+      <li>Raft：<a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener">In Search of an Understandable Consensus Algorithm</a></li>
+      <li>Etcd / TiDB / MySQL / ES：<a href="https://etcd.io/docs/latest/learning/api/" target="_blank" rel="noopener">Etcd API</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB Architecture</a>、<a href="https://dev.mysql.com/doc/refman/8.0/en/replication.html" target="_blank" rel="noopener">MySQL Replication</a>、<a href="https://www.elastic.co/guide/en/elasticsearch/reference/current/index.html" target="_blank" rel="noopener">Elasticsearch Guide</a></li>
+      <li>原笔记中的链接：<a href="https://pingcap.com/zh/blog/tidb-internal-2" target="_blank" rel="noopener">TiDB 内部原理</a>、<a href="https://www.fatalerrors.org/a/high-availability-cluster-configuration-of-elasticsearch.html" target="_blank" rel="noopener">ES 高可用集群配置</a></li>
+      <li>相关页面：<a href="../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../fundamentals/problems/replication.html">复制</a>、<a href="../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="standalone/mysql.html">MySQL / InnoDB</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../fundamentals/reader.js"></script>
+</body>
+</html>

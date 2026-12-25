@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NFS：文件句柄、崩溃重试与 close-to-open — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.tabs { gap: 0 1.35rem; }
+.fig img { max-width: 660px; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>分布式文件系统</span>
+    </nav>
+    <h1>NFS：<span class="nw">文件句柄</span>、<span class="nw">崩溃重试</span>与 <span class="nw">close-to-open</span></h1>
+    <p class="lede">NFS 让客户端把远端目录挂进本地 VFS，应用程序仍然使用 open、read、write、close。NFSv2/v3 的核心选择是无状态：文件句柄、offset、count 和凭据随每次 RPC 携带，服务器不保存 open 状态；这让崩溃恢复变得简单，也让缓存一致性和并发写必须由 close-to-open、客户端回调和额外协议处理。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/83E50E049B2248819424BA408A7E1B9B/" target="_blank" rel="noopener"><span class="ref-title">NFS</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="NFS" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-handle" role="tab" aria-controls="panel-handle" aria-selected="false" tabindex="-1">文件句柄</button>
+    <button type="button" class="tab" id="tab-crash" role="tab" aria-controls="panel-crash" aria-selected="false" tabindex="-1">崩溃重试</button>
+    <button type="button" class="tab" id="tab-write" role="tab" aria-controls="panel-write" aria-selected="false" tabindex="-1">写入性能</button>
+    <button type="button" class="tab" id="tab-cto" role="tab" aria-controls="panel-cto" aria-selected="false" tabindex="-1">close-to-open</button>
+    <button type="button" class="tab" id="tab-lock" role="tab" aria-controls="panel-lock" aria-selected="false" tabindex="-1">锁与并发</button>
+    <button type="button" class="tab" id="tab-unix" role="tab" aria-controls="panel-unix" aria-selected="false" tabindex="-1">UNIX 语义</button>
+    <button type="button" class="tab" id="tab-version" role="tab" aria-controls="panel-version" aria-selected="false" tabindex="-1">版本边界</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>共享远程文件，不是复制存储</h2>
+    <p>NFS（Network File System）由 Sun 在 1980 年代设计，目标是在局域网上透明地共享文件。客户端把服务器导出的目录树挂到自己的 VFS 命名空间里，用户程序不需要知道文件在哪台机器上；NFS 客户端把文件系统操作翻译成 RPC，服务器在自己的本地文件系统上执行，再把数据和属性返回。</p>
+    <p>NFS 的权威数据仍在一台服务器（或一组提供同一文件系统视图的服务器）上。标准 NFS 协议本身不做跨服务器的数据分片和副本复制，也不选主；它依赖服务器本地文件系统、RAID、快照或服务端高可用方案来保证数据可靠性。NFSv4.1 的 pNFS 可以把数据访问并行化到多个数据服务器，但那是并行 I/O 布局，不是 GFS / HDFS 的 chunk 复制模型。</p>
+
+    <h2>三条主线</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:38%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>主线</th><th>解决的问题</th><th>关键机制</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>文件句柄</td><td>一次打开的远端对象如何在后续 RPC 中继续被引用，尤其在改名、删除、inode 重用和服务器重启之后</td><td>filesystem id、inode number、generation number 三个概念部件；客户端只把句柄当成不透明字节</td></tr>
+          <tr><td>RPC 重试</td><td>请求丢失、回复丢失、服务器崩溃或重启时，客户端怎样继续</td><td>超时重试、幂等操作、replay / duplicate request cache；NFSv4.1 用 session 提供 exactly-once 的 RPC 执行</td></tr>
+          <tr><td>客户端缓存</td><td>网络延迟高时怎样让读写接近本地文件，同时定义跨客户端可见性</td><td>数据、属性和目录项缓存；close-to-open；NFSv3 的 UNSTABLE WRITE + COMMIT</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>角色与协议</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:45%"><col style="width:35%"></colgroup>
+        <thead>
+          <tr><th>角色</th><th>做什么</th><th>状态放在哪里</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>NFS client</td><td>作为 VFS 下的一种文件系统实现，把 open、read、write、lookup 等操作转成 RPC；发请求前完成 XDR 编码，收回复后更新属性和缓存</td><td>fd 到 file handle 的映射、当前文件偏移、本地 open / reference 计数、数据缓存、属性缓存、目录项缓存</td></tr>
+          <tr><td>NFS server</td><td>接收 RPC，按 file handle 找到文件或目录，检查权限，在本地文件系统上执行操作，返回数据、属性和错误</td><td>持续保存的是导出的文件系统和文件句柄；NFSv2/v3 不维护每个客户端的 open 文件表</td></tr>
+          <tr><td>RPC / XDR</td><td>把操作编码成请求和回复，处理超时、重试和传输；v2/v3 可走 UDP 或 TCP，v4 使用面向连接的传输，通常为 TCP</td><td>RPC 层的 XID、重传；服务器可选的最近回复缓存</td></tr>
+          <tr><td>外围协议</td><td>v2/v3 通过 MOUNT 获取根目录句柄，通过 NLM 做字节范围锁、通过 NSM 跟踪崩溃；v4 把挂载、锁和部分恢复语义纳入主协议</td><td>MOUNT / NLM / NSM 各自有状态，不能把“NFSv3 无状态”理解为整个 NFS 服务没有任何状态</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>无状态到底省掉了什么</h2>
+    <ul class="plain">
+      <li><strong>没有 OPEN / CLOSE RPC：</strong>NFSv2/v3 的 open 和 close 是客户端 VFS 的本地动作，server 端没有对应的 open file table，也没有 CLOSE 调用。</li>
+      <li><strong>每次请求自带上下文：</strong>
+        <ul>
+          <li>READ 携带 file handle、offset 和 count。</li>
+          <li>WRITE 还携带要写的数据和 stable 标志。</li>
+          <li>LOOKUP 携带目录句柄和文件名。</li>
+        </ul>
+      </li>
+      <li><strong>文件指针在客户端：</strong>客户端记录当前 offset，并在发送下一次 READ / WRITE 时把 offset 填进请求；服务器不会记住“这个 fd 现在读到哪里了”。</li>
+      <li><strong>恢复路径短：</strong>服务器重启后不需要恢复客户端的打开文件、偏移和引用计数，客户端只要重新发起请求；代价是服务器无法精确实现依赖 open 状态的 POSIX 语义。</li>
+      <li><strong>NFSv4 反过来增加了状态：</strong>OPEN / CLOSE、share reservations、字节范围锁、delegation、client ID 和 lease 被纳入协议，以改善语义、安全和缓存效率；恢复要靠 lease 和 grace period  reclaim。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>“无状态”是协议的设计目标，不是实现没有缓存。</strong>NFSv3 server 可以有文件系统 page cache、写回缓存和 reply cache；NFSv4.1 还能有 session 和 data cache。判断它是否“无状态”，看的是服务器是否需要在客户端两次请求之间保存某个 open 上下文，而不是看机器上有没有内存缓存。</p>
+    </div>
+
+    <h2>它和 GFS / HDFS 不是同一类系统</h2>
+    <p>这三者都能让多台机器访问文件，但目标不同：NFS 是局域网里的文件共享协议；GFS / HDFS 是为批量处理设计、把大文件切成块并复制到多台数据服务器的分布式文件系统。NFS 的客户端缓存和 close-to-open 解决的是“多个客户端缓存同一个文件”的一致性问题，GFS / HDFS 的核心问题则是“元数据放在哪里、块副本怎样放、写入和故障恢复怎样做”。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:28%"><col style="width:28%"><col style="width:28%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>NFS</th><th>GFS（2003）</th><th>HDFS</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>定位</td><td>局域网共享文件系统，接近 POSIX 的远端访问</td><td>大规模批处理文件系统</td><td>Hadoop 批处理文件系统</td></tr>
+          <tr><td>元数据</td><td>服务器本地文件系统；无独立 master</td><td>单个 master 管理命名空间与 chunk 位置</td><td>NameNode 管理命名空间与 block 位置</td></tr>
+          <tr><td>数据与复制</td><td>数据在服务器本地文件系统；复制由底层存储或服务端 HA 提供</td><td>chunk 存在 chunkserver，默认 3 副本</td><td>block 存在 DataNode，默认 3 副本</td></tr>
+          <tr><td>一致性</td><td>客户端缓存 + close-to-open；没有跨客户端强一致保证</td><td>write / record append 的宽松语义；并发写只有有限保证</td><td>单写者 lease；HDFS 2.x 起支持单写者 append</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>NFS 也出现在高性能计算、虚拟化和容器卷里；这些场景可能把 NFS 服务器换成带 HA、复制或分布式后端的 NAS。那仍然是在 NFS 协议下面换实现和部署，不改变 NFS 协议本身“文件句柄 + 客户端缓存 + close-to-open”的模型。</p>
+  </section>
+
+  <section class="panel" id="panel-handle" role="tabpanel" aria-labelledby="tab-handle" tabindex="0" hidden>
+    <h2>fd 在客户端，远端身份在 file handle</h2>
+    <p>应用看到的是本地 fd。NFS 客户端在自己的 inode / file 对象里保存这个 fd 对应的 file handle 和当前 offset；NFSv2/v3 服务器不保存 open file table，因此每个 READ 或 WRITE 都必须把“操作哪个对象”的信息放进 RPC。把 file handle 想成一个稳定的对象标识，而不是一个路径字符串。</p>
+    <p>源笔记把 file handle 的构成概括为三个概念部件：filesystem identifier、inode number 和 generation number。实际 NFS 报文中它是一个不透明字节串，内部编码由服务器决定，客户端不能解析；协议只要求同一服务器返回的两个相同句柄指向同一个对象。</p>
+
+    <h2>三个概念部件</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:78%"></colgroup>
+        <thead>
+          <tr><th>部件</th><th>作用与边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>filesystem ID<br>（volume ID）</td><td>指出对象属于服务器上的哪个导出文件系统。一个服务器可以导出多个文件系统，因此同一个 inode number 在不同文件系统里可能指向不同对象。要在服务器重启后继续使用句柄，这个标识需要稳定。</td></tr>
+          <tr><td>inode number</td><td>在该文件系统内定位 inode。它通常不是磁盘块号：inode 里才保存文件类型、大小、权限、时间戳和到数据块的映射。源笔记的“定位文件物理位置”应理解为“定位文件的对象描述”，物理块位置还要由 inode 的 metadata 进一步找到。</td></tr>
+          <tr><td>generation number</td><td>区分 inode number 的重用。文件被删除后，文件系统可能把同一个 inode number 分配给新文件；generation 在重用时递增，使旧的 file handle 无法悄悄指向新文件。它不是文件内容的版本号。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>三个标识经常被混在一起：</strong></p>
+      <ul class="plain">
+        <li>file handle 的 generation 判断“对象还是不是原来那个对象”。</li>
+        <li>服务器 write verifier 判断“未提交的写数据会不会因为服务器重启而丢失”。</li>
+        <li>mtime、ctime 或 NFSv4 的 change attribute 判断“文件内容或属性是否变了”。</li>
+      </ul>
+      <p>它们分别服务于对象身份、写入持久性和缓存校验。</p>
+    </div>
+
+    <h2>为什么不用文件名作为身份</h2>
+    <ul class="plain">
+      <li><strong>名字不是对象：</strong>同一个 inode 可以有多个硬链接；rename 改变的是目录项，不是文件对象。已经在使用的 file handle 在 rename 后仍然可以指向原对象。</li>
+      <li><strong>路径解析有竞态：</strong>如果每次 READ 都重新按路径查找，从 LOOKUP 到 READ 之间别处可能把文件换掉；即使文件没换，重复解析路径也要付出网络往返。</li>
+      <li><strong>客户端需要本地 fd 语义：</strong>本地 open 文件描述符要能持续读写、共享偏移、在 unlink 之后继续存在；这些行为不能只靠“当前路径”实现。</li>
+    </ul>
+
+    <h2>LOOKUP 与一次 read</h2>
+    <figure class="fig">
+      <a href="../../assets/nfs/01.png" target="_blank" rel="noopener"><img src="../../assets/nfs/01.png" alt="NFS 客户端与服务器交互：OPEN 后发送 LOOKUP(dirfh, f)，服务器返回 file handle 和文件属性；READ 使用 file handle、offset 和 count，返回数据和属性。" loading="lazy"></a>
+      <figcaption>源笔记的 NFS 客户端/服务器交互图：名字解析用 LOOKUP 得到 file handle，后续 READ 直接使用句柄。这是 NFSv2/v3 风格；NFSv4 还可以使用 OPEN / CLOSE，并把多个操作组合成 COMPOUND。</figcaption>
+    </figure>
+    <ol>
+      <li><strong>挂载：</strong>客户端通过 MOUNT（v3）或 NFSv4 的根句柄机制取得导出目录的根目录句柄；之后从根开始解析路径。</li>
+      <li><strong>LOOKUP：</strong>客户端发送 <code>LOOKUP(directory fh, name)</code>，服务器查目录，返回对象 file handle 和属性。长路径会被拆成多个路径分量，客户端还可以缓存 name → handle 的结果。</li>
+      <li><strong>READ：</strong>客户端发送 <code>READ(fh, offset, count)</code>，服务器返回数据和属性；客户端在本地推进 offset。后续 READ 不必重新发送文件名。</li>
+      <li><strong>关闭：</strong>v3 没有 CLOSE RPC，客户端释放本地 fd 状态；如果有脏数据，按 close-to-open 策略先写回服务器。</li>
+    </ol>
+
+    <h2>改名、删除与 stale handle</h2>
+    <ul class="plain">
+      <li><strong>改名通常不使句柄失效：</strong>rename 改变目录项；文件句柄指向的对象还在，旧路径查不到，但已经打开的句柄仍应可用。文件被删除、最后一个链接被移除且 inode 被释放，后续请求才可能得到 ESTALE。</li>
+      <li><strong>inode 重用由 generation 拦截：</strong>如果同一 inode number 被新文件占用，旧句柄里的 generation 与新文件不同，服务器返回 stale，而不是把新文件内容交给旧客户端。</li>
+      <li><strong>删除和创建之间没有长事务：</strong>客户端做了一次 LOOKUP，不代表之后一直持有名字或目录锁。服务器只会在单次目录操作的执行期间保护内部一致性；LOOKUP 之后文件可以马上被其他客户端删除或改名。</li>
+      <li><strong>句柄可以失效：</strong>服务器可以撤销访问，文件系统可能被重新导出或替换，服务器也可能不在原来的位置提供同一个文件系统；这些情况会返回 ESTALE。NFSv4 还允许 volatile file handle，服务器重启或文件系统迁移后可能返回 FHEXPIRED，而不是永久有效。</li>
+      <li><strong>“坏句柄”分两种：</strong><code>NFS3ERR_BADHANDLE</code> 通常表示句柄格式或服务器内部校验失败；<code>NFS3ERR_STALE</code> 表示句柄曾经有效，但它指向的对象已经不存在或访问被撤销。</li>
+    </ul>
+
+    <h2>句柄大小与协议</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:18%"><col style="width:62%"></colgroup>
+        <thead>
+          <tr><th>版本</th><th>最大长度</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>NFSv2</td><td>32 字节</td><td>固定长度的 opaque handle（RFC 1094）。</td></tr>
+          <tr><td>NFSv3</td><td>64 字节</td><td>可变长度 opaque handle（RFC 1813）。服务器决定内部结构，客户端只比较相等性。</td></tr>
+          <tr><td>NFSv4</td><td>128 字节</td><td>仍是 opaque handle；可以持久，也可以声明为 volatile，迁移或重启后可能过期。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这个上限只是协议允许的最大长度。实际句柄由服务器（例如 Linux nfsd 和底层文件系统）编码，可能包含父目录信息、文件系统类型等实现细节；客户端不能依赖具体布局。</p>
+
+    <h3>服务端文件名和句柄的边界</h3>
+    <p>服务器仍需在内存中把句柄解码成内部对象，并在重启时重新挂载同一个文件系统。如果底层文件系统在格式化、重建或导出配置改变后没有保持 filesystem ID 与 inode generation，旧句柄就可能无法恢复。NFSv4 的 volatile handle 更明确地承认了这种可失效性。</p>
+  </section>
+
+  <section class="panel" id="panel-crash" role="tabpanel" aria-labelledby="tab-crash" tabindex="0" hidden>
+    <h2>崩溃恢复从“重试”开始</h2>
+    <p>NFSv2/v3 的客户端在请求超时后会重试。服务器可能根本没收到请求，可能执行了但回复丢了，也可能在执行期间崩溃。客户端通常无法区分“服务器慢”和“服务器挂了”，所以统一重试；这给了简单恢复，也带来了重复执行。</p>
+
+    <h2>四个问题</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:26%"><col style="width:42%"><col style="width:32%"></colgroup>
+        <thead>
+          <tr><th>场景</th><th>发生了什么</th><th>NFS 的回答与边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>服务器挂了又重启，客户端还能继续吗？</td><td>客户端超时后重试；如果 file handle 仍有效，服务器可以直接按句柄找到对象；v2/v3 没有 open 状态需要恢复。</td><td>可以继续，前提是句柄指向的文件系统仍在、文件仍存在，并且请求可以安全重放；未提交的写数据、NFSv3 的锁状态可能已经丢失。</td></tr>
+          <tr><td>客户端发了 RPC，服务器挂了怎么办？</td><td>客户端没有收到回复，定时器触发后重试；服务器重启后可能收到第二个副本。</td><td>如果第一次没有执行，重试只是正常执行；如果第一次已经执行但回复丢失，就是重复请求，需要幂等性或 reply cache。</td></tr>
+          <tr><td>服务器回了一个 WRITE，随后挂了怎么办？</td><td>客户端可能已经收到回复，也可能没有；如果回复丢失，客户端重试同一个 WRITE。若数据尚未稳定，服务器重启后内容可能消失。</td><td>同一 offset、同一数据的重复 WRITE 效果相同，但并发写同一范围时重放可能覆盖别人的新数据；NFSv3 的 write verifier / COMMIT 用来发现未提交数据丢失。</td></tr>
+          <tr><td>服务器回包前必须完成什么？</td><td>如果要声称写成功，服务器必须让数据和必要 metadata 达到请求要求的安全级别。</td><td>NFSv2 要求稳定存储后才回复；NFSv3 可由 WRITE 的 stable 标志决定，或者先回 UNSTABLE，再由 COMMIT 保证稳定。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>at-least-once、at-most-once 与 reply cache</h2>
+    <p>重试模型本身的语义是“至少执行一次”：客户端重复请求时，服务器可能重复执行。RFC 1813 把这种重复请求称为 duplicate，并指出多数实现用 duplicate request cache（DRC，也叫 reply cache）保存最近请求的原始回复。收到重复的 XID/请求时，服务器返回缓存的回复，不再重新执行。</p>
+    <ul class="plain">
+      <li><strong>DRC 是软状态：</strong>通常放在内存里，容量有限；服务器崩溃会丢失，长时间断网也可能让缓存项被覆盖后再次使用。它降低重复执行的风险，但不能保证所有失败模式下都不重复。</li>
+      <li><strong>DRC 改善的是 at-most-once：</strong>在缓存命中且服务器没崩的情况下，重复请求返回第一次的回复，效果接近“最多执行一次”；缓存丢了以后又会回到可能重复执行。</li>
+      <li><strong>基线和协议 wording 会混淆：</strong>“至少一次”描述的是重试可能带来的执行次数；“最多一次”描述的是 DRC 命中时的效果。NFSv3 没有跨所有故障模式的 exactly-once 保证。</li>
+      <li><strong>NFSv4.1 的 exactly-once：</strong>session 为每个 slot 维护 sequence 和回复缓存，SEQUENCE 保证同一个 session 请求只执行一次。它保证的是 RPC 执行，不是文件数据的一致性，也不是“所有服务器都持久化成功”。</li>
+    </ul>
+
+    <h2>哪些操作可以安全重放</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:26%"><col style="width:26%"><col style="width:48%"></colgroup>
+        <thead>
+          <tr><th>操作</th><th>效果是否幂等</th><th>重复时可能看到什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>LOOKUP / GETATTR / READ</td><td>是（在对象仍存在时）</td><td>返回相同内容或更新后的属性；READ 可能顺带更新 atime。</td></tr>
+          <tr><td>WRITE（同一 offset、同一数据）</td><td>数据效果是幂等的</td><td>可能再次更新 mtime；与并发的其他 WRITE 重叠时不成立，重放可能覆盖后写的数据。</td></tr>
+          <tr><td>REMOVE / RMDIR</td><td>最终状态幂等</td><td>第一次成功后重试通常是 ENOENT；DRC 可以返回原来的成功回复，否则客户端必须把“目标已不存在”当作可能成功处理。</td></tr>
+          <tr><td>CREATE / MKDIR / LINK</td><td>否</td><td>第一次创建成功后，重试会得到 EEXIST 或类似错误；客户端不能仅凭错误判断原操作是否失败。</td></tr>
+          <tr><td>RENAME</td><td>否</td><td>第一次成功后源名字不再存在，重试可能 ENOENT；rename 的目标状态与“有没有执行过”需要谨慎区分。</td></tr>
+          <tr><td>SETATTR / 截断</td><td>视具体属性变化而定</td><td>设置时间和重复截断可能有不同结果；协议中的 guard 只能检测部分竞争，不是全量事务。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>源笔记的 REMOVE 例子：</strong>客户端发 REMOVE，服务器删除成功，但回复丢失；客户端重试，如果没有 DRC，服务器再次执行并发现文件已不存在，返回 ENOENT。客户端无法仅从错误判断是“第一次没删掉”还是“第一次删掉了但回复丢了”。DRC 能让第二次请求得到原来的回复，但它在服务器重启后可能消失。</p>
+    </div>
+
+    <h2>写重试、verifier 与锁</h2>
+    <ul class="plain">
+      <li><strong>写数据的 verifier：</strong>服务器在不同启动实例之间更换 write verifier。客户端在 WRITE / COMMIT 时保存它；服务器重启使 verifier 改变后，客户端知道未提交的写数据可能丢失，需要重新发送。</li>
+      <li><strong>重试不等于重新提交：</strong>如果服务器在回复前崩溃，客户端会重试；如果服务器已经稳定保存，重试只是再次写入同一内容。真正危险的是“回复丢失后服务器数据未持久化”，这由 stable / COMMIT 语义处理。</li>
+      <li><strong>NFSv3 的锁是另一个状态：</strong>锁由 NLM / NSM 管理，服务器重启后锁状态会丢失或需要 reclaim；NFSv3 的无状态恢复不包含锁恢复。NFSv4 用 lease / grace period 恢复 open 和 lock 状态。</li>
+      <li><strong>重试策略是挂载选项：</strong>Linux 的 hard mount 会无限重试，soft / softerr 在超时后返回错误；soft 可能在网络异常时把本来可以完成的操作提前放弃，重要数据场景通常不应依赖 soft 来换取响应性。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-write" role="tabpanel" aria-labelledby="tab-write" tabindex="0" hidden>
+    <h2>v2 的同步写慢在哪里</h2>
+    <p>源笔记的 45ms、约 180KB/s 来自早期 NFSv2 的教学计算：一次小块 WRITE 在回复前要把数据块、indirect block 和 inode（包括文件长度）等 metadata 写到磁盘，涉及多次写和寻道。按 45ms 一次、每秒约 22 次写计算，如果每次有效数据约 8KB，带宽就接近 176KB/s（笔记约成 180KB/s）。这是说明同步写开销的历史量级，不是现代 NFS 的固定性能。</p>
+    <p>关键不在“磁盘慢”三个字，而在服务器必须在回复 WRITE 之前完成一组有顺序依赖的稳定写。否则客户端收到成功，服务器却可能在重启后丢失数据，NFS 的崩溃恢复承诺就不成立。</p>
+
+    <h2>NFSv3：UNSTABLE WRITE + COMMIT</h2>
+    <p>NFSv3 把“写已经到达服务器”与“写已经稳定”分开。WRITE 的 stable 参数可以是 UNSTABLE、DATA_SYNC 或 FILE_SYNC；服务器可以在数据尚未落盘时先回复 UNSTABLE，再由客户端稍后发 COMMIT。这样，客户端可以把多个写合并成批，服务器也可以用写缓存或带电池保护的缓存放慢刷盘。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:42%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>stable 取值</th><th>服务器回复前的要求</th><th>客户端接下来做什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>UNSTABLE</td><td>服务器可以只把数据放进缓存，甚至不提交；回复时带 committed 和 verifier。</td><td>把“数据在服务器上、但还需要 commit”记成一种状态；稍后发 COMMIT 批量确认。</td></tr>
+          <tr><td>DATA_SYNC</td><td>数据以及足够检索数据的 metadata 已经稳定；部分 metadata 仍可能未稳定。</td><td>可以认为数据本身已稳定；若要求文件属性也稳定，仍需 FILE_SYNC。</td></tr>
+          <tr><td>FILE_SYNC</td><td>数据和全部文件系统 metadata 已经稳定，等同于 NFSv2 的写语义。</td><td>可以安全地当作稳定写完成。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>WRITE 回复里的 committed 可能比请求更强：客户端请求 UNSTABLE，服务器返回 FILE_SYNC，表示它已经全部落稳。客户端请求 FILE_SYNC 时，服务器不能返回更弱的结果。</p>
+
+    <h2>COMMIT 的作用</h2>
+    <ul class="plain">
+      <li><strong>范围提交：</strong>COMMIT 带 file handle、offset 和 count，要求把该范围内的未提交数据刷到稳定存储；count 为 0 表示到文件末尾。</li>
+      <li><strong>启动实例的 proof：</strong>COMMIT 返回 write verifier。服务器重启或失效后 verifier 变化，客户端据此判断旧的 UNSTABLE 写不能信任，需要重传。</li>
+      <li><strong>客户端批量：</strong>多个 WRITE 可以先以 UNSTABLE 完成，在缓冲、文件关闭或 fsync 时合并提交；这正是源笔记说的“batch 写”。</li>
+      <li><strong>不是单纯的 server 写缓存：</strong>NFSv3 的改进是协议把“先回复”与“以后必须提交”分开，并要求客户端保存需要 commit 的状态；只有 COMMIT 成功才给出稳定保证。</li>
+    </ul>
+
+    <h2>v3 缓存和稳定存储的层次</h2>
+    <p>服务器可以缓存数据，也可以使用 NVRAM、带电池保护的磁盘缓存或 UPS 加恢复软件来变快；RFC 1813 把这些视为可能的 stable storage。普通的服务器内存、没有掉电保护的文件系统 page cache 不是 stable storage。网络 ACK 只说明传输层收到了字节，不等于应用层已经执行，更不等于磁盘已经稳定。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:26%"><col style="width:34%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>层次 / 操作</th><th>成功返回说明什么</th><th>不能推出什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>TCP ACK / 网络传输</td><td>字节到达了对端协议栈</td><td>服务器还没有执行，更没有持久化。</td></tr>
+          <tr><td>客户端 write / 本地缓存</td><td>数据进入本机内存或 page cache；可能稍后才写回</td><td>数据已到服务器；除非使用同步/直接 I/O 或后续 fsync。</td></tr>
+          <tr><td>WRITE 返回 UNSTABLE</td><td>服务器接受了请求，数据可能在缓存</td><td>数据已经能从服务器重启中恢复。</td></tr>
+          <tr><td>WRITE 返回 FILE_SYNC 或 COMMIT 成功</td><td>按协议，数据和要求的 metadata 已稳定</td><td>另一个客户端此刻是否看到了数据；文件和锁的并发语义仍需另行保证。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <p><strong>应用要的是哪一层？</strong>write 返回只代表本地接收；close 能让下一次 open 更容易看到修改，但不等于跨所有客户端和版本的持久性保证。需要“崩溃后还在”时，显式 fsync（在 NFS 上对应稳定写 / COMMIT）并处理错误；需要“其他客户端和我按某个顺序看到”时，需要锁或应用层协议，而不是把 WRITE 当成事务。</p>
+    </div>
+
+    <h2>open / close 与写入性能</h2>
+    <p>NFSv3 没有 OPEN 和 CLOSE 协议操作，因此它没有“服务器在 close 时收到一次提交”的协议级保证。close-to-open 是客户端实现策略：客户端在 close 时把脏页写回服务器，在 open 时重新确认文件属性。NFSv4 增加了 OPEN / CLOSE，虽然这两个操作可用于状态管理和缓存协作，文件数据的缓存一致性仍然以 close-to-open 为边界，而不是每条 READ / WRITE 强一致。</p>
+  </section>
+
+  <section class="panel" id="panel-cto" role="tabpanel" aria-labelledby="tab-cto" tabindex="0" hidden>
+    <h2>两种一致性：每次读前检查，还是 close 时同步</h2>
+    <p>源笔记先把“强一致”解释为每次 READ 前询问服务器文件有没有更新，“弱一点”解释为 close-to-open。这个对比抓住了 trade-off：每次读前检查需要频繁的网络往返，close-to-open 只在文件关闭和打开时检查，本地读写可以尽量走缓存。</p>
+    <p>在 NFSv3 中，close-to-open 并不是协议强制的服务器行为；RFC 1813 没有规定客户端或服务器缓存策略，明确说没有 client/server 或 client/client 的 strict cache consistency。close-to-open 是客户端实现惯例。Linux 默认使用 close-to-open（cto），可以用 nocto 关掉；NFSv4.1 则明确只提供 close-to-open 的文件数据缓存语义。</p>
+
+    <h2>一次写、另一次读的两个 case</h2>
+    <figure class="fig">
+      <a href="../../assets/nfs/03.png" target="_blank" rel="noopener"><img src="../../assets/nfs/03.png" alt="close-to-open 一致性的两个时间线：case 1 中 Client 1 关闭文件后 Client 2 才打开并读取，能看到最后写入；case 2 中 Client 2 在 Client 1 关闭前已经打开文件，读取可能看到旧值，也可能看到新值。" loading="lazy"></a>
+      <figcaption>源笔记的 close-to-open 两个案例。case 1 是顺序共享：write / close 发生在另一个客户端的 open 之前，后续 READ 能看到最后一次写。case 2 是并发打开：两个客户端同时持有打开的文件，READ 可能返回旧值，也可能返回新值。</figcaption>
+    </figure>
+    <ol>
+      <li><strong>case 1：</strong>Client 1 open、write、close；Client 2 之后才 open、read。CTO 保证 Client 2 的 open 会检查服务器版本，并在读到缓存前确认缓存是否仍有效，因此能观察 Client 1 的写。</li>
+      <li><strong>case 2：</strong>Client 1 还在写或尚未 close，Client 2 已经 open。两个客户端并发缓存同一个文件；协议不承诺字节级的 read/write coherence，Client 2 的 READ 可能返回旧块，也可能返回新块。</li>
+    </ol>
+
+    <h2>open 和 close 时各做什么</h2>
+    <ul class="plain">
+      <li><strong>open：</strong>客户端在打开时检查文件是否存在、是否有权访问，并获取 / 校验属性。Linux NFSv3 会发送 GETATTR 或 ACCESS，即使本地有属性缓存；它把 mtime、size 等属性与本地缓存比较，必要时丢弃缓存中的旧数据。</li>
+      <li><strong>close：</strong>客户端把该文件上尚未写回的 dirty data 写到服务器，并等待服务器接收；这给下一次 open 一个看到最新内容的时间点，也让 close 能向应用报告写错误。</li>
+      <li><strong>不是锁：</strong>open 检查的是版本和权限，不排斥另一个客户端同时打开并写；close 也不释放一个“文件所有权”。</li>
+      <li><strong>不是 fsync 的同义词：</strong>close-to-open 解决的是“下一次打开能不能看到”，应用要的是崩溃后可恢复性时仍然需要 fsync / COMMIT。NFSv3 的 close 可以把数据以 UNSTABLE 写到服务器，稳定保证取决于后续的提交路径。</li>
+    </ul>
+
+    <h2>close-to-open 的保证边界</h2>
+    <ul class="plain">
+      <li><strong>顺序共享才成立：</strong>CTO 的强项是“A 写完并关闭，B 之后打开”；它不是为多个客户端同时打开、同时写同一个文件设计的。</li>
+      <li><strong>不提供字节级 coherence：</strong>并发读写的返回值没有确定的顺序；数据库这类需要严格并发控制的程序通常自带日志、锁和恢复协议，不能把 NFS 的 CTO 当作事务隔离。</li>
+      <li><strong>属性缓存仍会引入延迟：</strong>客户端默认缓存属性一段时间，lookup 结果也会缓存；即使使用 CTO，在缓存超时内某些操作仍可能看到旧属性或旧目录项。Linux 可以用 actimeo / acreg* / acdir* 调整；nocto 关闭 open / close 检查。</li>
+      <li><strong>noac 不是“无数据缓存”：</strong>它关闭属性缓存并让写更同步，但数据页仍可能被缓存；它不能在没有应用序列化的情况下提供真正的集群一致性。Linux 手册明确建议绝对缓存一致性要靠文件锁或 O_DIRECT。</li>
+      <li><strong>Delegation 改变路径：</strong>NFSv4 服务器可以把 read / write delegation 授给客户端，让它在租约期内本地处理某些 I/O；当其他客户端冲突时，服务器需要收回 delegation。delegation 提高性能，但不改变 close-to-open 的语义；它也要求客户端处理 recall / lease 过期。</li>
+      <li><strong>v4.1 仍然不是强一致：</strong>RFC 8881 说 NFSv4.1 只提供 close-to-open 文件数据缓存语义；OPEN 时的 change attribute 检查用于发现变化，不等于每个字节读都经过服务器。</li>
+    </ul>
+
+    <h2>为什么要接受弱一致性</h2>
+    <p>文件共享的常见模式是顺序编辑：一个客户端写完关闭，另一个客户端打开读取。每次读前问服务器的方案把这部分常见模式的延迟放大到网络往返量级，还可能让服务器承担大量属性查询。用 close-to-open 加属性和目录项缓存，客户端可以在本地完成大量读和写合并；代价是并发共享时行为变弱。NFS 选择了简单、便宜、适合常见顺序共享的语义，而不是 GFS / HDFS 那种按系统内部协议定义的复制语义。</p>
+
+    <div class="note">
+      <p><strong>“强一致”在 NFS 里没有一个开关。</strong>把 noac 打开、使用 O_DIRECT 或加锁，可以改善特定场景，但它们各有代价，也不能替代应用层的并发控制。需要跨客户端强顺序、原子写或事务的系统，通常不使用通用 NFS 文件共享来实现。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-lock" role="tabpanel" aria-labelledby="tab-lock" tabindex="0" hidden>
+    <h2>第二个写者会被服务器拒绝吗</h2>
+    <p>在 NFSv2/v3 中，不会因为“文件已经有人打开”而拒绝第二个写者。open 是客户端本地操作，服务器没有该文件的 open file table，也没有记录某个客户端正在写；第二个客户端的 WRITE 仍然按 file handle、offset 和凭据到达服务器。服务器会按本地文件系统的规则保护单个 RPC 的执行，但不会把两个客户端的写合并成一个受 lease 保护的单写者序列。</p>
+    <p>两个客户端同时写同一范围时，最终内容取决于服务器接收 / 执行 WRITE 的顺序。多个 WRITE 的边界未必等于应用写入缓冲区边界，所以同一段范围可能被后续写覆盖；协议不承诺“第二个写一定失败”，也不承诺“两个写一定以客户端调用顺序生效”。</p>
+
+    <h2>锁在哪里</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:24%"><col style="width:30%"><col style="width:46%"></colgroup>
+        <thead>
+          <tr><th>机制</th><th>所处协议</th><th>效果与边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>NLM（Network Lock Manager）</td><td>NFSv2/v3 的侧带协议，配合 NSM / statd</td><td>提供字节范围锁和锁恢复；锁由 NLM 维护，不在 NFS 主协议里。客户端崩溃或服务器重启后的锁状态需要恢复 / 清理。</td></tr>
+          <tr><td>NFSv4 byte-range lock</td><td>NFSv4 主协议，绑定 client ID / 状态和 lease</td><td>把字节范围锁纳入 stateful 模型；服务器可以通过 lease 判断客户端失联并回收状态。锁在 Linux / POSIX 场景通常是 advisory。</td></tr>
+          <tr><td>OPEN share reservation</td><td>NFSv4 的 OPEN / CLOSE</td><td>share access / deny 模式可以让服务器拒绝冲突的 OPEN，类似 Windows 的共享模式；它不等同于强制所有 Unix 写操作参与同一把文件锁。</td></tr>
+          <tr><td>close-to-open</td><td>客户端缓存策略</td><td>不是锁。它只规定 close 写回、open 检查，不阻止另一个客户端同时写。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>为什么基础协议不直接加锁</h2>
+    <ul class="plain">
+      <li><strong>锁是有状态的：</strong>服务器要记住谁持有哪段字节，还要在客户端失联后判断锁是否可以释放；这会让简单重启和无状态恢复失效。</li>
+      <li><strong>客户端崩溃和网络分区要处理：</strong>如果客户端拿了锁后崩溃，服务器不能永远等它；需要 lease、超时、恢复、 fencing 或人工清理。NLM / NSM 正是把这些问题拆到侧带协议。</li>
+      <li><strong>锁协议容易和文件系统锁语义分叉：</strong>本地 POSIX 锁、Windows 共享模式、advisory / mandatory 锁、NFS 客户端重连和服务器 HA 的组合会很快变复杂；NFSv4 把这些能力纳入主协议，但主要仍是 advisory byte-range lock 加 OPEN share reservation。</li>
+      <li><strong>NFS 不是集群文件系统：</strong>它没有为跨客户端缓存建立全局 coherence 协议；应用需要协作时，应该显式加锁或把共享限制在一个 writer。</li>
+    </ul>
+
+    <h2>应用怎样安全共享</h2>
+    <ol>
+      <li><strong>合作客户端用文件锁：</strong>需要互斥的读写方都调用 fcntl / flock（NFSv3 对应 NLM，NFSv4 集成锁）；只用锁的一部分客户端不会自动挡住其余客户端。</li>
+      <li><strong>把 O_APPEND 当成单写者模式：</strong>NFSv3 没有专门的 append RPC；多个客户端并发追加日志不能靠 close-to-open 变成互斥的 append。需要原子追加语义时，使用锁、单 writer 或外部协调。</li>
+      <li><strong>数据库和事务日志不要直接放在普通 NFS 上：</strong>除非存储 / 应用明确支持 NFS 上的并发控制、fsync、锁和一致性要求；软件自身的 WAL / 双写 / 恢复协议不能自动跨越 NFS 的缓存语义。</li>
+      <li><strong>NFSv4 的 lease 不是写者租约：</strong>lease 用来回收 client 的 open / lock / delegation 状态；它不会阻止一个没有参与锁协议的客户端写同一文件，也不是 GFS 那种 chunk primary lease。</li>
+    </ol>
+
+    <h2>“都不加锁吗？”的准确回答</h2>
+    <p>NFSv2/v3 的读和写 RPC 本身不获取跨 RPC 的客户端文件锁；服务器可能在内部保护元数据、页或文件系统结构，但这不是一个由协议暴露给客户端的“文件只有一个 writer”约束。NFSv3 把字节范围锁放到 NLM，NFSv4 把锁和 open state 纳入协议；这些锁通常是 advisory 的，必须由应用显式使用。close-to-open 只是缓存一致性策略，不是互斥机制。</p>
+  </section>
+
+  <section class="panel" id="panel-unix" role="tabpanel" aria-labelledby="tab-unix" tabindex="0" hidden>
+    <h2>把 NFS 接进 VFS</h2>
+    <figure class="fig">
+      <a href="../../assets/nfs/02.png" target="_blank" rel="noopener"><img src="../../assets/nfs/02.png" alt="NFS 作为 Unix 文件系统扩展：用户程序经过文件系统调用层，NFS 客户端通过 LOOKUP 和 RPC stubs 连接服务器，服务器再调用本地文件系统；客户端也可以同时有本地文件系统。" loading="lazy"></a>
+      <figcaption>源笔记的“扩展 UNIX file 支持 NFS”图。NFS client 和 local file system 都是文件系统调用层下面的一个实现；RPC stubs 把 LOOKUP 等操作送到服务器，服务器通过 NFS server 再调用 local file system。</figcaption>
+    </figure>
+    <p>Sun 在实现 NFS 时把文件系统调用层和具体文件系统分开，抽象出 vnode / VFS 接口。本地文件系统和 NFS 客户端都可以挂在这个接口下面：应用调用 open、read、write、lookup 时，VFS 根据路径所在的挂载点选择实现。NFS 客户端再把这些 vnode 操作翻译成 NFS RPC；服务器端的 nfsd 收到请求后，通过自己的本地 VFS 访问导出的文件系统。</p>
+
+    <h2>服务器没有 open file reference count</h2>
+    <p>源笔记指出：UNIX 文件打开后有一个 reference count，unlink 已打开的文件后，文件要等最后一个引用释放才真正消失；NFSv2/v3 服务器不维护这个 open 状态，因此不能直接实现这套语义。这个判断对协议层成立：v3 的服务器没有 open file table，不能按“还有几个客户端打开着”延迟删除。</p>
+    <ul class="plain">
+      <li><strong>协议层的结果：</strong>如果一个客户端还持有 file handle，另一个客户端删除了最后一个目录项并释放了 inode，后续使用旧句柄会得到 stale；没有服务器端 reference count 来保住它。</li>
+      <li><strong>客户端补偿：</strong>为了让常见程序正常工作，很多 NFSv3 客户端在 unlink 一个仍打开的文件时，会把它重命名为同目录下隐藏的 .nfsXXXX，再在最后一个本地引用关闭时真正删除。这就是 silly rename；它是客户端补丁，不是服务器实现了 open reference count。</li>
+      <li><strong>NFSv4.1 的改进：</strong>OPEN 可以让服务器知道文件打开状态；OPEN4_RESULT_PRESERVE_UNLINKED 让服务器承诺在最后一个 OPEN 关闭前保留已 unlink 的对象，客户端因此可以不做 silly rename。这是可选能力，不是所有服务器 / 配置都启用。</li>
+    </ul>
+
+    <h2>为什么 file handle 是这种实现的关键</h2>
+    <ul class="plain">
+      <li><strong>VFS 需要稳定的对象引用：</strong>本地 inode / vnode 生命周期和远端对象生命周期不同；客户端把远端对象映射成自己的 inode，后续 I/O 不再依赖路径解析成功。</li>
+      <li><strong>服务器需要从字节串恢复对象：</strong>nfsd 解码 file handle，找到导出文件系统和 inode；底层文件系统提供 encode_fh / decode_fh 一类操作，并把 filesystem ID 与 generation 持久化。</li>
+      <li><strong>名字和对象分离：</strong>目录项缓存、硬链接、rename、unlink 都需要区分“路径”和“对象”；句柄让这些操作可以在客户端 VFS 缓存中继续工作，但对象本身消失时仍会 stale。</li>
+    </ul>
+
+    <h2>Unix 语义的已知缺口</h2>
+    <ul class="plain">
+      <li><strong>open / close：</strong>v2/v3 没有服务器端 open / close；open 时的权限检查不能形成一个跨 RPC 的服务器会话。v4 增加了 OPEN / CLOSE 和 share reservation。</li>
+      <li><strong>链接和 rename：</strong>句柄以对象为中心，rename 不改变对象身份；但目录项缓存可能旧，客户端需要重新验证父目录属性。硬链接在服务器支持时可以工作，客户端不应假设文件句柄比较能解析路径。</li>
+      <li><strong>锁和引用计数：</strong>v3 的 NLM 锁是附加协议，服务器没有每条 open 的 reference count；v4 增加状态，但 POSIX 语义和并行缓存仍有限制。</li>
+      <li><strong>权限：</strong>v3 往往使用 AUTH_UNIX 的 uid / gid，服务器可能需要 id mapping，root_squash 等策略也会改变客户端看到的行为；这些是服务器策略，不是本地 UNIX 权限检查的透明复制。</li>
+      <li><strong>缓存一致性：</strong>即使 API 看起来一样，读到的字节也可能来自本地缓存，写可能在 close 才回到服务器；这是 VFS 接口下面的协议差异。</li>
+    </ul>
+
+    <h2>为什么服务器重启通常还能继续</h2>
+    <p>NFS 的 file handle 设计把服务器重启后的对象识别放进文件系统和导出配置里，而不是放进客户端的 open table。源笔记提到“file handle 里有 generation number，而每次请求都返回文件 attribute，所以有时 client 还可以继续”——准确的条件是：同一个文件系统仍被导出，对象仍存在，generation 匹配，并且客户端按重试语义重新发起请求。如果文件被删除、inode 被重用、文件系统被替换或服务器启用 volatile handle，客户端仍然会得到 stale / expired。</p>
+    <p>这条恢复路径和 NFSv4 的状态恢复不同：v4 服务器要恢复 client ID、open、lock、delegation；它设置了 grace period，让客户端 reclaim 状态，而不是像 v3 那样完全靠“无状态 + 重试”。</p>
+
+    <div class="callout">
+      <p><strong>API 透明不等于语义透明。</strong>应用可以把 NFS 上的文件当成 UNIX 文件使用，但 close、unlink 已打开文件、并发写、锁、fsync 和崩溃恢复的行为受协议和挂载选项影响。NFS 的目标是覆盖常见文件共享，而不是完整复制本地文件系统的所有并发语义。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-version" role="tabpanel" aria-labelledby="tab-version" tabindex="0" hidden>
+    <h2>从 NFSv2 到 NFSv4.2</h2>
+    <p>源笔记主要在讲 NFSv2/v3 的无状态设计，并提到 NFSv3 的写缓存 / 批量提交。下面按版本补上边界：v4 不再是“每个 RPC 自带全部状态”的协议；它通过 OPEN、锁、lease 和会话改进语义与恢复，但文件数据缓存仍以 close-to-open 为基本语义。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:15%"><col style="width:22%"><col style="width:31%"><col style="width:32%"></colgroup>
+        <thead>
+          <tr><th>版本</th><th>状态模型</th><th>主要变化</th><th>与本文主题的关系</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>NFSv2</td><td>无状态</td><td>32 位文件大小 / 偏移；UDP；最大读写 8KB；MOUNT 单独取根；NLM 做锁</td><td>open / close 是本地动作；每次请求都带 file handle；WRITE 同步完成</td></tr>
+          <tr><td>NFSv3</td><td>无状态</td><td>64 位；TCP 或 UDP；UNSTABLE WRITE + COMMIT；每次操作返回属性（WCC）；更大的传输；READDIRPLUS</td><td>本文的 UNSTABLE / COMMIT、write verifier、close-to-open 实践主要对应 NFSv3</td></tr>
+          <tr><td>NFSv4.0</td><td>有状态</td><td>OPEN / CLOSE；字节范围锁；share reservations；client ID / lease / delegation；挂载、锁进入主协议；COMPOUND</td><td>服务器能跟踪 open 和锁；崩溃恢复需要 grace period / reclaim；数据缓存仍是 CTO 语义</td></tr>
+          <tr><td>NFSv4.1</td><td>有状态 + session</td><td>session、SEQUENCE、exactly-once RPC；pNFS；backchannel；更强的错误恢复</td><td>解决 RPC 重放的 exactly-once，不改变并发文件的锁和缓存语义；仍只提供 close-to-open 数据缓存</td></tr>
+          <tr><td>NFSv4.2</td><td>有状态 + session</td><td>server-side copy / clone、SEEK / HOLE、ALLOCATE / DEALLOCATE、label 等扩展</td><td>更多数据管理能力；应用层一致性、锁和 fsync 责任不变</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>NFSv4 多出来的状态</h2>
+    <ul class="plain">
+      <li><strong>OPEN / CLOSE：</strong>服务器知道某个 client 打开了文件；CLOSE 释放 open-owner 的 share reservation。这使文件状态和锁的恢复成为可能，也让服务器能按策略拒绝冲突的 OPEN。</li>
+      <li><strong>client ID / lease：</strong>服务器用 lease 判断客户端是否还活跃；客户端失联后可以在 lease 到期后回收 open、lock、delegation 状态。这个机制解决状态回收，不是写者互斥的通用保证。</li>
+      <li><strong>delegation：</strong>服务器把本地缓存 / 缓存一致性的一部分责任委托给客户端，减少回源；发生冲突时 recall delegation。它提高性能，但增加了客户端状态和恢复复杂度。</li>
+      <li><strong>session / EOS：</strong>NFSv4.1 的 session 为请求分配 slot，并通过 SEQUENCE 让同一提交只执行一次。它解决“回复丢失后重放 RPC”的重复执行问题。</li>
+      <li><strong>pNFS：</strong>把元数据访问与数据访问分离，客户端可按 layout 直接访问多个数据服务器；这是并行 I/O 架构，不是 NFS 协议内建了类似 GFS 的副本一致性。</li>
+    </ul>
+
+    <h2>版本之间的“恢复”差别</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:40%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>恢复对象</th><th>NFSv2/v3</th><th>NFSv4</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>open / close 状态</td><td>服务器没有；由客户端本地管理</td><td>服务器有 open state；重连后需要确认 / reclaim</td></tr>
+          <tr><td>字节范围锁</td><td>NLM 侧带协议，NSM 帮助检测客户端崩溃</td><td>在协议内，受 lease 和状态恢复约束</td></tr>
+          <tr><td>重复 RPC</td><td>幂等操作 + 可选 DRC；服务器重启可能丢失缓存</td><td>v4.0 有 client ID 和 seqid 状态管理，但没有 session 的通用 EOS；v4.1 用 session 提供 EOS</td></tr>
+          <tr><td>文件句柄</td><td>通常是持久句柄；依赖文件系统 ID / inode / generation</td><td>可持久，也可 volatile；volatile handle 会过期</td></tr>
+          <tr><td>文件数据缓存</td><td>客户端实现 close-to-open；协议不规定严格缓存一致性</td><td>仍然只有 close-to-open 文件数据缓存语义；不是字节级强一致</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <p><strong>版本不是简单的新替代旧。</strong>NFSv3 的简单和无状态让它仍适合较老设备、简单文件共享和某些无需状态恢复的场景；NFSv4 提供锁、安全、delegation、session 和恢复机制，但状态更多，对客户端 / 服务器实现要求也更高。生产环境要看服务器支持、挂载选项、网络和安全要求，不要只按版本号判断“哪个一定更强”。</p>
+    </div>
+
+    <h2>Linux 上的版本与默认行为</h2>
+    <p>Linux NFS 客户端在未指定 nfsvers 时先尝试 NFSv4.2，再向下协商直到找到服务器支持的版本；可以通过挂载选项固定版本。Linux 的 nfs(5) 文档列出 NFSv3 / 4.0 / 4.1 / 4.2 支持，并把 close-to-open 描述为默认缓存一致性。这里的具体默认值会随内核和发行版变化，部署时应查看当前客户端和服务器的文档。</p>
+    <p>更多当前默认值见 <a href="https://man7.org/linux/man-pages/man5/nfs.5.html" target="_blank" rel="noopener">nfs(5)</a>；协议定义见 RFC 1094（v2）、RFC 1813（v3）、RFC 7530（v4.0）、RFC 8881（v4.1）和 RFC 7862（v4.2）。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《NFS》（有道云笔记 · 开源系统内核分布式）。原笔记的 3 张图按来源顺序编号保存为 <code>assets/nfs/01.png</code>–<code>03.png</code>：01 是客户端/服务器交互，02 是 NFS 接入 VFS 的层次，03 是 close-to-open 的两个案例；页面按主题把它们放在「文件句柄」「UNIX 语义」「close-to-open」三个 tab。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>协议：<a href="https://www.rfc-editor.org/rfc/rfc1094.html" target="_blank" rel="noopener">RFC 1094 · NFSv2</a>、<a href="https://www.rfc-editor.org/rfc/rfc1813.html" target="_blank" rel="noopener">RFC 1813 · NFSv3</a>、<a href="https://www.rfc-editor.org/rfc/rfc7530.html" target="_blank" rel="noopener">RFC 7530 · NFSv4.0</a>、<a href="https://www.rfc-editor.org/rfc/rfc8881.html" target="_blank" rel="noopener">RFC 8881 · NFSv4.1</a>、<a href="https://www.rfc-editor.org/rfc/rfc7862.html" target="_blank" rel="noopener">RFC 7862 · NFSv4.2</a>。</li>
+      <li>缓存与挂载：<a href="https://man7.org/linux/man-pages/man5/nfs.5.html" target="_blank" rel="noopener">Linux nfs(5)</a>（close-to-open、nocto、noac、属性 / 目录项缓存、版本协商）。</li>
+      <li>背景：<a href="https://pdos.csail.mit.edu/archive/6.824-2006/papers/nfs033.pdf" target="_blank" rel="noopener">MIT 6.033 · Case study of NFS</a>（file handle、对 UNIX 语义的缺口、reply cache）、<a href="https://rc.learn.mit.edu/courses/o/6-824-distributed-computer-systems-engineering-spring-2006/resources/lec5_rpc/" target="_blank" rel="noopener">MIT 6.824 2006 · RPC Transparency</a>（45ms / 180KB/s 的历史算例）、<a href="https://pages.cs.wisc.edu/~remzi/OSTEP/dist-nfs.pdf" target="_blank" rel="noopener">OSTEP · Network File System</a>。</li>
+      <li>相关页面：<a href="gfs.html">GFS：大文件、chunk 副本与宽松一致性</a>、<a href="hdfs.html">HDFS：NameNode、DataNode 与 pipeline 复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../linux/io-stack.html">Linux I/O 栈</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

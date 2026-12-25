@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HDFS：NameNode、DataNode 与 pipeline 复制 — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.fig.tall img { max-width: 600px; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>分布式文件系统</span>
+    </nav>
+    <h1>HDFS：<span class="nw">NameNode</span>、<span class="nw">DataNode</span> 与 <span class="nw">pipeline 复制</span></h1>
+    <p class="lede">HDFS 是 Hadoop 的分布式文件系统，架构上受 GFS 影响：一个 NameNode 管命名空间和块位置，DataNode 存 block 并以 pipeline 复制，客户端直接读写 DataNode。它面向大文件、批量处理和顺序读；文件级租约让同一时刻只有一个 writer。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEBb0f9b956a1963d0ff4e454b0695c0a9c/" target="_blank" rel="noopener"><span class="ref-title">HDFS</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="HDFS" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-data" role="tab" aria-controls="panel-data" aria-selected="false" tabindex="-1">数据与接口</button>
+    <button type="button" class="tab" id="tab-namenode" role="tab" aria-controls="panel-namenode" aria-selected="false" tabindex="-1">NameNode 元数据</button>
+    <button type="button" class="tab" id="tab-datanode" role="tab" aria-controls="panel-datanode" aria-selected="false" tabindex="-1">DataNode 心跳</button>
+    <button type="button" class="tab" id="tab-read" role="tab" aria-controls="panel-read" aria-selected="false" tabindex="-1">读与删</button>
+    <button type="button" class="tab" id="tab-write" role="tab" aria-controls="panel-write" aria-selected="false" tabindex="-1">pipeline 写入</button>
+    <button type="button" class="tab" id="tab-compare" role="tab" aria-controls="panel-compare" aria-selected="false" tabindex="-1">HDFS vs GFS</button>
+    <button type="button" class="tab" id="tab-version" role="tab" aria-controls="panel-version" aria-selected="false" tabindex="-1">版本边界</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>为 Hadoop 批处理而设计的文件系统</h2>
+    <p>HDFS 为 Hadoop MapReduce 这类批量作业提供分布式文件抽象：文件切成大 block，block 在多台 DataNode 上保存副本，客户端按顺序读，写入则以大文件为主。它的设计前提与 GFS 很接近。</p>
+    <ul class="plain">
+      <li><strong>批处理而非交互查询：</strong>面向吞吐和顺序扫描，不适合 ad-hoc 查询和低延迟、实时查询。</li>
+      <li><strong>大量小文件代价高：</strong>每个文件、目录和 block 都要占用 NameNode 元数据和请求开销，生产环境会尽量避免海量小文件。</li>
+      <li><strong>一次写入、多次读取：</strong>不支持并发写入，也不支持任意 offset 的随机修改；HDFS 2.x 起提供单写者 append，但同一文件仍然只能有一个 writer。</li>
+      <li><strong>大 block：</strong>减少 block 数量和元数据管理开销；HDFS 2.x / 3.x 默认 128MB，Hadoop 1.0.0 默认 64MB。</li>
+    </ul>
+    <p>这些是 HDFS 的设计目标，不是通用 POSIX 文件系统的能力承诺。HDFS 没有跨文件的数据库事务，也没有为低延迟随机读写优化的布局；它的优势在批量处理的大文件。</p>
+
+    <div class="note">
+      <p><strong>版本基线：</strong>来源笔记标注基于 Hadoop 1.0.0。HDFS 2.x 增加了可配置的 NameNode HA、Federation 和单写者 append；HDFS 3.x 增加了可选的 Erasure Coding。页内会在涉及这些能力时标明版本，差异集中在「版本边界」tab。</p>
+    </div>
+
+    <p>HDFS 常被称为 GFS 的开源对应物。它共享 GFS 的核心架构，但在 Hadoop 中独立实现，并不是 GFS 源码的开放版本；具体比较见 <a href="#compare">HDFS vs GFS</a>。</p>
+
+    <h2>核心角色</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:78%"></colgroup>
+        <thead>
+          <tr><th>角色</th><th>职责</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>NameNode</td><td>维护命名空间树、文件/目录元数据、文件到 block 的映射、权限、副本设置和块位置；只在内存中保存 block 所在 DataNode 的映射，不存 block 内容</td></tr>
+          <tr><td>DataNode</td><td>把 block 数据和 checksum 元数据存成本地文件；服务 client 的读写；向 NameNode 发送心跳和 block report；在 pipeline 中转发数据</td></tr>
+          <tr><td>Client</td><td>向 NameNode 查询元数据，拿 block 位置后直接连接 DataNode；缓存位置、重试读失败、校验 checksum</td></tr>
+          <tr><td>block</td><td>文件的逻辑切分单位；HDFS 2.x/3.x 默认 128MB；默认 3 副本；每个 block 对应 DataNode 上的数据文件和一份 checksum 元数据</td></tr>
+          <tr><td>SecondaryNameNode<br>（HDFS 1.x）</td><td>定期合并 fsimage 和 edit log，生成新的 checkpoint；不是热备 NameNode，不能接替写服务</td></tr>
+          <tr><td>Standby NameNode<br>（HDFS 2.x HA）</td><td>与 Active NameNode 共享 edit log，跟随元数据；故障时由 ZKFC 触发切换；和 SecondaryNameNode 不是同一个概念</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>读写路径的大轮廓</h2>
+    <ul class="plain">
+      <li><strong>读：</strong>client 向 NameNode 请求文件的 block 位置，选一个最近的 DataNode 直接读；client 校验 checksum，读到坏块时换副本。</li>
+      <li><strong>写：</strong>client 向 NameNode 申请创建文件和 block，拿到一组 DataNode 后建立 pipeline；数据沿 pipeline 复制，ack 沿反方向回来。</li>
+      <li><strong>元数据：</strong>block 位置和副本状态不在 NameNode 的磁盘镜像中持久化，NameNode 通过 DataNode 的 block report 重建它们。</li>
+      <li><strong>数据面：</strong>block 内容不经过 NameNode；HDFS 的元数据 RPC 和 DataNode 之间的流式数据传输是两条不同的路径。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-data" role="tabpanel" aria-labelledby="tab-data" tabindex="0" hidden>
+    <h2>Hadoop 1.0.0 的源码地图</h2>
+    <p>来源笔记的包名来自 Hadoop 1.0.0。类名和包名在现代版本中可能移动，但职责大体可按下面的层次理解。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:44%"><col style="width:56%"></colgroup>
+        <thead>
+          <tr><th>包</th><th>职责</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>org.apache.hadoop.hdfs</code></td><td>HDFS 客户端实现，例如 <code>DistributedFileSystem</code>、<code>DFSClient</code>、<code>DFSInputStream</code>、<code>DFSOutputStream</code></td></tr>
+          <tr><td><code>org.apache.hadoop.hdfs.protocol</code></td><td>客户端、NameNode、DataNode 之间的 IPC 协议接口</td></tr>
+          <tr><td><code>org.apache.hadoop.hdfs.server.namenode</code></td><td>NameNode、命名空间、fsimage、edit log、lease、block 管理</td></tr>
+          <tr><td><code>org.apache.hadoop.hdfs.server.datanode</code></td><td>DataNode、block 存储、DataXceiver、心跳和数据复制</td></tr>
+          <tr><td><code>org.apache.hadoop.hdfs.server.common</code></td><td>存储布局、公共存储结构等</td></tr>
+          <tr><td><code>org.apache.hadoop.hdfs.util</code></td><td>HDFS 辅助工具</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>组件和接口</h2>
+    <p>HDFS 的实体包括 client、NameNode、DataNode、SecondaryNameNode。它们之间的接口可以按“元数据控制”和“数据块传输”分开看。</p>
+    <figure class="fig">
+      <a href="../../assets/hdfs/01.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/01.png" alt="HDFS 各个实体间的接口：ClientProtocol、ClientDatanodeProtocol、DatanodeProtocol、InterDatanodeProtocol、NamenodeProtocol，以及 client、NameNode、DataNode、SecondaryNameNode 之间的控制与流接口。" loading="lazy"></a>
+      <figcaption>原笔记的 HDFS 实体接口图。图中的 SecondaryNameNode 是 HDFS 1.x 的检查点节点；HDFS 2.x HA 的 Standby NameNode 是另一个角色。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>ClientProtocol：</strong>client 与 NameNode 之间的元数据 RPC，例如打开文件、创建文件、查 block 位置。</li>
+      <li><strong>ClientDatanodeProtocol：</strong>client 与 DataNode 之间的控制类 RPC，例如块恢复、获取副本长度；它不是 block 数据流本身。</li>
+      <li><strong>DatanodeProtocol：</strong>DataNode 向 NameNode 注册、发心跳、汇报 block。</li>
+      <li><strong>InterDatanodeProtocol：</strong>DataNode 之间的复制、恢复等控制交互。</li>
+      <li><strong>NamenodeProtocol：</strong>SecondaryNameNode 与 NameNode 之间的 checkpoint 交互。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>控制 RPC 不是数据面。</strong>block 数据由 DataNode 之间的流式连接传输，现代 HDFS 使用 <code>DataTransferProtocol</code> 一类的 TCP 流协议，用 packet 承载 data 和 checksum；它不是把整个 block 塞进 NameNode/ClientProtocol 的 IPC 调用，也不是 core pipeline 使用 HTTP。WebHDFS 的 HTTP API 是另一层客户端接口。</p>
+    </div>
+
+    <h2>客户端 API 层次</h2>
+    <figure class="fig">
+      <a href="../../assets/hdfs/02.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/02.png" alt="Hadoop 文件系统 API 层次：hadoopFileSystem API 向下连接 hdfsFilesystem API 和 S3Filesystem API，再经过 Java Filesystem API、Linux Filesystem API、VFS API，最后到 ext2/nfs。" loading="lazy"></a>
+      <figcaption>原笔记的 API 适配层次图。它说明 Hadoop 通用 FileSystem API 可以从 HDFS、S3 等实现中选择；这不是远端 HDFS 读写的实际网络调用栈。</figcaption>
+    </figure>
+    <p>从客户端实现看，HDFS 读路径通常是 <code>FSDataInputStream</code> → <code>DFSInputStream</code> → <code>DFSClient</code> → NameNode 的 block 位置查询；真正取数据时直接建立到 DataNode 的连接。源码笔记里的 `FSDataInputStream.read → InputStream.read → Linux read → VFS → ext2` 是本地文件 API 的解释链，不是远端 block 的传输链。DataNode 在本地写 block 文件时才经过 Linux 文件系统、VFS 和磁盘。</p>
+    <p>DataNode 本地读盘的实际调用链见 <a href="../../linux/io-stack.html#hdfs">Linux I/O 栈的 HDFS 读路径</a>。</p>
+
+    <h2>block、chunk 与 packet</h2>
+    <figure class="fig">
+      <a href="../../assets/hdfs/03.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/03.png" alt="HDFS packet 结构：packet header 中有 packet 长度、块内 offset、序号、是否最后包、数据长度、sync block 等字段，body 中多个 chunk 带 checksum 和 data。" loading="lazy"></a>
+      <figcaption>原笔记的 HDFS packet 结构。一个 packet 由 header 和 body 构成，body 里多个 chunk 各带 checksum 和 data；图来自 Hadoop 1.x/2.x 时代的协议说明，字段细节随后续版本演化。</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:40%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>概念</th><th>是什么</th><th>默认 / 关系</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>block</td><td>HDFS 文件的逻辑切分单位；在 DataNode 上作为本地文件保存，并带一个 checksum 元数据文件</td><td>HDFS 2.x/3.x 默认 128MB；Hadoop 1.0.0 默认 64MB；默认 3 副本</td></tr>
+          <tr><td>chunk</td><td>校验块：N 字节数据加固定长度 checksum；是 checksum 的计算单位</td><td>数据域默认 512 字节，校验域 4 字节；校验类型常用 CRC32C</td></tr>
+          <tr><td>packet</td><td>HDFS 组件之间传输数据的基本单位：packet header 加 body；body 里包含多个 chunk</td><td>默认 64KB；块数据在 DataNode 和 client 之间以 packet 流传输</td></tr>
+          <tr><td>block meta 文件</td><td>与 block 数据文件配套的校验和元数据</td><td>每个 block 对应一份 meta 文件；DataNode 用它校验读取结果</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>1 个 block 包含多个 chunk；1 个 packet 由多个 chunk 构成；客户端/DataNode 在 packet 被接收和处理后，最终组成 block 和 meta。block 是文件层的切分单位，chunk 是校验单位，packet 是传输单位，三者不要混用。</p>
+    <p>HDFS 的 block 是最大块大小，不是每个 block 都一定填满。小文件小于一个 block 时只形成一个短 block；它在磁盘上不一定浪费一个完整 block，主要代价是 NameNode 要为文件、block、目录维护内存对象，并且每文件/块的请求次数增加。</p>
+  </section>
+
+  <section class="panel" id="panel-namenode" role="tabpanel" aria-labelledby="tab-namenode" tabindex="0" hidden>
+    <h2>NameNode 管什么</h2>
+    <p>NameNode 是 HDFS 的命名空间服务。它维护目录树、文件 inode、文件到 block 的列表、权限、创建/修改时间、副本数、文件状态和 lease 等元数据。</p>
+    <ul class="plain">
+      <li><strong>持久化部分：</strong>命名空间和文件/block 元数据保存在 fsimage 与 edit log 中；NameNode 重启时加载并重放。</li>
+      <li><strong>内存中的位置表：</strong>block 当前在哪些 DataNode 上，由 DataNode 的 block report 上报；NameNode 不把它当作独立的持久化位置清单。</li>
+      <li><strong>不存 block 内容：</strong>NameNode 不持有文件数据，也不负责每个 packet 的流转；读写数据面都绕开它。</li>
+      <li><strong>容量边界：</strong>所有文件和 block 的元数据都在 NameNode 内存里，所以大量小文件会显著增加内存和请求压力。</li>
+    </ul>
+
+    <h2>启动过程</h2>
+    <figure class="fig">
+      <a href="../../assets/hdfs/04.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/04.png" alt="NameNode 启动流程：加载 fsimage 和 edit log，启动 RPC/HTTP 服务、leaseManager、blockManager、datanodeManager、pendingReplications、heartbeatManager，检查资源并进入或退出安全模式。" loading="lazy"></a>
+      <figcaption>原笔记的 NameNode 启动流程。图中还包含 NameNodeResourceChecker、HA / StandbyNN 等后续版本的组件；这里按 NameNode 启动与安全模式来解释。</figcaption>
+    </figure>
+    <ol>
+      <li><strong>加载镜像：</strong>读取最新的 fsimage，并把之后尚未合并进镜像的 edit log 重放到内存中的命名空间。</li>
+      <li><strong>启动服务：</strong>启动 RPC server、HTTP server，初始化 lease、block、DataNode、心跳和待复制 block 等管理器。</li>
+      <li><strong>安全模式：</strong>NameNode 先进入 safe mode，等待 DataNode 的 block report；在满足最小副本条件之前不接受新的写请求。</li>
+      <li><strong>重建位置：</strong>根据 block report 建立 block 到 DataNode 的内存映射；确认副本足够后离开安全模式。</li>
+    </ol>
+    <p>图中的 NameNodeResourceChecker 还会检查 NameNode 可用磁盘空间。版本不同，启动流程和检查项会增减；HDFS 2.x 的 HA 增加了 Standby NameNode 与共享 edit log 的路径。</p>
+
+    <h2>fsimage、edit log 和 SecondaryNameNode</h2>
+    <p>HDFS 的元数据用 fsimage 加 edit log 保存：fsimage 是某一时刻命名空间状态的快照，edit log 记录之后的元数据变更。随着 edit log 增长，需要把它合并进新的 fsimage，否则重启时回放会越来越慢。</p>
+    <figure class="fig tall">
+      <a href="../../assets/hdfs/05.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/05.png" alt="SecondaryNameNode 的 checkpoint 时序：读取 edit log 大小、滚动 edit log、下载 fsimage 和 edits、合并为 fsimage.ckpt、上传给 NameNode。" loading="lazy"></a>
+      <figcaption>原笔记的命名空间 checkpoints 时序：SecondaryNameNode 把 fsimage 和 edits 合并成新的 fsimage.ckpt，再让 NameNode 使用。SecondaryNameNode 只做 checkpoints，不是热备。</figcaption>
+    </figure>
+    <ol>
+      <li><strong>触发：</strong>NameNode 或 SecondaryNameNode 检查 edit log 是否增长到需要 checkpoint。</li>
+      <li><strong>滚动日志：</strong>NameNode 滚动 edit log，开始写新的日志段。</li>
+      <li><strong>下载：</strong>SecondaryNameNode 从 NameNode 获取 fsimage 和 edit log。</li>
+      <li><strong>合并：</strong>SecondaryNameNode 把两者合并，生成新的 fsimage.ckpt。</li>
+      <li><strong>上传：</strong>新 fsimage 上传回 NameNode；NameNode 后续使用它，并清理旧的 edit log。</li>
+    </ol>
+
+    <div class="callout">
+      <p><strong>SecondaryNameNode 不是 HA。</strong>它不会接收写请求，也不能自动接替 NameNode。它只是帮助 NameNode 做 checkpoint，缩短重启时的日志回放。HDFS 2.x 的 Standby NameNode 是另一个角色，负责 HA 接管，并通过 JournalNodes 读取共享的 edit log。</p>
+    </div>
+
+    <h2>HDFS 2.x 的 NameNode HA 与 Federation</h2>
+    <p>HDFS 1.0 只有一个 active NameNode，SecondaryNameNode 并不消除单点。HDFS 2.x 引入了两种扩展方式。</p>
+    <ul class="plain">
+      <li><strong>NameNode HA：</strong>配置 Active 和 Standby 两个 NameNode；Active 处理写和大多数客户端请求，Standby 跟随共享 edit log 并做 checkpoint。JournalNodes 持久化 edit log，ZKFC 通过 ZooKeeper 检测并触发自动切换。</li>
+      <li><strong>Federation：</strong>多个 NameNode 各自管理独立的命名空间和 block pool；一个 NameNode 不再负责全部目录树。客户端通过挂载表或 Router 把不同路径导向对应的 NameNode，解决命名空间和元数据规模问题。</li>
+      <li><strong>二者解决不同问题：</strong>HA 关注同一个命名空间的高可用，Federation 关注多个命名空间的横向拆分。只开 HA 不会把元数据分摊到多个 NameNode 上。</li>
+    </ul>
+    <p>HDFS 1.0.0 的源码笔记里没有 HA 和 Federation。上面的 HA/Federation 是后续版本的补充，版本对照见「版本边界」。</p>
+  </section>
+
+  <section class="panel" id="panel-datanode" role="tabpanel" aria-labelledby="tab-datanode" tabindex="0" hidden>
+    <h2>DataNode：存 block、发心跳、转发 pipeline</h2>
+    <p>DataNode 是数据面节点。它把 block 数据和 checksum 元数据存成本地文件，接受 client 或其他 DataNode 的流式读写请求，并向 NameNode 报告存活与持有 block 的情况。</p>
+    <ul class="plain">
+      <li><strong>本地存储：</strong>一个 block 对应 DataNode 上的数据文件和 meta 文件；checksum 让读取方能发现磁盘损坏。</li>
+      <li><strong>多 NameNode：</strong>HDFS 2.x 的 HA 或 Federation 下，一个 DataNode 可以服务多个 NameNode 的 block pool；图中的 BPOfferService 就是这层关系。</li>
+      <li><strong>不决定命名空间：</strong>DataNode 不知道文件的完整目录树，也不决定文件放在哪里；它接收 block ID、位置和命令。</li>
+    </ul>
+
+    <h2>DataNode 的启动与注册</h2>
+    <figure class="fig">
+      <a href="../../assets/hdfs/06.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/06.png" alt="DataNode 启动流程：创建 DataStorage、DataXceiverServer、HTTPServer、RPCServer，创建 blockPoolManager 和 BPOfferService，向两个 NameNode 注册并发送心跳。" loading="lazy"></a>
+      <figcaption>原笔记的 DataNode 启动流程。图中 blockPoolManager / BPOfferService 连到两个 NameNode，是 HDFS HA 的部署形态；SecondaryNameNode 并不承担这个角色。</figcaption>
+    </figure>
+    <p>DataNode 启动时会初始化本地存储，启动 DataXceiver Server、HTTP Server、RPC Server 等组件，然后通过 block pool 向对应的 NameNode 注册。注册完成后，它周期性地发送心跳和 block report；NameNode 回包中可以携带复制、删除等命令。</p>
+
+    <h2>心跳、block report 与控制方式</h2>
+    <ul class="plain">
+      <li><strong>心跳：</strong>DataNode 周期性地告诉 NameNode “我还在”，并携带磁盘/负载等状态；长时间没有心跳的 DataNode 会被判为失联。</li>
+      <li><strong>block report：</strong>DataNode 报告自己持有哪些 block。NameNode 依赖它重建内存中的 block 位置表；起始启动后的完整报告和周期性的全量报告都属于这一类。</li>
+      <li><strong>增量报告：</strong>block 被收到或删除后，DataNode 还会发事件驱动的增量 block report；它不必等到下一次完整报告。</li>
+      <li><strong>NameNode 不主动连接 DataNode：</strong>DataNode 发起心跳和报告，NameNode 把命令放在心跳/响应里。这样 NameNode 不必维护每个 DataNode 的可达连接，也避免 NAT/防火墙带来的入站问题。</li>
+    </ul>
+
+    <h2>为什么 blockReceived 不全部等心跳</h2>
+    <div class="callout">
+      <p><strong>心跳和 block report 管的是不同的事。</strong>心跳主要回答 liveness / 负载和周期性命令；block report 是 block 清单；blockReceived 是“某个 block 副本刚刚写完”的事件。它需要尽快让 NameNode 知道副本已存在，以更新 block 位置、推进文件完成/复制判断；等下一次心跳会把这段时间拉长。现代 HDFS 把这类事件放到增量 block report（DataNode 到 NameNode 的 RPC）中，同时仍保留周期性完整 block report 做对账。</p>
+    </div>
+    <p>因此，DataNode 直接调用 NameNode 的 blockReceived/incremental report 与周期心跳不是重复设计，而是“事件通知”与“周期性状态汇总”的分工。HDFS 不是让 NameNode 主动轮询每个 DataNode 的数据面；block 数据的传输也从来不经过 NameNode。</p>
+
+    <h2>DataNode 故障与复制</h2>
+    <ul class="plain">
+      <li><strong>失联：</strong>NameNode 通过心跳发现 DataNode 失联，把它上的 block 当作副本缺失。</li>
+      <li><strong>再复制：</strong>NameNode 选择其他 DataNode 做复制目标，恢复到目标副本数；默认副本因子是 3。</li>
+      <li><strong>读取容错：</strong>client 读一个副本失败或 checksum 不对时，会换其他副本，并向 NameNode 报告坏块。</li>
+      <li><strong>不使用 Raft 复制 block：</strong>HDFS 用 NameNode 协调副本位置，数据面用 pipeline；不需要在 block 副本之间跑 Raft/Paxos。HDFS 2.x 的 NameNode HA 是另一层元数据高可用问题。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-read" role="tabpanel" aria-labelledby="tab-read" tabindex="0" hidden>
+    <h2>删除：先删元数据，后删 DataNode 上的 block</h2>
+    <figure class="fig">
+      <a href="../../assets/hdfs/07.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/07.png" alt="HDFS 删除流程：Client 向 NameNode 发删除请求，NameNode 修改元数据并返回；DataNode 通过 block report 或后续心跳收到 invalidate，随后删除 block 副本。" loading="lazy"></a>
+      <figcaption>原笔记的删除流程。NameNode 先完成命名空间中的删除并回复 client；DataNode 上的物理 block 随后通过心跳/block 报告流程异步删除。</figcaption>
+    </figure>
+    <ol>
+      <li>client 向 NameNode 发出删除文件或目录的请求。</li>
+      <li>NameNode 修改命名空间元数据，并把删除记录写入 edit log；随后向 client 返回删除完成。</li>
+      <li>client 此时已经认为文件被删除，但 DataNode 上的 block 还在。</li>
+      <li>DataNode 通过心跳/block report 与 NameNode 交互；NameNode 通知 DataNode invalidate 对应 block，DataNode 再删除本地副本。</li>
+      <li>fsimage 的合并可能稍后才发生；edit log 中的删除记录已经让本次删除可恢复。</li>
+    </ol>
+    <p>所以 HDFS 的删除是“元数据先完成、物理空间后回收”。磁盘空间回收、DataNode 清理都异步进行；client 看到成功不代表字节已经马上从所有磁盘消失。</p>
+
+    <h2>读取：NameNode 给位置，client 直接读 DataNode</h2>
+    <figure class="fig">
+      <a href="../../assets/hdfs/08.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/08.png" alt="HDFS 客户端读文件流程：向 NameNode 查询 test.txt 的 block 位置，client 依次连接 DataNode 读取 block，校验 checksum，读到本地磁盘，最后关闭输入流。" loading="lazy"></a>
+      <figcaption>原笔记的客户端读文件流程。NameNode 只返回 block 位置；块数据在 client 与 DataNode 之间传输。图中文件按 block 切分，client 顺序读取各块。</figcaption>
+    </figure>
+    <ol>
+      <li>client 向 NameNode 发 <code>open</code> 请求，询问文件的 block 列表以及每个 block 所在的 DataNode。</li>
+      <li>NameNode 检查文件是否存在、权限等，返回 block 位置。</li>
+      <li>client 为每个 block 选择网络距离较近的 DataNode，直接建立读取连接。</li>
+      <li>DataNode 以 packet 流返回 block 数据；client 校验 checksum，再把需要的字节写入本地文件或交给上层。</li>
+      <li>client 顺序处理剩余 block，直到读完并关闭输入流；某个 DataNode 失败或数据损坏时，换另一个副本并上报。</li>
+    </ol>
+    <p>读取未写完的文件时，client 可能还需要向 DataNode 确认当前的可见长度；正在写的 block 和已经 close 的 block 在可见性上不同。现代 HDFS 用 <code>hflush</code> / <code>hsync</code> 区分“对其他 reader 可见”和“已经持久化”的语义。</p>
+
+    <h2>读 API 的位置查询链</h2>
+    <figure class="fig">
+      <a href="../../assets/hdfs/09.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/09.png" alt="HDFS 客户端读 API 调用链：DistributedFileSystem.open 返回 DFSInputStream，DFSInputStream 调 DFSClient，再通过 ClientNamenodeProtocol 向 NameNode 请求 block locations。" loading="lazy"></a>
+      <figcaption>原笔记的客户端读 API 调用链：DistributedFileSystem → DFSInputStream → DFSClient → NameNode 的位置查询。block 位置来自 NameNode；实际数据读取仍走 client 到 DataNode 的数据面。</figcaption>
+    </figure>
+    <p>这条链说明 client 主要向 NameNode 要“block 在哪里”，拿到位置后由 DataNode 返回数据；NameNode 不参与每个 block 的字节传输。client 会缓存 block 位置、处理过期位置，并在 DataNode 失败时重试。</p>
+
+    <h2>客户端隐藏了什么</h2>
+    <ul class="plain">
+      <li><strong>位置查询和缓存：</strong>client 不必每次自己问 NameNode；它缓存 block 位置，并在必要时刷新。</li>
+      <li><strong>副本选择：</strong>client 从返回的 DataNode 列表中选择一个副本；网络距离、失败历史和读策略都会影响选择。</li>
+      <li><strong>重试和坏块处理：</strong>DataNode 连接失败、校验失败或读到坏块时，client 会换副本，并向 NameNode 报告。</li>
+      <li><strong>流式数据转换：</strong>packet 的拆分、checksum 校验、DataNode 连接和本地文件写入由客户端实现处理，调用通用文件 API 的程序看不到这些细节。</li>
+    </ul>
+    <p>具体到客户端与 DataNode 的协议：控制类操作使用 <code>ClientDatanodeProtocol</code>，数据块传输走流式的 <code>DataTransferProtocol</code>。源码笔记里把二者都归到“client 与 Datanode 的接口”之下，阅读时要区分 RPC 和流。DataNode 本地读盘经过 Linux VFS 的链路见 <a href="../../linux/io-stack.html#hdfs">Linux I/O 栈的 HDFS 读路径</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-write" role="tabpanel" aria-labelledby="tab-write" tabindex="0" hidden>
+    <h2>写文件：create、lease、addBlock、pipeline、complete</h2>
+    <figure class="fig">
+      <a href="../../assets/hdfs/10.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/10.png" alt="HDFS 写文件流程：Client 向 NameNode create，NameNode 返回 lease；client 申请 addBlock 得到 DataNode pipeline；数据以 packet 写入 DataNode1、转发到 DataNode2/3，ACK 反向返回，最后 complete。" loading="lazy"></a>
+      <figcaption>原笔记的 HDFS 写文件流程。client 先写 DataNode1，DataNode1 再转发给 DataNode2、DataNode3；ack 沿 pipeline 反向回来。NameNode 只参与 create / addBlock / complete 等元数据步骤。</figcaption>
+    </figure>
+    <ol>
+      <li><strong>create：</strong>client 向 NameNode 申请创建文件；NameNode 检查权限和路径，在命名空间中创建 inode，并给这个文件授予一个 lease。</li>
+      <li><strong>addBlock：</strong>client 申请新的 block；NameNode 按副本数、机架和负载等条件选出一组 DataNode，返回 block ID 和 pipeline 顺序。</li>
+      <li><strong>建立 pipeline：</strong>client 连接第一个 DataNode；DataNode1 连接 DataNode2，DataNode2 连接 DataNode3。lease 保证当前只有这个 client 是文件 writer。</li>
+      <li><strong>写 packet：</strong>client 把数据分成 packet（默认 64KB，内部由多个 512 字节数据 + 4 字节 checksum 的 chunk 构成），依次写入 pipeline。</li>
+      <li><strong>转发和确认：</strong>每个 DataNode 把 packet 写入本地 block 文件和 meta，再转发给下一个 DataNode；最后一个 DataNode 的确认沿 pipeline 反向返回。</li>
+      <li><strong>完成：</strong>最后一个 block 写完后，client 向 NameNode 发送 <code>complete</code>；NameNode 确认文件关闭并释放 lease。</li>
+    </ol>
+    <p>block 完成或副本写入后，DataNode 通过 blockReceived / 增量 block report 让 NameNode 更新 block 位置；<code>complete</code> 让 NameNode 结束这个文件的构建态。每一步的输入输出和 packet 结构见「数据与接口」和「DataNode 与心跳」。</p>
+
+    <h2>为什么用 pipeline，而不是 client 向每个副本各发一份</h2>
+    <p>源码笔记提出的问题是：为什么要 chain replication？为什么不让 client 来做复制？从 HDFS 的实现看，原因主要有以下几项。</p>
+    <ul class="plain">
+      <li><strong>客户端只发一份：</strong>client 的出网带宽只用于向 DataNode1 发送一份 stream；DataNode1 用集群内部带宽转发给 DataNode2，DataNode2 再转发给 DataNode3。这样 client 不需要承担三倍出站流量的成本。</li>
+      <li><strong>集群带宽和机架拓扑更可控：</strong>NameNode 根据副本目标、机架和负载选 pipeline；数据在 DataNode 之间按拓扑转发，不需要由 client 了解整个集群。</li>
+      <li><strong>错误定位更细：</strong>packet 的确认沿 pipeline 反向返回；某个 DataNode 失败时，client 能判断失败的位置，移除它并建立新的 pipeline，而不是由 client 手工向每个副本分别推进。</li>
+      <li><strong>只有一个 writer：</strong>HDFS 的 lease 在文件级排除了第二个 writer。既然不允许多个 client 并发写同一个文件，DataNode 侧不需要像 GFS 的 chunk primary 那样对并发写定序；pipeline 只需按 client 的顺序转发。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>pipeline 不等于学术意义上的 chain replication 协议。</strong>HDFS 的数据沿 DataNode 链式转发、ack 反向返回，数据流形态像“链”；但 HDFS 的写入顺序来自唯一 writer 和文件级 lease，HDFS 没有用 Raft/Paxos 或 chain replication 的 head/tail 一致性协议来定义 block 数据的一致顺序。</p>
+    </div>
+
+    <h2>HDFS 的 lease 和一致性</h2>
+    <p>HDFS 采用文件级写租约：NameNode 在 client 创建/追加文件时分配 lease，同一时间只允许一个 writer 写同一个文件。第二个 client 打开同一个文件写时会被拒绝，或在旧 lease 过期/恢复后才可能继续。</p>
+    <ul class="plain">
+      <li><strong>为什么没有 Raft：</strong>block 数据的写入顺序由唯一的 writer 和 pipeline 决定；没有并发 writer 需要排序或合并。因此 HDFS 的数据复制路径不需要 Raft/Paxos 这类共识协议。</li>
+      <li><strong>仍然有故障状态：</strong>没有并发写不等于没有一致性问题。客户端崩溃、DataNode 失联、partial packet、坏块、lease 过期和恢复都需要处理。</li>
+      <li><strong>可见性 vs 持久性：</strong>HDFS 的 <code>hflush</code> 让已经写出的数据对新 reader 可见，<code>hsync</code> 进一步要求数据持久化。两者不是同一个保证。</li>
+      <li><strong>append 的版本：</strong>Hadoop 1.x 的 append 支持不完整；Hadoop 2.x 起支持单写者 append。即使支持 append，也不允许任意 offset 的随机修改或多个 writer 并发追加。</li>
+    </ul>
+    <p>所以“HDFS 不像分布式 KV 那样有一致性问题”更准确的说法是：HDFS 用单写者 lease 消除了并发写冲突，但仍有单写者故障、pipeline 恢复、checksum、lease 恢复和 NameNode HA 等不同的可靠性问题。把 HDFS 当成支持并发写和事务的文件系统会误用它。</p>
+
+    <h2>追加和修改的边界</h2>
+    <ul class="plain">
+      <li><strong>create：</strong>用新文件覆盖旧路径时是重新创建文件（取决于 API 的 overwrite 选项），不是原地随机修改。</li>
+      <li><strong>append：</strong>现代 HDFS 支持向已有文件末尾追加，但仍要求拿到该文件的 lease，且只能有一个 writer；HDFS 1.x 的 append 不是可用特性。</li>
+      <li><strong>随机修改：</strong>不支持在任意 offset 覆盖写；这与 HDFS 的 write-once-read-many 设计和 block 数据布局有关。</li>
+      <li><strong>lease 过期：</strong>client 失联后 NameNode 会触发 lease 恢复；恢复前或恢复之后的行为取决于版本和 API 状态，不能当作“第二个 writer 可以随时接着写”。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" tabindex="0" hidden>
+    <h2>先纠正一个说法：开源对应物，不是 GFS 的开源版本</h2>
+    <p>HDFS 常被称为 GFS 的开源对应物，但它不是在 GFS 源码上开源的版本，也不是完整的移植。它是 Hadoop 社区独立实现的分布式文件系统，架构上明显受 GFS 影响：NameNode 对 master，DataNode 对 chunkserver，block 对 chunk，pipeline 对 GFS 的数据写链。两者共享大量设计思想，但不是同一份实现，也不必然共享同一套一致性语义。GFS 的专页见 <a href="gfs.html">GFS：大文件、chunk 副本与宽松一致性</a>。</p>
+
+    <h2>相似之处</h2>
+    <ul class="plain">
+      <li><strong>元数据和数据分离：</strong>NameNode / master 只管理命名空间、block/chunk 位置、租约和复制；数据由 DataNode / chunkserver 直接服务。</li>
+      <li><strong>客户端直接访问数据节点：</strong>client 从元数据节点拿位置，再连 DataNode 读写；数据不经过 NameNode。</li>
+      <li><strong>大 block / chunk 和副本：</strong>两者都用较大的切分单位和多份副本来摊薄元数据、容忍节点故障；默认副本数通常都是 3。</li>
+      <li><strong>pipeline 写：</strong>数据沿数据节点链转发，ACK 沿反方向回来；控制面的元数据操作和数据面的流式传输分开。</li>
+      <li><strong>checksum、心跳和块位置报告：</strong>两者都用 checksum 检查数据损坏，都通过异步心跳/报告维护副本视图。</li>
+      <li><strong>目标负载：</strong>面向大文件、批量、顺序读和写多读少/一次写多次读，不擅长低延迟小文件。</li>
+    </ul>
+
+    <h2>关键差异</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:17%"><col style="width:41%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>GFS（2003）</th><th>HDFS（现代，除注明外）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>出身</td><td>Google 内部文件系统，SOSP 2003 论文</td><td>Hadoop 开源项目，独立实现；设计受 GFS 影响，不是 GFS 代码开放</td></tr>
+          <tr><td>元数据节点</td><td>一个 master；另有只读、稍落后的 shadow master</td><td>HDFS 1.x 单 NameNode 加 SecondaryNameNode；HDFS 2.x 起可配置 Active/Standby NameNode HA；Federation 支持多个命名空间</td></tr>
+          <tr><td>元数据持久化</td><td>operation log + checkpoint</td><td>fsimage + edit log；SecondaryNameNode（1.x）或 Standby NameNode（2.x HA）做 checkpoint</td></tr>
+          <tr><td>block / 切分单位</td><td>chunk，默认 64MB</td><td>block，HDFS 2.x/3.x 默认 128MB；Hadoop 1.0.0 默认 64MB</td></tr>
+          <tr><td>checksum</td><td>64KB 数据块，32 位 checksum</td><td>512 字节数据加 4 字节 checksum（CRC32C）；传输 packet 默认 64KB</td></tr>
+          <tr><td>写模型</td><td>支持指定 offset 的 write 和 record append；允许多个并发 writer；一致性有 defined / 重复等语义</td><td>文件级单 writer lease；HDFS 1.x 无可用 append；HDFS 2.x 支持单写者 append；不支持任意 offset 修改</td></tr>
+          <tr><td>写顺序</td><td>chunk primary 给并发 mutation 定序</td><td>唯一 writer 决定顺序；DataNode pipeline 转发；没有 per-chunk primary 排序</td></tr>
+          <tr><td>数据路径</td><td>client 与 chunkserver 之间的数据链；master 不传数据</td><td>client → DataNode pipeline；NameNode 不传数据；数据用 DataTransferProtocol / packet</td></tr>
+          <tr><td>故障检测</td><td>master 与 chunkserver 心跳；chunkserver 报告</td><td>DataNode 心跳与 block report；NameNode 通过心跳超时判定失联</td></tr>
+          <tr><td>元数据扩展</td><td>2003 版单 master；Google 后来用 Colossus 引入分布式元数据</td><td>HDFS 2.x 的 Federation 用多个 NameNode 划分命名空间；HA 不解决元数据规模分摊</td></tr>
+          <tr><td>客户端和生态</td><td>Google 内部生产系统，与 MapReduce 紧密集成</td><td>Java FileSystem API、HDFS shell、Hadoop/YARN 生态；S3 等文件系统实现可接入同一 API</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>为什么会有这些不同</h2>
+    <ul class="plain">
+      <li><strong>独立实现，不是代码继承：</strong>HDFS 在 Hadoop 社区用 Java 独立编写。GFS 论文提供的是架构和原则，HDFS 需要在自己的代码库里重新实现客户端协议、元数据、pipeline 和故障恢复。</li>
+      <li><strong>HDFS 选择了单写者：</strong>GFS 允许多个 writer 并发追加，代价是 record append 至少一次、可能重复/留洞，需要 consistent / defined 等细规则。HDFS 用文件级 lease 排除并发 writer，语义更简单；早期 HDFS 甚至不提供 append，后来只补了单写者 append。</li>
+      <li><strong>元数据 HA 和扩展的演进路径不同：</strong>HDFS 1.x 的单 NameNode 是单点；HDFS 2.x 用 JournalNodes + ZKFC 做 NameNode HA，用 Federation 把命名空间分片。GFS 2003 也只有一个 master，但使用 shadow master 提供只读降级，Google 后来用 Colossus 扩展元数据层。</li>
+      <li><strong>块和 checksum 参数的版本差异：</strong>GFS 论文固定 64MB chunk 和 64KB checksum 单位。HDFS 1.0.0 默认 64MB block，HDFS 2.x/3.x 改为 128MB。HDFS 以 512 字节 checksum chunk 和 64KB packet 为另一套独立实现。这些是默认参数，不是“HDFS 必然比 GFS 大”的定理。</li>
+      <li><strong>开源生态驱动更多能力：</strong>HDFS 需要服务 Hadoop 的通用文件 API、MapReduce/YARN、数据湖和运维需求，因此在 2.x/3.x 增加了 HA、Federation、Erasure Coding、配额、ACL 等功能。GFS 是 Google 内部系统，许多对应能力没有在 2003 论文里出现。</li>
+      <li><strong>元数据管理和扩展：</strong>HDFS 通过 Federation 显式拆分命名空间；GFS 的后续 Colossus 也走向分布式元数据，因此“单 master”只是 GFS 2003 的形态，不是所有 GFS 后代的最终形态。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>比较的版本边界：</strong>GFS 2003 和 HDFS 1.0.0 更接近；HDFS 2.x/3.x 的 HA、Federation、append 和 Erasure Coding 是后来加入的。把现代 HDFS 的功能都当作“GFS 开源版”的差异，会混掉版本演化和设计差异。反过来，GFS 后面的 Colossus 也不能用 2003 论文来代表。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-version" role="tabpanel" aria-labelledby="tab-version" tabindex="0" hidden>
+    <h2>从 Hadoop 1.0.0 到 HDFS 2.x/3.x</h2>
+    <p>来源笔记明确基于 Hadoop 1.0.0。页面中的包名和 SecondaryNameNode checkpoints 属于这个版本；涉及 128MB block、HA、Federation、append 和 Erasure Coding 的部分，需要按 HDFS 2.x/3.x 理解。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:20%"><col style="width:30%"><col style="width:34%"></colgroup>
+        <thead>
+          <tr><th>版本</th><th>默认 block</th><th>NameNode / 元数据</th><th>写语义与其他</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Hadoop 1.0.0</td><td>64MB</td><td>单个 active NameNode；SecondaryNameNode 做 checkpoint，不是 HA</td><td>write-once-read-many；append 不可用 / 不完整；没有 Federation，也没有 HDFS 3 的 Erasure Coding</td></tr>
+          <tr><td>HDFS 2.x</td><td>128MB</td><td>可配置 Active/Standby NameNode HA（JournalNodes + ZKFC）；Federation 支持多个 NameNode/命名空间</td><td>支持单写者 append；仍不支持并发写和任意 offset 修改</td></tr>
+          <tr><td>HDFS 3.x</td><td>128MB</td><td>保留 NameNode HA、Federation 等能力</td><td>新增可选的 Erasure Coding（EC）、storage policy 等；默认仍是多副本，EC 需要显式配置</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>几个容易混淆的点</h2>
+    <ul class="plain">
+      <li><strong>1.0.0 的默认 block 是 64MB，不是 128MB：</strong>128MB 是 HDFS 2.x/3.x 常见的默认值。源码笔记里的图如果有 128MB 的文件示意，应视为较新版本的说明。</li>
+      <li><strong>SecondaryNameNode ≠ Standby NameNode：</strong>前者合并 fsimage/edit log，做 checkpoint；后者是 HDFS 2.x HA 的热备，能接收共享 edit log 并在故障时接管。SecondaryNameNode 不是热备，也不参与写路径。</li>
+      <li><strong>HDFS 1.x 的 append：</strong>HDFS 1.x 的 append 支持不可用/不完整，不能按现代 HDFS 的 append API 理解；HDFS 2.x 才把单写者 append 作为可用能力。即使在现代版本，append 也要 lease，且不允许第二个 writer。</li>
+      <li><strong>NameNode HA 不等于 Federation：</strong>HA 是同一个命名空间的主备；Federation 是多个 NameNode 分担不同命名空间和 block pool。两者解决不同问题。</li>
+      <li><strong>HA 不是 block 数据的 Raft：</strong>HDFS 2.x 的 NameNode HA 解决元数据高可用；block 数据仍由 pipeline 复制。HDFS 没有在 block 副本之间使用 Raft/Paxos。</li>
+      <li><strong>hflush 与 hsync：</strong><code>hflush</code> 让写出的数据对其他 reader 可见，但不一定已经持久化；<code>hsync</code> 才要求持久化。这是 HDFS 客户端可见性和持久性的区别。</li>
+      <li><strong>Erasure Coding 不是默认替代副本：</strong>HDFS 3.x 引入可选 EC，适合冷数据；热数据/小文件通常仍使用副本。启用 EC 会改变数据布局、修复和读路径。</li>
+    </ul>
+
+    <h2>图像和源码版本的对应</h2>
+    <ul class="plain">
+      <li><strong>HDFS 1.x：</strong>包结构、edit log / fsimage、SecondaryNameNode checkpoint、NameNode 和 DataNode 的基础协议，以及与 GFS 类似的心跳/block report 管理。</li>
+      <li><strong>HDFS 2.x 之后：</strong>NameNode HA、两个 NameNode 的 DataNode 启动、JournalNodes、Federation，以及 HDFS 3.x 的 Erasure Coding。页面插图里的 HA / StandbyNN / BPOfferService 连接两个 NameNode 等结构，应按这个范围理解。</li>
+      <li><strong>协议和类名：</strong>页面中的 <code>ClientProtocol</code>、<code>ClientDatanodeProtocol</code>、<code>DatanodeProtocol</code>、<code>InterDatanodeProtocol</code>、<code>NamenodeProtocol</code> 等名字来自 Hadoop 1.0.0 的源码笔记。现代 HDFS 使用了 protobuf 化的版本化 RPC，类名和字段会变化，职责仍可按这些层来理解。</li>
+    </ul>
+
+    <p>版本资料：<a href="https://archive.apache.org/dist/hadoop/core/hadoop-1.0.0/" target="_blank" rel="noopener">Hadoop 1.0.0</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html" target="_blank" rel="noopener">HDFS Architecture</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html" target="_blank" rel="noopener">HDFS HA with QJM</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/Federation.html" target="_blank" rel="noopener">HDFS Federation</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/HDFSErasureCoding.html" target="_blank" rel="noopener">HDFS Erasure Coding</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《HDFS》（有道云笔记 · 开源系统内核分布式）。原笔记的 10 张图按正文顺序保存为 <code>assets/hdfs/01.png</code>–<code>10.png</code>，并用于本页的数据接口、NameNode、DataNode、删除/读取和写入流程。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>官方文档：<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html" target="_blank" rel="noopener">HDFS Architecture</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html" target="_blank" rel="noopener">HDFS HA with QJM</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/Federation.html" target="_blank" rel="noopener">HDFS Federation</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/HDFSErasureCoding.html" target="_blank" rel="noopener">HDFS Erasure Coding</a>。</li>
+      <li>默认值：<a href="https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/hdfs-default.xml" target="_blank" rel="noopener">hdfs-default.xml</a>（block、checksum、packet 等）。</li>
+      <li>版本：<a href="https://archive.apache.org/dist/hadoop/core/hadoop-1.0.0/" target="_blank" rel="noopener">Hadoop 1.0.0</a>；append 的版本差异见 <a href="https://issues.apache.org/jira/browse/HADOOP-8230" target="_blank" rel="noopener">HADOOP-8230</a>。</li>
+      <li>相关页面：<a href="gfs.html">GFS：大文件、chunk 副本与宽松一致性</a>、<a href="../landscape.html#gfs">分布式存储系统总览 · GFS</a>、<a href="../../linux/io-stack.html#hdfs">Linux I/O 栈 · HDFS 读路径</a>、<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

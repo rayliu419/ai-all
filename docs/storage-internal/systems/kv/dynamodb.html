@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DynamoDB：无主复制、vector clock 与版本合并 — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.tabs { gap: 0 1.35rem; }
+.fig img { max-width: 760px; }
+.fig.portrait img { max-width: 700px; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>KV 与宽表</span>
+    </nav>
+    <h1>DynamoDB：<span class="nw">无主复制</span>、<span class="nw">vector clock</span>与<span class="nw">版本合并</span></h1>
+    <p class="lede">源笔记以 Amazon DynamoDB 为题，内容对应 2007 年的 Dynamo 论文：一个无主、始终可写的 KV 存储。它用 consistent hashing 分片，用 sloppy quorum 和 hinted handoff 承受临时故障，用 vector clock 在读取时保留并发版本，再用 Merkle tree 和 gossip 做后台修复与成员检测。今天托管的 DynamoDB 已改为每个 partition 一个 Multi-Paxos leader；本页先讲论文，再区分当前服务。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEB6e828e08b6562de9dc72c7a6b3de8377/" target="_blank" rel="noopener"><span class="ref-title">DynamoDB</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="DynamoDB" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-partition" role="tab" aria-controls="panel-partition" aria-selected="false" tabindex="-1">分区与 quorum</button>
+    <button type="button" class="tab" id="tab-version" role="tab" aria-controls="panel-version" aria-selected="false" tabindex="-1">vector clock</button>
+    <button type="button" class="tab" id="tab-io" role="tab" aria-controls="panel-io" aria-selected="false" tabindex="-1">读写与协调</button>
+    <button type="button" class="tab" id="tab-failure" role="tab" aria-controls="panel-failure" aria-selected="false" tabindex="-1">失败与修复</button>
+    <button type="button" class="tab" id="tab-membership" role="tab" aria-controls="panel-membership" aria-selected="false" tabindex="-1">成员与 gossip</button>
+    <button type="button" class="tab" id="tab-current" role="tab" aria-controls="panel-current" aria-selected="false" tabindex="-1">当前 DynamoDB</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">版本边界</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>先分清 Dynamo 与 DynamoDB</h2>
+    <p>源笔记的标题是 Amazon DynamoDB，但正文讨论的是 2007 年 SOSP 论文《Dynamo: Amazon's Highly Available Key-value Store》中的设计：无主复制、sloppy quorum、vector clock、客户端合并版本。2012 年公开的 Amazon DynamoDB 是一项托管服务；2022 年 USENIX ATC 论文描述的是另一套架构，用每个 partition 的 Multi-Paxos leader 来复制。两者有血缘关系，但不是同一套实现。</p>
+    <div class="callout">
+      <p><strong>识别方法：</strong>看到“任何节点都可以协调读 / 写”“vector clock”“客户端拿到多个版本合并”“N、R、W 可配置”时，说的是 2007 年的 Dynamo。看到“每个 partition 一个 leader”“Multi-Paxos”“强一致读”“ACID transaction”或 global table 时，说的是后来的 DynamoDB 服务。混用会让一整段机制失去前提。</p>
+    </div>
+    <p>论文中的 Dynamo 是 Amazon 内部服务，不是开源产品。它没有关系模型，也没有复杂查询；对象由 key 标识，value 被当作不透明字节串。本文按三段来读：论文的 2007 设计、它解决的问题与代价、今天的 DynamoDB 怎样改了这些问题。</p>
+
+    <h2>设计目标：始终可写，而不是始终强一致</h2>
+    <ul class="plain">
+      <li><strong>关键业务要能写：</strong>Amazon 的购物车在磁盘、网络或数据中心故障时仍然要允许用户添加和删除商品，写请求不能因为“暂时凑不齐副本”而拒绝。</li>
+      <li><strong>延迟目标很高：</strong>99.9% 的读写需要落在几百毫秒内；为此它避免多跳 DHT 路由，节点本地保存足够的路由信息，做 zero-hop 路由。</li>
+      <li><strong>数据模型简单：</strong>只需要按 key 做 get / put；没有关系 schema、复杂查询或层级命名空间。论文中的 Dynamo 也没有多 item 事务。</li>
+      <li><strong>去中心化和对称：</strong>每个节点承担同样的职责，系统希望增加或移除节点时只影响邻近的数据范围；而不是让一个 master 负责所有 key。</li>
+      <li><strong>允许弱一致：</strong>写可以在尚未到达所有副本时返回，读可能看到旧数据；复杂冲突留给读路径或应用。</li>
+    </ul>
+    <p>这些目标解释了后面所有设计：写路径要尽量不拒绝请求，就必然允许暂时不一致；要把不一致处理得可解释，就需要版本而不是偷偷用某个值覆盖。Dynamo 的“always writable”不等于任意时刻都成功，更不等于强一致；它是在可用性和冲突管理之间做出的明确取舍。</p>
+
+    <h2>冲突由谁解决</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:39%"><col style="width:39%"></colgroup>
+        <thead>
+          <tr><th>谁做冲突解决</th><th>能做什么</th><th>代价</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>数据存储</td><td>使用简单策略，例如按时间戳的 Last Write Wins（LWW），选择一个“赢家”</td><td>写路径简单，但并发分支会被丢掉；应用无法判断丢了哪些修改</td></tr>
+          <tr><td>应用 / 客户端</td><td>根据自身 schema 合并版本，例如把两个购物车合并成一个；或在读后写回新版本</td><td>读可能返回多个版本，应用代码更复杂；但能按业务语义避免丢更新</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>源笔记的结论“数据存储解决只能用 LWW，应用解决可以按 use case 协调”就是这个意思。Dynamo 选择把冲突处理放到读路径，因为它的首要目标是让写不被拒绝，而不是让每次读只返回一个值。</p>
+
+    <h2>五类技术</h2>
+    <figure class="fig portrait">
+      <a href="../../assets/dynamodb/01.png" target="_blank" rel="noopener"><img src="../../assets/dynamodb/01.png" alt="Dynamo 论文 Table 1：Partitioning 用 Consistent Hashing，High Availability for writes 用 Vector clocks，Handling temporary failures 用 Sloppy Quorum 和 hinted handoff，Recovering from permanent failures 用 Merkle trees，Membership and failure detection 用 Gossip-based protocol。" loading="lazy"></a>
+      <figcaption>Dynamo 论文的 Table 1（源笔记图）：五类问题分别对应 consistent hashing、vector clock、sloppy quorum / hinted handoff、Merkle tree 和 gossip。它也是本页后面几个 tab 的目录。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>分片：</strong>consistent hashing 加 virtual node，把 key 映射到环上的节点。</li>
+      <li><strong>并发写：</strong>vector clock 捕获因果关系，读时返回无法仲裁的多个版本。</li>
+      <li><strong>临时故障：</strong>sloppy quorum 让写落到下一个健康节点，并用 hinted handoff 记录“本来应该给谁”。</li>
+      <li><strong>永久故障：</strong>后台 anti-entropy 用 Merkle tree 找出不同副本之间的差异。</li>
+      <li><strong>成员变化：</strong>gossip 传播成员关系和故障信息，避免集中式注册表。</li>
+    </ul>
+
+    <h2>购物车为什么需要多个版本</h2>
+    <p>假设最新的购物车版本 v1 暂时不可用，用户只读到了旧版本 v2，并在 v2 上又添加了一件商品，产生 v3。v3 不能直接覆盖 v1，因为 v1 可能包含 v2 没有的商品；如果只用“最后写入赢”，之前那次没有看到的更新就丢了。Dynamo 让 v1 和 v3 都保留下来，等某次读返回多个分支后再协调；协调结果会生成一个包含两边因果信息的新版本。</p>
+    <p>这就是“多版本数据不是失败”的例子。代价是读取可能拿到多个值，应用必须定义合并函数；如果合并采用集合的并集，已删除的商品可能在另一个分支里重新出现，需要额外删除标记或业务规则处理。</p>
+
+    <h2>本页的 2007 与当前边界</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:39%"><col style="width:39%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>Dynamo（2007 论文）</th><th>DynamoDB（今天的服务）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>复制模型</td><td>无主；consistent hash 的 preference list；任意节点可接收请求</td><td>每个 partition 的 replication group；Multi-Paxos 选 leader</td></tr>
+          <tr><td>冲突</td><td>vector clock；读返回并发版本；应用合并</td><td>分区 leader 定序；global table 的 MREC 按时间戳 LWW，或 MRSC 强一致</td></tr>
+          <tr><td>路由元数据</td><td>节点用 gossip 维护成员与 token；客户端可缓存 membership</td><td>内部 metadata service 和 request router 路由；客户端不访问内部节点</td></tr>
+          <tr><td>写可用性</td><td>核心目标是 always writable；sloppy quorum 牺牲严格集合交叠</td><td>托管可用性；受容量、限流和服务配额约束</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>后面的 2–6 个 tab 讲 2007 年论文，第 7 个 tab 讲今天的 DynamoDB，第 8 个 tab 把版本演化和容易混用的术语收拢起来。</p>
+  </section>
+
+  <section class="panel" id="panel-partition" role="tabpanel" aria-labelledby="tab-partition" tabindex="0" hidden>
+    <h2>consistent hashing 与 virtual node</h2>
+    <p>Dynamo 先把 key 映射到哈希空间。2007 论文对 key 使用 MD5，得到 128 位标识；哈希空间被视为一个环，key 顺时针走到第一个位置大于它的节点，那个节点负责这段范围。环上的位置不是物理位置，而是逻辑 token。</p>
+    <ul class="plain">
+      <li><strong>virtual node / token：</strong>一个物理节点可以拥有多个环上位置。节点加入、离开或变慢时，负载会被分散到多个物理节点，而不是只压到相邻的一台。</li>
+      <li><strong>异构容量：</strong>性能更强的节点可以分配更多 token；论文把这一点列为 virtual node 的动机之一。</li>
+      <li><strong>preference list：</strong>对某个 key，按环的顺序找出负责它的前 N 个不同物理节点；如果前 N 个位置属于少于 N 台物理机，会跳过重复节点继续找，确保物理副本数。</li>
+      <li><strong>副本位置：</strong>协调者负责把 key 写到本地和后面的 N−1 个节点；preference list 会多保留节点，以便失败时跳过不可达节点。</li>
+      <li><strong>zero-hop DHT：</strong>每个节点保存足够的成员和路由信息，直接路由到协调者；不经过多跳覆盖网络，避免尾延迟被路由跳数放大。</li>
+    </ul>
+
+    <h2>N、R、W 三个旋钮</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:48%"><col style="width:36%"></colgroup>
+        <thead>
+          <tr><th>参数</th><th>含义</th><th>典型值和边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>N</td><td>一个 key 应该保存多少个副本；是每个 Dynamo 实例的配置</td><td>论文多个生产实例采用 N = 3</td></tr>
+          <tr><td>R</td><td>一次读在返回前至少等待多少个副本响应</td><td>典型 R = 2；读的延迟由这 R 个副本中最慢的一个决定</td></tr>
+          <tr><td>W</td><td>一次写在返回前至少需要多少个副本确认；协调者本地写入也计入</td><td>典型 W = 2；W = 1 提供最高可用性，但持久性风险更大</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>R + W &gt; N 时，读集合和写集合在无故障的静态副本集里必然相交；论文把这种配置称为类似 quorum 的系统。但这不是线性一致：并发写可能形成多个分支，sloppy quorum 和临时故障会让实际参与的节点集合变化，读仍可能拿到旧版本或多个版本。vector clock 负责识别并发，而不是由 quorum 自动定序。</p>
+    <p>论文指出，读延迟由最慢的 R 个副本决定，写延迟由最慢的 W 个副本决定，所以 R 和 W 通常配置得小于 N，以牺牲一部分严格性换取延迟。N、R、W 之间的选择就是可用性、持久性、读延迟和写延迟之间的旋钮。源笔记说可以用 N / W / R 调整应用的 durability 和 availability，准确地说，这是 2007 年 Dynamo 的设计；今天的 DynamoDB 不向用户暴露这三个参数。</p>
+
+    <h2>“leader”在哪里？</h2>
+    <p>2007 年的 Dynamo 没有为每个 key 选一个长期 leader。一次请求由 coordinator（协调者）处理，但 coordinator 是“这次请求的协调节点”，不是固定主节点。不同 key 有不同的 preference list，因此不同 key 的请求可能由不同节点协调。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:39%"><col style="width:39%"></colgroup>
+        <thead>
+          <tr><th>角色 / 问题</th><th>Dynamo（2007）</th><th>DynamoDB（当前）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>写由谁定序</td><td>没有全局 order；由 coordinator 生成 version context，并发分支由 vector clock 识别</td><td>partition 的 leader 通过 Multi-Paxos 定序，领导权按 lease 续期</td></tr>
+          <tr><td>读由谁处理</td><td>任何节点都可以作为读 coordinator；写请求如果落到 preference list 外，会转发给 list 内节点</td><td>强一致读由 leader 服务；最终一致读可落到任意副本</td></tr>
+          <tr><td>谁是“leader”</td><td>没有；只有 preference list 和这次请求的 coordinator</td><td>每个 partition 有 leader</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>源笔记问“有 leader 吗？如果没有 leader，什么地方存储 hash 信息”，并提到 ZooKeeper 也是一种方案。2007 年 Dynamo 的答案是：没有 leader，hash / token / 成员信息由每个节点通过 gossip 维护，客户端可以通过 load balancer 或带分区路由表的客户端库访问。它没有使用 ZooKeeper 这类中心协调服务，也不依赖一个集中式注册表来存哈希信息。</p>
+
+    <h2>路由在哪里发生</h2>
+    <ul class="plain">
+      <li><strong>load balancer 方式：</strong>请求先到随机节点；如果该节点不是目标 key 的 coordinator，它把请求转发到 preference list 中的节点。</li>
+      <li><strong>partition-aware client：</strong>客户端库从某个节点拿到 membership 视图，自己计算 key 的 preference list 并直接路由；读可以少一次转发，写仍按 preference list 规则协调。</li>
+      <li><strong>节点侧状态：</strong>每个节点保存成员、token 和分区信息；这些信息由 gossip 传播，节点不查询一个中央服务才知道 key 在哪。</li>
+      <li><strong>请求是原子的吗？</strong>单个节点上的 get / put 状态机处理一次请求；跨节点的 quorum 写不是跨 key 的事务，也不会自动把并发请求变成一个全局顺序。</li>
+    </ul>
+    <div class="note">
+      <p><strong>今天的 DynamoDB 不是这里描述的路由：</strong>它由 metadata service 和 request router 把请求路由到 partition 的 leader / 副本，客户端只通过服务端点访问，不拿内部节点列表。见「当前 DynamoDB」tab。</p>
+    </div>
+
+    <h2>一致性哈希的代价</h2>
+    <ul class="plain">
+      <li><strong>范围不是均匀的：</strong>节点随机 token 可能造成负载倾斜；virtual node 和更多 token 能缓解，但不能消除热点 key。</li>
+      <li><strong>成员变化会改变范围：</strong>加入或离开节点要让相邻范围迁移；gossip 视图在传播期间可能短暂不一致。</li>
+      <li><strong>preference list 要避开重复物理节点：</strong>virtual node 提高了负载均衡，但一个物理节点可能占多个相邻位置，必须跳过重复位置才能保证 N 个物理副本。</li>
+      <li><strong>一致性哈希只解决分片：</strong>它不解决热点、请求重试、冲突和一致性；Dynamo 另外用 vector clock、quorum、hinted handoff 和 anti-entropy 处理。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-version" role="tabpanel" aria-labelledby="tab-version" tabindex="0" hidden>
+    <h2>写成功之前，副本之间已经分叉</h2>
+    <p>Dynamo 的 put 在得到 W 个确认后就返回，不等所有 N 个副本同步。如果某个副本暂时落后，客户端又基于旧版本做一次更新，系统就会有两个都“合法”但不是彼此祖先的版本。若数据存储直接使用 last write wins，它会按时间戳丢掉一个分支；Dynamo 选择用版本关系识别这种情况，并在读时把无法因果排序的版本一起返回。</p>
+    <p>源笔记把这种信息叫“version clock”，论文中的术语是 vector clock。它不是给每次写一个全局递增的时间戳，而是一组 (node, counter) 对；不同节点的写入在向量时钟上可能互不可比。</p>
+
+    <h2>vector clock 如何比较</h2>
+    <p>每个版本带一个 vector clock。比较两个版本 A 和 B 时，如果 A 的每个 (node, counter) 在 B 中都小于等于对应计数（B 可能还有 A 没有的 node），则 A 是 B 的祖先，B 支配 A；如果双方都有对方没有的计数，则二者并发，必须保留两个版本。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:24%"><col style="width:38%"><col style="width:38%"></colgroup>
+        <thead>
+          <tr><th>关系</th><th>条件</th><th>动作</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>A 是 B 的祖先</td><td>A 的所有计数都 ≤ B 的对应计数</td><td>A 可以被 B 取代；系统可以做 syntactic reconciliation 并丢弃 A</td></tr>
+          <tr><td>A 与 B 并发</td><td>双方各有 B / A 没有的计数</td><td>不能自动决定；保留两个版本，交给应用做 semantic reconciliation 或读取客户端的合并逻辑</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>一次版本演化</h2>
+    <figure class="fig portrait">
+      <a href="../../assets/dynamodb/02.png" target="_blank" rel="noopener"><img src="../../assets/dynamodb/02.png" alt="Dynamo 论文 Figure 3：对象版本从 D1([Sx,1])、D2([Sx,2]) 分叉为 D3([Sx,2],[Sy,1]) 和 D4([Sx,2],[Sz,1])，最后由 Sx 写入合并后的 D5([Sx,3],[Sy,1],[Sz,1])。" loading="lazy"></a>
+      <figcaption>Dynamo 论文的 Figure 3（源笔记图）：Sx 连续写入 D1 / D2；Sy 和 Sz 分别从 D2 分叉出 D3 / D4；读取拿到两个并发版本后，客户端合并，再由 Sx 写入 D5。D5 的 vector clock 包含所有分支的因果信息。</figcaption>
+    </figure>
+    <ol>
+      <li><strong>D1：</strong>Sx 处理第一次写，生成 <code>[(Sx, 1)]</code>。</li>
+      <li><strong>D2：</strong>Sx 再处理一次写，生成 <code>[(Sx, 2)]</code>；D1 是 D2 的祖先，可以被 D2 取代。</li>
+      <li><strong>D3：</strong>Sy 基于 D2 处理写，生成 <code>[(Sx, 2), (Sy, 1)]</code>。</li>
+      <li><strong>D4：</strong>Sz 也基于 D2 处理写，生成 <code>[(Sx, 2), (Sz, 1)]</code>；D3 和 D4 都从 D2 分叉，两者互不可比。</li>
+      <li><strong>D5：</strong>某次读拿到 D3 和 D4，把两个版本的上下文交给客户端；客户端合并后，Sx 写入 D5，生成 <code>[(Sx, 3), (Sy, 1), (Sz, 1)]</code>。</li>
+    </ol>
+    <p>D5 的 vector clock 把 D3、D4 都包含进来；D3 和 D4 现在都是 D5 的祖先，可以被 D5 取代。这里的关键不是“所有版本最后会被慢慢覆盖”，而是新版本必须通过 context 明确覆盖哪些因果分支；未经读取、合并就直接写的新值不能安全地吞掉并发分支。</p>
+
+    <h2>syntactic 与 semantic reconciliation</h2>
+    <ul class="plain">
+      <li><strong>syntactic reconciliation：</strong>只根据 vector clock 判断支配关系。一个版本比另一个新或包含另一个时，可以丢弃被支配的版本；这一步不需要理解业务数据。</li>
+      <li><strong>semantic reconciliation：</strong>两个版本并发时，只有应用知道怎样合并。购物车的典型规则是把两个分支的条目取并集；论文也提醒，合并后的删除操作可能需要在另一分支上重新应用，避免删除项“复活”。</li>
+      <li><strong>服务端 LWW 是另一种选择：</strong>论文提到某些服务可以按物理时间戳选择 largest timestamp 的版本作为赢家。它简单，但会丢失并发分支；Dynamo 把这个选择留给应用 / 配置，而不是把它作为唯一语义。</li>
+      <li><strong>读路径可以协调：</strong>coordinator 可以在返回前对能判定支配关系的版本做 syntactic reconciliation；它不能为两个并发分支凭空做业务合并，所以会把它们一起返回。</li>
+    </ul>
+
+    <h2>“等一段时间就合并”是不对的</h2>
+    <p>Dynamo 没有为每个 key 设置一个固定的冲突等待计时器。版本在第一次被读取时才可能被客户端的合并逻辑解决，读 repair 和后台 anti-entropy 也可能把支配关系传播到其他副本；但并发分支可以一直存在，直到某次应用写入一个覆盖它们的新 context。系统只承诺 eventual consistency，没有固定的收敛时间上界。</p>
+    <ul class="plain">
+      <li><strong>读取可以返回多个版本：</strong>这不是重试失败，而是协议明确允许的结果；调用方必须准备好处理多个 value 和它们的 context。</li>
+      <li><strong>旧版本不会因为“更旧”而自动消失：</strong>只有被某个新版本支配，或在读修复 / anti-entropy 中被已知新版本覆盖，副本才可以回收它。</li>
+      <li><strong>vector clock 会增长：</strong>coordinator 变多时 (node, counter) 对会增加；论文设置了阈值（例如 10 对）并在超过时删除最旧的条目，这会降低祖先判断的准确性，是在元数据大小和因果精度之间的取舍。</li>
+      <li><strong>删除需要额外处理：</strong>如果合并函数是并集，一个分支里的删除在另一个分支里可能没有记录；应用需要删除标记、保留策略或其他业务规则。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>Vector clock 不是 LWW：</strong>vector clock 只解决“这两个版本有没有因果关系”，不决定业务上哪个值对。它能保留并发更新，但把合并责任交给应用；last write wins 则用一个简单规则丢掉分支。Dynamo 选前者，是为了购物车这类“不能拒绝写、不能丢 add to cart”的业务。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-io" role="tabpanel" aria-labelledby="tab-io" tabindex="0" hidden>
+    <h2>put(key, context, object)</h2>
+    <p>客户端写入时，必须带上它从上次读拿到的 context；context 对客户端是不透明的，里面包含版本 / vector clock 等系统元数据。coordinator 基于旧 context 生成新版本的 vector clock，把新版本写到本地，再发送给 preference list 中的节点。写入成功通常至少要拿到 W 个副本的确认。</p>
+    <ul class="plain">
+      <li><strong>context 是写的前提：</strong>它告诉系统“我是在哪个版本上做的修改”；没有它，系统无法知道这次写入应该覆盖哪个因果分支。</li>
+      <li><strong>写是本地先发生：</strong>coordinator 自己通常会先写到本地，然后计算 W 时本地算一个副本。</li>
+      <li><strong>异步传播：</strong>剩余的副本会继续收到新版本；即使它们暂时不可达，写也可能已经返回。</li>
+      <li><strong>不是事务：</strong>单次 put 针对一个 key / 对象，不提供跨 key ACID 或二级索引的原子更新。</li>
+    </ul>
+
+    <h2>get 与源笔记的五步状态机</h2>
+    <p>读取时，coordinator 向 preference list 中可达的节点发送请求，并等待 R 个响应。它收集这些节点上的所有版本，返回它认为因果无关的版本以及一个新的 context。源笔记列出的读状态机可以拆成：</p>
+    <ol>
+      <li>向相关节点发送读请求。</li>
+      <li>等待最少 R 个响应。</li>
+      <li>如果在时限内响应太少，读请求失败。</li>
+      <li>否则收集所有数据版本，决定返回哪些版本。</li>
+      <li>在启用版本机制时执行 syntactic reconciliation，并生成包含覆盖剩余版本信息的 opaque write context。</li>
+    </ol>
+    <p>返回值的形状是“一个版本，或多个并发版本”，并且带 context。客户端如果收到多个版本，可以按业务逻辑合并，再用合并后的 context 发 put；新的 vector clock 会包含被合并的分支。物理上的旧副本会通过后续读修复或后台同步逐渐收敛，而不是在读返回时瞬间被全部删除。</p>
+
+    <h2>read repair</h2>
+    <p>coordinator 收到 R 个响应后，如果发现某些副本返回了旧版本，而它已经知道有更新的版本，就会在读完成后把这些旧副本更新为新版本。这叫做 read repair。它把修复的机会放在热点数据被访问的时刻，减少 anti-entropy 的工作。</p>
+    <ul class="plain">
+      <li><strong>只修复被读到的 key：</strong>读 repair 对被访问的数据很有效，但冷数据可能很久都不会被读到。</li>
+      <li><strong>只做可判定的事：</strong>如果两个版本并发，coordinator 不能凭 vector clock 决定业务赢家；它需要把两个版本返回，等待客户端合并。</li>
+      <li><strong>不等同于后台收敛：</strong>read repair 是机会主义修复；永久故障或长期未读的数据仍需要 anti-entropy 的 Merkle tree 检查。</li>
+    </ul>
+
+    <h2>客户端协调与服务器协调</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:39%"><col style="width:39%"></colgroup>
+        <thead>
+          <tr><th>方式</th><th>做法</th><th>结果</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>server-driven</td><td>load balancer 把请求交给某个节点；节点如果不在 key 的协调位置，会把请求转发给 preference list 中的 coordinator</td><td>客户端简单；多一次转发</td></tr>
+          <tr><td>client-driven</td><td>客户端库周期性获取 membership，自己计算 preference list，直接联系目标节点；读请求可以在客户端完成协调</td><td>少一跳、低延迟；客户端承担更多路由逻辑</td></tr>
+          <tr><td>写协调</td><td>论文中写请求由 preference list 中的节点协调；如果使用时间戳版本机制，任何节点都可以协调写</td><td>vector clock 需要 coordinator 增加自己的 counter；不能任意节点凭空生成可比较分支</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>源笔记说“DynamoDB 支持客户端拿到 key 的节点列表，自己访问实际数据节点并合并，相当于自己就是 coordinator”。这描述的是 2007 年 Dynamo 的 partition-aware client 设计，而不是今天 AWS DynamoDB 的公开接口。今天的服务把路由藏在服务端点后面，客户端不会拿到内部副本节点列表。</p>
+
+    <h2>协调者到底做什么</h2>
+    <ul class="plain">
+      <li><strong>执行 quorum 条件：</strong>读等待 R 个响应，写等待 W 个确认。</li>
+      <li><strong>生成写版本：</strong>把旧 context 和新值结合，生成新的 vector clock / context。</li>
+      <li><strong>收集和返回版本：</strong>读出所有版本，按因果关系决定返回一个还是多个。</li>
+      <li><strong>机会性修复：</strong>把已知的新版本回写给旧的响应副本。</li>
+      <li><strong>不做业务合并：</strong>没有应用逻辑时，它不能替购物车决定两个分支怎么并。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>R + W &gt; N 不是“读一定看到最新”：</strong>在没有并发、没有 sloppy quorum、没有失败的情况下，读写集合相交让读有机会看到最近写；但并发写产生 vector clock 分支，读仍要把分支交给应用。若使用 sloppy quorum，实际参与节点还可能超出 preferred list。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-failure" role="tabpanel" aria-labelledby="tab-failure" tabindex="0" hidden>
+    <h2>临时故障：sloppy quorum 与 hinted handoff</h2>
+    <p>如果 preference list 中的节点临时不可达，严格 quorum 会让写失败，违背 always writable 的目标。Dynamo 改为使用“sloppy quorum”：读写在 preference list 中前 N 个健康节点上执行，健康节点不够时就继续往环上找。这样即使原本负责这个 key 的节点暂时不在，写仍然可以完成。</p>
+    <p>如果节点 A 不可达，原本应该落在 A 的副本会被写到环上的下一个健康节点 D；D 在副本元数据里记录 hint（提示），说明它最终应该转交给 A。D 把 hinted replica 存在单独的本地结构中，周期性扫描；检测到 A 恢复后，就把副本转发给 A。传输成功后，D 可以删除 hint 副本，总数仍回到预期状态。</p>
+    <ul class="plain">
+      <li><strong>hint 解决的是临时性：</strong>它适合短暂不可达或暂时网络分区；若 A 永久离开，hint 不会永远替代成员变更和后台修复。</li>
+      <li><strong>W = 1 的极端：</strong>只要任意一个节点把数据写下来，写就成功；这给出最高可用性，但也意味着只有一个节点承认写，持久性最低。</li>
+      <li><strong>不能把 sloppy 当严格 quorum：</strong>R / W 的节点集合可能不按 preference list 重叠；因此 R + W &gt; N 的“必相交”直觉在这类故障路径上要谨慎使用。</li>
+      <li><strong>读也要跳过不可达节点：</strong>read 会找前 N 个可达节点，等待 R 个响应；多个版本仍按 vector clock 处理。</li>
+      <li><strong>最终仍要收敛：</strong>hint、read repair 和 anti-entropy 负责让副本最终对齐，不会在写返回时强求所有副本一致。</li>
+    </ul>
+
+    <h2>永久故障：anti-entropy 与 Merkle tree</h2>
+    <p>hinted handoff 主要处理短时间失联；如果节点永久失效、长时间离线或副本发生持久分歧，就需要后台 anti-entropy。Dynamo 让节点为每个自己负责的 key range（对应一个 virtual node 的范围）维护一棵 Merkle tree。</p>
+    <ul class="plain">
+      <li><strong>叶子是 key 的 hash：</strong>上层节点是子节点哈希的哈希；两个副本的根相同，说明该范围的内容相同。</li>
+      <li><strong>不同就向下比较：</strong>节点先比较根；如果不同，再交换 / 比较子节点的 hash，递归缩小范围，直到定位到不同步的 key。</li>
+      <li><strong>减少传输：</strong>不需要传输整棵数据或整段 key range，只需要沿不同的分支向下走。</li>
+      <li><strong>定位差异后同步：</strong>节点从数据副本同步差异，使旧副本追上；Merkle tree 只负责发现差异，不是共识协议。</li>
+      <li><strong>范围变化有代价：</strong>成员加入 / 离开会改变 key range，相关 Merkle tree 需要重新计算；论文用 refined partitioning 来减少需要重算的范围。</li>
+    </ul>
+
+    <h2>三种修复手段的分工</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:19%"><col style="width:39%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>机制</th><th>什么时候用</th><th>优点与边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>read repair</td><td>读请求发现某个副本返回了旧版本</td><td>机会性修复，成本低；只覆盖被读到的 key</td></tr>
+          <tr><td>hinted handoff</td><td>写 / 读时目标节点暂时不可达</td><td>保持写可用性；hint 要等节点恢复，且可能延迟很久</td></tr>
+          <tr><td>anti-entropy</td><td>后台周期性或长期失败后比较副本</td><td>覆盖冷数据和永久分歧；Merkle tree 减少传输，但维护成本高</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>这些机制不提供什么</h2>
+    <ul class="plain">
+      <li><strong>不提供线性一致：</strong>读可能返回旧版本或多个分支，写返回也不代表所有副本已更新。</li>
+      <li><strong>不自动做业务合并：</strong>vector clock 只能把并发版本带回来，购物车合并、删除和冲突策略要应用实现。</li>
+      <li><strong>不保证固定收敛时间：</strong>hint 和 anti-entropy 都是后台过程；读取某个 key 时可能还会看到尚未修复的版本。</li>
+      <li><strong>不以强 quorum 为前提：</strong>sloppy quorum 以可用性为先，严格意义上的集合交叠和顺序保证更弱。</li>
+      <li><strong>不替代成员变更：</strong>临时故障和永久离开要分开处理；节点永久离开需要显式成员变更和数据迁移。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>源笔记的“虚拟节点挂了，另一个节点暂存”是 sloppy quorum 的表层描述。</strong>真正要让系统收敛，还需要 hint 的双重角色：它既是可用性补丁，也是一条最终要归还的数据；长期没有归还，anti-entropy 还要补上。Dynamo 不是在用临时副本冒充永久副本。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-membership" role="tabpanel" aria-labelledby="tab-membership" tabindex="0" hidden>
+    <h2>gossip：没有中央成员表</h2>
+    <p>Dynamo 的节点是对称的。没有 master 保存全部节点、token 和健康状态；每个节点维护一份成员视图，并周期性地与随机节点交换信息。节点加入、离开和故障状态像流言一样传播，最终让各节点对 ring 有一个接近一致的视图。</p>
+    <ul class="plain">
+      <li><strong>显式加入 / 离开：</strong>永久性成员变化由管理员显式操作触发；节点会拿到新的 token，并迁移相关 key range。</li>
+      <li><strong>临时不可达不等于离开：</strong>节点只是暂时联系不上时，不立即重新平衡数据；其他节点按 preference list 继续，必要时用 sloppy quorum / hint。</li>
+      <li><strong>故障检测是局部的：</strong>节点通过通信失败和 gossip 推断其他节点不可达；视图是最终一致的，不是全局同步的强一致成员表。</li>
+      <li><strong>不需要全局一致的故障视图：</strong>论文指出，早期设计曾用去中心化故障检测维护全局一致的失败状态，后来显式加入 / 离开和本地转发减少了对这个全局视图的依赖。</li>
+    </ul>
+
+    <h2>hash 信息存在哪里</h2>
+    <p>源笔记问“如果没有 leader，什么地方存储 hash 信息”，并提到 ZooKeeper 能存这类信息。Dynamo 的答案不是一个集中式服务器，而是每个节点自己的成员 / token 状态：节点知道 ring 上哪些 token 属于谁，知道 key 应该找哪些节点。成员信息通过 gossip 传播；客户端如果用 partition-aware 模式，也可以从一个节点下载当前 membership，然后自己计算 preference list。</p>
+    <div class="callout">
+      <p><strong>ZooKeeper 是一个可选的设计路线，但不是 Dynamo 的设计。</strong>把成员、token 或路由集中到 ZooKeeper，会增加一个协调依赖，并让系统在分区时需要额外考虑协调服务的可用性。Dynamo 的设计方向是去中心化、对称和节点本地决策；这篇 2007 论文也没有使用 ZooKeeper。今天的 DynamoDB 则用内部 metadata service / request router 和 control plane 做路由与故障处理，仍然不是让客户端查 ZooKeeper。</p>
+    </div>
+
+    <h2>客户端如何使用成员视图</h2>
+    <ul class="plain">
+      <li><strong>load balancer 模式：</strong>客户端不需要知道节点；随机节点收到请求后负责转发到 key 的 coordinator。</li>
+      <li><strong>客户端库模式：</strong>客户端定期从某个节点拉取 membership，计算 preference list，直接向目标节点发请求；它可能自己协调读。</li>
+      <li><strong>写限制：</strong>带 vector clock 的写通常要在 preference list 的节点上协调，因为 coordinator 需要更新自己的 counter；如果用物理时间戳作为版本，任何节点都可以协调写。</li>
+      <li><strong>当前服务的差别：</strong>今天的 DynamoDB 不把内部节点列表暴露给客户端；客户端只使用服务端点，由服务内部的路由层选择 partition leader / 副本。</li>
+    </ul>
+
+    <h2>gossip 与反熵不是同一层</h2>
+    <p>gossip 传播的是成员、token 和存活状态，属于控制面；anti-entropy 传播的是数据副本之间的差异，属于数据面。两者都可能“异步”“后台”“最终一致”，但目的不同：成员视图错了会让请求路由到错误节点，数据反熵错了会让某个副本长期停留在旧版本。Dynamo 把两者分开：gossip 维护 ring 和故障检测，Merkle tree 维护数据同步。</p>
+
+    <h2>这套成员机制的代价</h2>
+    <ul class="plain">
+      <li><strong>视图有滞后：</strong>成员信息是最终一致的，节点短时间可能对 ring 有不同理解；系统用转发和重试容忍，而不是等待全局同步。</li>
+      <li><strong>成员变化可能需要协调：</strong>永久离开或加入要迁移范围；论文讨论了不同 partition 策略下 metadata 大小和 load balance 的权衡。</li>
+      <li><strong>gossip 只是信息传播：</strong>它不提供共识或线性一致的成员变更；如果需要严格的成员变更顺序，必须另加协议。</li>
+      <li><strong>工程复杂度：</strong>去中心化减少了单点，但把成员、路由、失败检测和修复分散到每个节点，运维和调试都更难；这正是后来 DynamoDB 转向集中式 control plane 的背景之一。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-current" role="tabpanel" aria-labelledby="tab-current" tabindex="0" hidden>
+    <h2>今天的 DynamoDB：per-partition leader</h2>
+    <p>Amazon DynamoDB 于 2012 年作为托管服务推出；下面主要依据 2022 年 USENIX ATC 论文和当前 AWS 文档。它不是把 2007 年 Dynamo 原样包装成云服务：复制、成员管理和路由被重构成了以 leader 和 control plane 为中心的架构。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:21%"><col style="width:79%"></colgroup>
+        <thead>
+          <tr><th>部分</th><th>当前实现（公开资料）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>数据模型</td><td>table 是 item 的集合，item 是 attribute 的集合；主键由 partition key（或 partition + sort key）构成。partition key 进入内部 hash，sort key 决定同一 partition 内的位置。支持 secondary index、Streams、TTL 等。</td></tr>
+          <tr><td>分区</td><td>每个 partition 保存一段不重叠的 key range；通过拆分 / 合并和 adaptive capacity 处理容量与热点；请求路由器把请求送到对应 partition。</td></tr>
+          <tr><td>复制组</td><td>partition 有多个跨 AZ 的副本；论文中 replication group 使用 Multi-Paxos 选 leader 并达成共识。leader 周期性续租；副本故障时重新选举。</td></tr>
+          <tr><td>写路径</td><td>leader 接收写，生成 WAL record 并发给其他副本；leader 在足够 quorum 的副本把日志持久化后才向应用确认。</td></tr>
+          <tr><td>读路径</td><td>leader 提供强一致读；任意副本可以提供最终一致读。强一致读需要路由到 leader，最终一致读可以读到暂时落后的副本。</td></tr>
+          <tr><td>存储</td><td>论文描述副本同时维护 WAL 和 B-tree 数据；部分 log replica 只存 WAL，帮助提高 quorum 可用性。</td></tr>
+          <tr><td>控制面</td><td>autoadmin service、metadata service、request router 等微服务负责健康检查、替换坏副本、分区调整和路由。客户端不直接依赖节点成员表。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>官方文档说 DynamoDB 在 Region 内把数据复制到三个 Availability Zone。这里最重要的区别是“谁拥有顺序”：2007 Dynamo 没有单一 leader，靠 quorum + vector clock 处理并发；当前 DynamoDB 的 partition leader 通过 Multi-Paxos / lease 给写请求排序，因而可以提供强一致读和更可预测的冲突行为。</p>
+
+    <h2>当前的一致性契约</h2>
+    <ul class="plain">
+      <li><strong>最终一致是默认：</strong>表的读默认是 eventually consistent；读可能看不到刚完成的写，但重复读后应能看到新值。</li>
+      <li><strong>强一致读是选项：</strong>表和 LSI 支持 <code>ConsistentRead = true</code>，由 leader 读取；GSI 和 DynamoDB Streams 不支持强一致读。</li>
+      <li><strong>读已提交：</strong>当前文档说明 DynamoDB 提供 read-committed isolation，读取不会看到一项最终失败的写。读完之后，item 仍可能立即被其他写修改。</li>
+      <li><strong>单 item 原子性：</strong>单个 item 的更新是原子的；应用可以用 conditional write（条件写）在写入前检查版本或条件。</li>
+      <li><strong>多 item 事务：</strong>DynamoDB 提供 <code>TransactWriteItems</code> / <code>TransactGetItems</code>，跨 item / 跨表提供 ACID 事务；这不是 2007 论文支持的能力。</li>
+      <li><strong>当前没有 N / R / W 旋钮：</strong>副本数和写 quorum 由服务内部管理；用户可选择读一致性、容量模式、global table 一致性模式，而不是给每个实例配置 N、R、W。</li>
+    </ul>
+
+    <h2>Global tables：LWW 与 MRSC</h2>
+    <p>跨 Region 的 global table 与单 Region 的复制组不是同一个问题。当前文档区分两种模式：</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:43%"><col style="width:39%"></colgroup>
+        <thead>
+          <tr><th>模式</th><th>行为</th><th>冲突 / 一致性</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>MREC</td><td>多区域最终一致；一个 Region 的写异步复制到其他副本，通常很快但不保证延迟上界；是新建 global table 的默认模式</td><td>并发修改同一 item 时按内部时间戳 last writer wins；冲突解决作用于整个 item，而不是逐 attribute；本 Region 的强一致读只读本地版本</td></tr>
+          <tr><td>MRSC</td><td>2025 年 6 月推出的多区域强一致模式；写返回前同步复制到至少一个其他参与 Region；可以使用三个副本，或两个副本加一个 witness</td><td>任意副本的强一致读返回最新版本，承诺已确认写的 RPO 为 0；延迟和成本更高，且当前有功能限制</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>MREC 的 LWW 是“item 级”的，不是 vector clock 的逐分支合并，也不是客户端拿多个版本自己合并。因此，如果业务像 2007 年的购物车那样必须保留两个并发修改，不能直接依赖 MREC 的 LWW；需要在应用层用条件写 / 原子更新 / 单写者或其他业务规则，或者选择更强的模式并接受延迟和功能限制。</p>
+    <p>当前 MRSC 的功能支持范围也在变化：按 2026 年文档，它还要求正好三个参与 Region（三个副本，或两个副本加一个 witness），并且不支持 transactions、TTL 和 LSI。是否适合使用要看当前 Region 支持与业务对强一致、延迟、功能的取舍。</p>
+
+    <h2>哪些 2007 概念还在</h2>
+    <ul class="plain">
+      <li><strong>分片：</strong>DynamoDB 仍按 partition key 分发数据，并用分区拆分处理容量；但“环 / token / virtual node / preference list”的 2007 实现细节不是当前服务的公开契约。</li>
+      <li><strong>高可用：</strong>仍以多副本、跨 AZ 和自动恢复为核心；control plane 会自动替换不健康副本。</li>
+      <li><strong>最终一致：</strong>仍作为默认读模式存在；但服务提供强一致选项和 ACID 事务。</li>
+      <li><strong>读多写少 / 延迟：</strong>仍关注可预测延迟；论文描述了 99.9 百分位 SLA、admission control 和 bursting 等演进。</li>
+      <li><strong>冲突语义：</strong>单 Region 内由 leader 定序；跨 Region 的 MREC 用 LWW，MRSC 用强同步。Dynamo 的 vector clock 客户端合并不是现在 API 的行为。</li>
+    </ul>
+
+    <h2>不要把 2007 机制当作当前实现</h2>
+    <div class="callout">
+      <p><strong>今天的 DynamoDB 公开架构没有把可变的客户端节点列表、sloppy quorum、hinted handoff、Merkle tree 或 gossip 作为用户可依赖的语义。</strong>2022 论文描述的核心是：partition replicas、Multi-Paxos leader、leader lease、WAL quorum、leader strong read、eventual read from any replica，以及内部的 metadata / request router / autoadmin。不要因为两者同名，就把 Dynamo 论文的副本协议套到今天的服务上。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>时间线</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:15%"><col style="width:43%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>时间</th><th>事件</th><th>与本文的关系</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>2007</td><td>Amazon 发表 SOSP 论文《Dynamo: Amazon's Highly Available Key-value Store》</td><td>本页前 6 个 tab 的内容：无主复制、vector clock、sloppy quorum、hinted handoff、Merkle tree、gossip</td></tr>
+          <tr><td>2012</td><td>Amazon DynamoDB 作为托管服务推出</td><td>同一家族的商业服务；Dynamo 论文里的内部实现不等于其完整 API</td></tr>
+          <tr><td>2022</td><td>USENIX ATC 论文描述 DynamoDB 的当前架构</td><td>per-partition Multi-Paxos leader、WAL quorum、leader strong read / replica eventual read、B-tree + WAL</td></tr>
+          <tr><td>2025</td><td>global tables 引入 MRSC（多区域强一致）</td><td>跨 Region 提供强一致读和 RPO = 0 的已确认写；MREC 仍是默认的异步 LWW 模式</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这个时间线也解释了为什么同一个“DynamoDB”名下会看到互相矛盾的描述：2007 论文的“无主 / vector clock / client merge”和今天文档的“leader / 强一致读 / ACID”都真实存在，只是版本和系统形态不同。</p>
+
+    <h2>源笔记的两个“可调项”今天还在吗</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:25%"><col style="width:37%"><col style="width:38%"></colgroup>
+        <thead>
+          <tr><th>源笔记的建议</th><th>2007 Dynamo 的做法</th><th>当前 DynamoDB 的对应物</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>按业务设定版本合并逻辑</td><td>应用可自定义 semantic reconciliation；数据存储也可以选择 timestamp LWW</td><td>MREC 使用 item 级 LWW；MRSC 提供跨区域强一致；应用可用条件写、原子更新、事务或单写者来避免冲突</td></tr>
+          <tr><td>设定 N / R / W 以匹配 durability 和 availability</td><td>每个实例配置 N、R、W；可低至 W = 1 换取可用性</td><td>不暴露 N / R / W；用户配置读一致性、容量和 global table 模式，副本与写 quorum 由服务管理</td></tr>
+          <tr><td>客户端拿到节点列表自己合并</td><td>partition-aware client 库可以计算 preference list、协调读、合并版本</td><td>客户端只访问服务端点；没有内部节点列表或“返回多个分支的 vector clock”API</td></tr>
+          <tr><td>always writable</td><td>写优先，允许临时不一致和多个版本</td><td>仍是高可用服务，但受容量、限流、配额和 Region 健康状态影响；不是“任何写无条件成功”</td></tr>
+          <tr><td>不需要复杂 query / 事务</td><td>2007 论文的 Dynamo 是简单 KV；没有多 item ACID</td><td>今天支持 secondary index、Query / Scan、ACID 事务、Streams、TTL 等，数据模型比论文丰富</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>这些机制今天还值得学什么</h2>
+    <ul class="plain">
+      <li><strong>用一致哈希做动态分片：</strong>virtual node 展示了“节点能力不同、负载不同”时如何分散范围。</li>
+      <li><strong>用版本而不是 LWW 保留并发更新：</strong>vector clock 让系统可以检测“两个版本是不是兄弟”，把业务合并交给应用。</li>
+      <li><strong>为可用性接受弱一致：</strong>sloppy quorum 和 hinted handoff 明确展示了“写不拒绝”的代价：严格 quorum、及时收敛和简单读都要让步。</li>
+      <li><strong>用 anti-entropy 修复冷数据：</strong>Merkle tree 不是事务协议，而是找到副本差异、减少传输的后台工具。</li>
+      <li><strong>控制面与数据面分离：</strong>gossip 负责成员与路由信息，Merkle tree / read repair 负责数据副本；混在一起会让一致性论证变得难以理解。</li>
+    </ul>
+
+    <h2>这些机制的局限</h2>
+    <ul class="plain">
+      <li><strong>应用复杂度：</strong>多版本读取要求每个调用方理解合并规则；购物车可以并集，其他业务未必有容易定义的合并函数。</li>
+      <li><strong>vector clock 元数据会增长：</strong>节点越多，clock 越大；截断旧条目会牺牲祖先判断的准确性。</li>
+      <li><strong>删除和回收很麻烦：</strong>并发分支合并可能让删除项复活；应用需要 tombstone / 版本保留策略。</li>
+      <li><strong>quorum 不是线性一致：</strong>R + W &gt; N 不能替代共识；它只保证在静态、无冲突的读写集合上容易看到最近写，不能给跨客户端写入一个全序。</li>
+      <li><strong>运维很难：</strong>gossip 的最终一致视图、sloppy quorum 的弱边界、多版本和后台修复，都会增加调试成本。DynamoDB 后来把顺序、故障替换和路由集中到 leader 与 control plane，是有明确工程动机的。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>结论：</strong>2007 Dynamo 是“可用性优先、把冲突推到读路径”的经典设计；今天的 DynamoDB 是“managed service + leader-based consensus + 可选强一致 / 事务”的产品化架构。学习 Dynamo 论文能理解分区、版本、quorum、hinted handoff 和 anti-entropy；理解当前 DynamoDB 则必须从 2022 论文和 AWS 文档出发，不能把两者混在一起。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《DynamoDB》（有道云笔记 · 开源系统内核分布式）。原笔记的 2 张图按来源顺序保存为 <code>assets/dynamodb/01.png</code>–<code>02.png</code>：01 是 Dynamo 论文的 Table 1（五类技术与优点），02 是 Figure 3（vector clock 的版本演化）。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>论文：<a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf" target="_blank" rel="noopener">Dynamo: Amazon's Highly Available Key-value Store</a>（SOSP 2007，本页的 2007 设计来源）。</li>
+      <li>论文：<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service</a>（USENIX ATC 2022；Multi-Paxos、leader lease、WAL、B-tree、log replica）。</li>
+      <li>当前文档：<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html" target="_blank" rel="noopener">Read consistency</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/global-tables-mrec.html" target="_blank" rel="noopener">MREC</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/global-tables-mrsc.html" target="_blank" rel="noopener">MRSC</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transactions.html" target="_blank" rel="noopener">Transactions</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/disaster-recovery-resiliency.html" target="_blank" rel="noopener">Resilience and disaster recovery</a>（3 AZ）。</li>
+      <li>相关页面：<a href="../landscape.html#cassandra">分布式存储系统总览 · DDB / Cassandra</a>、<a href="../../fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

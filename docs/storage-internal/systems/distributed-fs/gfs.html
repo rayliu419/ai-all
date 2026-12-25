@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GFS：大文件、chunk 副本与宽松一致性 — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.fig.arch img { max-width: 760px; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>分布式文件系统</span>
+    </nav>
+    <h1>GFS：<span class="nw">大文件</span>、<span class="nw">chunk 副本</span>与<span class="nw">宽松一致性</span></h1>
+    <p class="lede">GFS（Google File System）面向 MapReduce 这类大文件批处理：文件以追加写和顺序读为主，机器故障和并发追加都是常态。它用一个 master 集中管理元数据，把数据读写交给 chunkserver；再用 primary 租约、chunk 版本和 checksum 处理并发、失效与损坏。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/391BE3E43CA74CBEBA9464EAE3289C5E/" target="_blank" rel="noopener"><span class="ref-title">GFS</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="GFS" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-layout" role="tab" aria-controls="panel-layout" aria-selected="false" tabindex="-1">架构与元数据</button>
+    <button type="button" class="tab" id="tab-write" role="tab" aria-controls="panel-write" aria-selected="false" tabindex="-1">写入流程</button>
+    <button type="button" class="tab" id="tab-consistency" role="tab" aria-controls="panel-consistency" aria-selected="false" tabindex="-1">一致性</button>
+    <button type="button" class="tab" id="tab-master" role="tab" aria-controls="panel-master" aria-selected="false" tabindex="-1">master 操作</button>
+    <button type="button" class="tab" id="tab-fault" role="tab" aria-controls="panel-fault" aria-selected="false" tabindex="-1">容错与恢复</button>
+    <button type="button" class="tab" id="tab-read" role="tab" aria-controls="panel-read" aria-selected="false" tabindex="-1">读路径与边界</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>前提：大文件、追加写和故障常态</h2>
+    <p>GFS 是 Google 在 2003 年 SOSP 论文中给出的分布式文件系统。它不是为小文件、低延迟随机读写或通用数据库事务设计的；它先看的是数据中心的批处理作业：文件很大、顺序读很多、追加写常见，机器和磁盘故障是常态。</p>
+    <ul class="plain">
+      <li><strong>故障是常态：</strong>系统建立在大量普通服务器和磁盘上，必须能检测、容忍和恢复故障。</li>
+      <li><strong>文件很大：</strong>文件通常按 GB 计。若沿用普通文件系统的小块，master 需要维护太多元数据。</li>
+      <li><strong>追加写、顺序读为主：</strong>随机写很少。文件写完以后多数时间是顺序读。多个客户端也可能同时追加。</li>
+      <li><strong>一致性可以放松：</strong>GFS 不追求完整 POSIX 语义；并发写和追加会出现 consistent 但 undefined，甚至 inconsistent 的区域。</li>
+    </ul>
+    <p>这四条是 GFS 的负载假设，不是“GFS 不支持随机写”的绝对能力声明。GFS 仍支持指定 offset 的普通 write，但它的优化目标是 64MB chunk 上的大块顺序 I/O 和批量处理。</p>
+
+    <div class="note">
+      <p><strong>名字边界：</strong>这里的 GFS 是 Google File System，不是 Linux 的 GFS2 集群文件系统。本页按 2003 年论文和来源笔记整理；Google 后来的 Colossus 是 GFS 的继任，元数据架构已经不同。</p>
+    </div>
+
+    <h2>架构：master 管元数据，chunkserver 管数据</h2>
+    <figure class="fig arch">
+      <a href="../../assets/gfs/01.png" target="_blank" rel="noopener"><img src="../../assets/gfs/01.png" alt="GFS 架构：client 向 GFS master 查询文件与 chunk 位置，然后与 GFS chunkserver 直接读写 chunk 数据；chunkserver 下面接本地 Linux 文件系统。" loading="lazy"></a>
+      <figcaption>GFS 架构：细箭头是控制消息，粗箭头是数据消息。client 从 master 取得元数据后直接访问 chunkserver，chunk 数据不经过 master。原图来自来源笔记。</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:15%"><col style="width:51%"><col style="width:34%"></colgroup>
+        <thead>
+          <tr><th>组件</th><th>做什么</th><th>不做什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>master</td><td>管理命名空间、访问控制、文件到 chunk 的映射、chunk 位置、租约和版本；通过心跳维护 chunkserver 状态</td><td>不保存 chunk 内容，也不转发 chunk 数据</td></tr>
+          <tr><td>chunkserver</td><td>把 chunk 存在本地 Linux 文件里，处理读写、checksum 和复制；按 master 指令删除或复制 chunk</td><td>不做全局命名空间决策，也不决定文件级的写顺序</td></tr>
+          <tr><td>client</td><td>向 master 查询元数据并缓存位置；直接访问 chunkserver；把写数据推到副本链</td><td>不缓存 chunk 数据，也不通过 master 传输 chunk 内容</td></tr>
+          <tr><td>chunk</td><td>文件切分单位，64MB；有全局 chunk handle 和版本；默认 3 副本</td><td>不是独立文件系统的 inode，不承载跨 chunk 的顺序</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>三条关键取舍</h2>
+    <ul class="plain">
+      <li><strong>元数据集中：</strong>master 给出命名空间和 chunk 位置的全局视图，简化了布局和租约决策；代价是 master 单点、元数据内存和吞吐上限。</li>
+      <li><strong>数据面绕开 master：</strong>client 与 chunkserver 直接换数据，master 只做元数据决策，不会成为数据带宽瓶颈。</li>
+      <li><strong>顺序交给 primary：</strong>master 把某个 chunk 的写租约给一个副本，该副本成为 primary；primary 给并发写定序，其他副本按同一顺序执行。</li>
+    </ul>
+    <p>这些取舍带来两个典型问题。第一，任何写都先要找到 primary，primary 故障或租约过期时会出现短暂的写暂停。第二，chunk 版本不是通用的 MVCC 版本，它用于识别漏掉操作的 stale 副本；文件数据本身也没有跨 chunk 的事务保证。</p>
+  </section>
+
+  <section class="panel" id="panel-layout" role="tabpanel" aria-labelledby="tab-layout" tabindex="0" hidden>
+    <h2>文件 → chunk → chunkserver</h2>
+    <p>GFS 的文件由 master 的统一命名空间管理，数据则切成一块块 64MB 的 chunk。</p>
+    <ol>
+      <li><strong>文件命名空间：</strong>每个文件有路径和文件级元数据；文件创建、删除、重命名由 master 串行化处理。</li>
+      <li><strong>切成 chunk：</strong>文件按固定大小的 chunk 编号；每个 chunk 有一个 64 位的全局 chunk handle，master 用它和版本标识这个 chunk。</li>
+      <li><strong>记录映射：</strong>master 保存文件名到 chunk 的有序映射，以及每个 chunk 当前在哪些 chunkserver 上。</li>
+      <li><strong>存成 chunkserver 本地文件：</strong>chunkserver 把 chunk 数据放在本地文件系统中，并用 checksum 记录数据完整性。</li>
+      <li><strong>客户端只缓存元数据：</strong>client 缓存文件到 chunk、chunk 所在位置的映射；client 不缓存 chunk 数据，chunkserver 主要依赖操作系统 page cache。</li>
+    </ol>
+
+    <h2>master 存哪些元数据</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:28%"><col style="width:39%"><col style="width:33%"></colgroup>
+        <thead>
+          <tr><th>元数据</th><th>存在哪里</th><th>是否持久化</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>命名空间、访问控制、文件到 chunk 的映射</td><td>master 内存；变更写入 operation log，并定期生成 checkpoint</td><td>是。master 重启后从 checkpoint 和后续 operation log 恢复</td></tr>
+          <tr><td>chunk 位置</td><td>master 内存中的“chunk → chunkserver”列表</td><td>否。启动和运行中通过 chunkserver 心跳重新收集，因为机器会随时加入、退出或宕机</td></tr>
+          <tr><td>primary 租约</td><td>master 中的租约状态；有期限</td><td>否。由 master 授予、续租和过期；primary 失效后重新分配</td></tr>
+          <tr><td>chunk 版本</td><td>master 在授予新租约时递增；副本用它检查自己是否漏掉操作</td><td>chunk 的版本随元数据管理，用来识别 stale 副本</td></tr>
+          <tr><td>chunk 内容</td><td>chunkserver 本地文件；多副本</td><td>是。具体持久性依赖 chunkserver 的本地文件系统和副本</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>chunk 位置不是持久元数据。</strong>master 知道“某个 chunk 现在可能在哪”，但不会把位置列表写到磁盘作为唯一真相。master 启动时向 chunkserver 询问，运行中依赖心跳更新；这样机器上下线后不需要手工维护位置表。</p>
+    </div>
+
+    <h2>operation log 与 checkpoint</h2>
+    <p>GFS 的 master 用 operation log 记录所有关键的元数据变更。它是元数据唯一的持久化来源；文件名、chunk 映射和版本等信息都通过它建立逻辑顺序。</p>
+    <ul class="plain">
+      <li><strong>写入顺序：</strong>元数据变更先记录到 operation log。master 只有在日志写入本地磁盘并复制到远程机器后，才对相应的元数据操作作出响应。</li>
+      <li><strong>逻辑时间基线：</strong>operation log 中记录的顺序为元数据操作、文件和 chunk 版本提供全局的先后关系。</li>
+      <li><strong>日志增长：</strong>operation log 太大时，master 把当前状态写成 checkpoint；checkpoint 通常是紧凑的数据结构，论文中采用 B-tree 形式。</li>
+      <li><strong>恢复：</strong>新 master 加载最近的 checkpoint，再重放其后的 operation log，恢复命名空间、映射和版本。</li>
+    </ul>
+    <p>这里的 log 是元数据日志，不是 chunk 数据日志。数据写由 chunkserver 处理，不经过 master 的 operation log；所以“写完才响应”要按元数据操作来理解，不能套到所有数据写入上。</p>
+
+    <h2>64MB chunk 的代价</h2>
+    <p>大 chunk 是 GFS 设计的核心选择之一。</p>
+    <ul class="plain">
+      <li><strong>好处：</strong>元数据条目少，master 能把这些元数据放在内存中；client 的请求次数和 chunkserver 的本地文件数量都更少。</li>
+      <li><strong>好处：</strong>大块顺序读可以充分利用网络和磁盘带宽，适合 GFS 的目标负载。</li>
+      <li><strong>代价：</strong>小文件会产生内部碎片，一个很小的文件也会占据一个 chunk 的容量。</li>
+      <li><strong>代价：</strong>小文件、随机读和低延迟访问不是 GFS 的强项，master 和 chunkserver 的元数据/控制开销不会被 chunk 变大消除。</li>
+    </ul>
+    <p>所以 GFS 的 64MB chunk 不是“越大越好”的通用结论，而是它对文件大小和访问模式的假设。它假定大部分文件足够大，MapReduce 作业可以顺序扫描。</p>
+  </section>
+
+  <section class="panel" id="panel-write" role="tabpanel" aria-labelledby="tab-write" tabindex="0" hidden>
+    <h2>先推数据，再发写请求</h2>
+    <p>GFS 的写入把数据流和控制流分开。client 先把数据推到 chunkserver 链上，再把一个只包含“要写哪些已缓冲数据块”的写请求发给 primary。由 primary 决定这一组写的顺序，secondary 按同一顺序执行。</p>
+    <ol>
+      <li><strong>取元数据：</strong>client 向 master 查询目标 chunk、当前 primary 和 secondary 的位置。master 把某个副本选为 primary，并授予租约。</li>
+      <li><strong>推数据：</strong>client 把数据沿着 chunkserver 链推送；每个 chunkserver 收到后先缓冲。此时它还没有收到 offset，不知道这些数据应该写到 chunk 的哪里。</li>
+      <li><strong>发写请求：</strong>client 把写请求发给 primary，请求中带上前面各个数据块的标识。</li>
+      <li><strong>primary 定序：</strong>如果多个 client 同时写同一 chunk，primary 把这些写排成一个顺序，按这个顺序应用到本地磁盘；它再把顺序和请求转发给 secondary。</li>
+      <li><strong>所有副本应用并确认：</strong>secondary 按 primary 指定的顺序应用，副本完成后逐级返回；primary 在全部副本确认后回复 client。失败时 client 重试。</li>
+    </ol>
+
+    <div class="note">
+      <p><strong>租约在 primary 手里，不在 client 手里。</strong>master 把某个 chunk 的写租约授予一个副本，使它成为 primary。client 只是从 master 得知“当前 primary 是谁”并向它发写请求；client 不持有租约，也不能自行决定写顺序。</p>
+    </div>
+
+    <p>租约示例性地有一个期限（GFS 论文中初始为 60 秒），primary 通过心跳向 master 续租。如果 primary 失效或租约过期，master 会把租约授予另一个副本，并递增 chunk 版本。收到写请求的副本必须持有当前租约，才能作为 primary 接受写。</p>
+
+    <h2>为什么数据不经过 master</h2>
+    <p>master 的职责是决定“数据在哪、谁是 primary、当前该用哪个版本”，而不是搬运数据。所有 chunk 内容从 client 到 chunkserver，再沿 chunkserver 链复制；master 只看到元数据和控制消息。</p>
+    <ul class="plain">
+      <li><strong>控制流：</strong>client → master 查询位置。client → primary 发写请求。primary → secondary 转发写请求和顺序。</li>
+      <li><strong>数据流：</strong>client → chunkserver 链推送数据。链的顺序可以按网络拓扑选择，目的是减少跨机架流量。</li>
+      <li><strong>master 负载：</strong>master 不因每个字节的数据而扩容；它主要承受元数据请求、租约和心跳。</li>
+    </ul>
+
+    <h2>一个 chunk 一个顺序，不是整个文件一个顺序</h2>
+    <p>primary 只对同一个 chunk 的 mutation 定序。不同 chunkserver 上的不同 chunk 可以并行写；GFS 不提供跨 chunk 的全局顺序，也没有文件级事务。</p>
+    <ul class="plain">
+      <li><strong>写入的粒度：</strong>每次 mutation 发生在一个 chunk 上；多个 client 可以同时写不同 chunk。</li>
+      <li><strong>副本的粒度：</strong>primary 把顺序转发给该 chunk 的其他副本；其他 chunk 的 primary 与它无关。</li>
+      <li><strong>故障的粒度：</strong>primary 失效时，master 只影响这个 chunk 的租约和后续写；master 不会等其他 chunk 或整个文件一起恢复。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>“数据沿副本链推送”不等于 chain replication。</strong>GFS 的写顺序权威是 primary 租约；数据链只是传输路径。不要把它和以 head/tail 同步复制定义一致性的 chain replication 混为一谈。</p>
+    </div>
+
+    <h2>租约、版本和 stale 副本</h2>
+    <p>chunk 版本在 master 授予或更新租约时递增。这个版本号不是业务数据的版本号，也不是 MVCC 的版本；它用来回答一个更具体的问题：这个 chunkserver 上的副本有没有漏掉某次 mutation。</p>
+    <ul class="plain">
+      <li><strong>正常副本：</strong>持有当前版本，按 primary 顺序应用 mutation。</li>
+      <li><strong>stale 副本：</strong>版本落后，通常意味着它错过了写操作或曾经失联；master 不应把新写的 primary 租约继续给它。</li>
+      <li><strong>checksum：</strong>版本和 checksum 处理的不是同一件事。版本用于检测“少做了操作”，checksum 用于检测“磁盘数据被损坏”。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-consistency" role="tabpanel" aria-labelledby="tab-consistency" tabindex="0" hidden>
+    <h2>GFS 的两个术语</h2>
+    <p>GFS 对 chunk 数据区域的状态有两个术语，宽松一致性主要发生在这里。</p>
+    <ul class="plain">
+      <li><strong>consistent：</strong>所有副本返回相同内容；客户端读哪个副本都一样。</li>
+      <li><strong>defined：</strong>区域是 consistent 的，而且从写操作可以确定它最终是什么。并发写可以让所有副本得到相同结果，但客户端无法判断是哪次写生效。</li>
+    </ul>
+    <p>文件命名空间的操作（create / delete / rename 等）由 master 串行化，属于另一层语义。下面讨论的是文件数据区域的 mutation。</p>
+
+    <h2>write 与 record append 的结果</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:21%"><col style="width:26%"><col style="width:26%"><col style="width:27%"></colgroup>
+        <thead>
+          <tr><th>mutation</th><th>无并发、成功</th><th>有并发、成功</th><th>失败</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>write</td><td>defined</td><td>consistent but undefined</td><td>inconsistent</td></tr>
+          <tr><td>record append</td><td>defined interspersed with inconsistent</td><td>defined interspersed with inconsistent</td><td>defined interspersed with inconsistent</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>record append 即使没有并发写、看起来成功，也不是“整个文件区域都 defined”。它承诺的是“这条记录至少被追加一次”，但失败的副本、重试和空洞会让文件中同时出现已定义的区域和不确定的区域。</p>
+
+    <p>因此，GFS 不保证所有副本在任何时刻都逐字节相同；它只按上面的 mutation 结果给出条件保证。副本暂时不同、旧版本未清理、record append 留下空洞，都属于它允许的状态。</p>
+
+    <h2>并发 write 为什么是 undefined</h2>
+    <p>假设两个客户端并发写同一个位置：client1 写 A，client2 写 B。primary 选择先 A 后 B，所有副本都先应用 A 再应用 B，因此所有副本最终都是 B。</p>
+    <ul class="plain">
+      <li>所有副本内容相同，所以区域是 consistent 的。</li>
+      <li>客户端无法仅凭自己的写和返回确定“最终是 B，而不是 A 或某种交错”，所以区域是 undefined 的。</li>
+    </ul>
+    <p>如果两个写都失败或某部分副本只成功了一部分，区域可能还没重试到一致，处于 inconsistent 状态。客户端需要按 GFS 的规则重试，并在读取时接受它可能只是“最终收敛”的中间态。</p>
+
+    <h2>record append 为什么可能重复和留洞</h2>
+    <p>record append 由 primary 选择一个 offset 原子地追加记录，客户端只提供记录内容。为了保证并发追加的可用性，GFS 采用至少一次语义。</p>
+    <ol>
+      <li>primary 在 offset1 追加 A，secondary1 成功，secondary2 没写成。</li>
+      <li>客户端重试。primary 在文件当前末尾 offset2 再追加一次 A，并通知所有副本。</li>
+      <li>secondary2 的 offset2 不是末尾，于是先补空洞，再写 offset2 的 A。</li>
+      <li>client 收到 offset2。这个 offset2 上的记录是 defined 的，但 offset1 在 secondary2 上是空洞，文件中出现了 defined 和 inconsistent 的交错。</li>
+    </ol>
+    <p>并发 append 还可能产生重复记录：primary 先排 B、再排 A，B 写失败后重试，B 可能在新的 offset 再出现一次。对 reader 来说，重复记录和空洞都是 record append 模型允许的结果。</p>
+
+    <div class="callout">
+      <p><strong>这不是恰好一次。</strong>GFS 的 record append 是至少一次。MapReduce 或其他应用不能假设“文件里每条记录只出现一次”；通常需要在记录里放唯一 ID、校验和或边界信息，读侧据此去重、过滤空洞。</p>
+    </div>
+
+    <p>GFS 的应用和文件系统一起承担一致性责任：文件系统告诉你区域是 defined、consistent but undefined 还是 inconsistent；应用决定能不能接受这种状态，以及怎么去重或校验。它不提供数据库式的跨 chunk 事务。</p>
+  </section>
+
+  <section class="panel" id="panel-master" role="tabpanel" aria-labelledby="tab-master" tabindex="0" hidden>
+    <h2>命名空间和路径锁</h2>
+    <p>master 的命名空间是一棵树。对 `/d1/d2/.../dn/leaf` 这样的路径做元数据操作时，master 需要在路径的目录前缀和叶子上获取相应的读写锁。</p>
+    <ul class="plain">
+      <li><strong>目录前缀：</strong>读取路径上的目录，防止在操作过程中父目录被删除或重命名。</li>
+      <li><strong>叶子：</strong>根据操作类型获取读锁或写锁；创建、删除、重命名等写操作需要独占的变更权。</li>
+      <li><strong>锁的范围：</strong>锁保护的是命名空间和元数据，不保护 chunk 内容，也不构成跨多个文件的事务。</li>
+    </ul>
+    <p>元数据操作的顺序由 operation log 和锁串行化；文件数据区域的顺序由 chunk primary 决定。两层分开，读者不能把文件数据一致性理解为整个文件系统事务。</p>
+
+    <h2>副本放置、创建和再平衡</h2>
+    <p>master 决定每个 chunk 放在哪些 chunkserver 上。选择位置时，它关注可用空间、机器负载、网络带宽利用率和机架/故障域分布。</p>
+    <ul class="plain">
+      <li><strong>创建：</strong>新文件或新 chunk 创建时，master 选择一组 chunkserver 并分配初始副本。</li>
+      <li><strong>复制：</strong>某副本失效或版本落后时，master 安排从有效副本复制到新的 chunkserver，恢复副本数。</li>
+      <li><strong>再平衡：</strong>当磁盘利用率、负载或故障域分布不均时，master 迁移 chunk；这类迁移是后台的元数据驱动工作。</li>
+      <li><strong>chunkserver 状态：</strong>心跳让 master 知道哪些 chunkserver 还活着、空间是否足够；位置列表正是靠它维护的。</li>
+    </ul>
+
+    <h2>垃圾回收</h2>
+    <p>GFS 删除文件时不会同步删除所有 chunk 文件，而是采用延迟回收。</p>
+    <ol>
+      <li>文件被删除时，master 先在元数据里标记，使它从正常命名空间中不可见。</li>
+      <li>master 在后台扫描 chunk 命名空间，找出没有文件元数据引用的孤儿 chunk。</li>
+      <li>master 删除这些 chunk 的元数据，再在心跳里指示 chunkserver 删除对应的本地 chunk 副本。</li>
+    </ol>
+    <p>这种方式把元数据删除和数据删除分成两步。它简化了 chunkserver 宕机又恢复时的处理，也给误删恢复留下了时间窗口；代价是空间回收不及时。</p>
+
+    <h2>stale 副本和版本</h2>
+    <p>master 用 chunk 版本判断某个副本是否错过了操作。租约授予或更新时，版本号变化；之后若 chunkserver 重启或从网络分区中回来，它手上的旧版本会暴露自己。</p>
+    <ul class="plain">
+      <li><strong>stale 副本：</strong>版本落后于当前版本，不能作为 primary，也不能被当作完整副本使用；master 会安排重新复制或删除。</li>
+      <li><strong>checksum：</strong>checksum 用于发现磁盘数据损坏；版本号用于发现逻辑上缺失的操作，两者不能互相替代。</li>
+      <li><strong>lease 过期：</strong>primary 必须在租约期内工作；过期后 master 可以给另一个副本新的租约。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>master 不做数据的主副本复制。</strong>它决定谁可以得到租约、什么时候可以写；具体的数据复制由 chunkserver 之间沿链完成。master 也不是 chunk 数据的缓存或中转站。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-fault" role="tabpanel" aria-labelledby="tab-fault" tabindex="0" hidden>
+    <h2>chunkserver 和磁盘故障</h2>
+    <p>GFS 的数据冗余首先靠 chunk 副本。每个 chunk 通常有多个副本，master 根据心跳发现失联或过载的 chunkserver，再把副本补到其他机器。</p>
+    <ul class="plain">
+      <li><strong>读取：</strong>client 从任意一个可用副本读；读到坏数据时，checksum 会暴露问题。</li>
+      <li><strong>复制：</strong>副本不足时，master 指定源副本和目标 chunkserver，生成新副本。</li>
+      <li><strong>再平衡：</strong>副本分布不均时，master 迁移 chunk，而不等待故障。</li>
+      <li><strong>故障域：</strong>副本放置会考虑机架等故障域，避免一组相关故障同时打掉所有副本。</li>
+    </ul>
+
+    <h2>数据完整性：64KB block 和 checksum</h2>
+    <p>chunkserver 不只是存“一个 chunk 的字节”，还把每个 chunk 划成多个 64KB 的数据块，每个数据块单独维护 checksum。按 GFS 论文的描述，每个 block 使用 32 位 checksum。</p>
+    <ul class="plain">
+      <li><strong>读时校验：</strong>chunkserver 在返回数据前校验 checksum；损坏的 block 不会被当成正常数据返回。</li>
+      <li><strong>副本切换：</strong>一个副本的 checksum 不匹配时，client 读另一个副本；master 可安排修复损坏副本。</li>
+      <li><strong>写入时维护：</strong>checksum 随数据写入更新；后台校验也能发现静默损坏。</li>
+    </ul>
+    <p>checksum 解决的是数据损坏，不是逻辑一致性。record append 的空洞或重复记录在字节层面可能是完整、checksum 正确的；应用仍要按 GFS 的语义去重和判断。</p>
+
+    <h2>master 故障与元数据恢复</h2>
+    <p>master 是元数据面的单点。它的元数据并非只存在于内存：operation log 和 checkpoint 可以恢复命名空间、映射和版本。</p>
+    <ul class="plain">
+      <li><strong>operation log 复制：</strong>master 把日志写到多个远程机器，并等待本地和远程日志落盘后才完成相应的元数据操作。</li>
+      <li><strong>checkpoint：</strong>定期把元数据状态写成 checkpoint，避免从最早的日志开始重放整个历史。</li>
+      <li><strong>重启：</strong>取最近的 checkpoint，重放之后的 operation log；chunk 位置从 chunkserver 心跳重新收集。</li>
+      <li><strong>shadow master：</strong>原版 GFS 用只读、可能稍落后的 shadow master 提供降级读；它不是可写的主副本，也不是自动 active-active 多主。</li>
+    </ul>
+    <p>所以“master 服务器的复制”更准确的说法是：operation log 复制、checkpoint 和只读 shadow master，而不是多个 master 同时接受写。原版 GFS 的写仍然只有一个 master；master 故障切换和恢复需要管理面上的处理，不能按 Raft 式自动选主来理解。</p>
+
+    <div class="note">
+      <p><strong>master 故障不等于 chunk 数据丢失。</strong>已经落在 chunkserver 上的 chunk 副本不会因为 master 进程失败而消失；master 重启后通过 checkpoint、日志和 chunkserver 心跳重建视图。但如果 master 的元数据恢复不完整，或某个 chunk 的所有副本都坏了，数据风险仍然存在。</p>
+    </div>
+
+    <h2>故障诊断</h2>
+    <ul class="plain">
+      <li><strong>心跳：</strong>master 与 chunkserver 之间持续同步活性和状态；失联的 chunkserver 不再参与新租约或复制目标。</li>
+      <li><strong>版本和 checksum：</strong>分别识别漏操作的旧副本和磁盘数据损坏。</li>
+      <li><strong>日志：</strong>operation log 记录元数据变更，是恢复和排错的顺序来源。</li>
+    </ul>
+    <p>GFS 的目标是“在常见故障下继续工作”，不是在任意故障下提供数据库级强一致。故障期间如果副本没有全部成功确认，写可能停在中间状态，读也可能看到不同副本的差异。</p>
+  </section>
+
+  <section class="panel" id="panel-read" role="tabpanel" aria-labelledby="tab-read" tabindex="0" hidden>
+    <h2>读路径</h2>
+    <ol>
+      <li><strong>查位置：</strong>client 向 master 查询文件对应的 chunk handle 和副本位置。</li>
+      <li><strong>缓存元数据：</strong>client 缓存文件到 chunk 的映射和 chunk 位置，减少重复访问 master。</li>
+      <li><strong>选副本：</strong>client 根据网络拓扑选最近的 chunkserver，直接把 chunk handle 和字节范围发给它。</li>
+      <li><strong>读数据：</strong>chunkserver 从本地文件或操作系统 page cache 读数据，校验 checksum 后返回。</li>
+    </ol>
+    <p>读不经过 primary 的写路径，也不需要 master 参与每个字节。master 如果发现 client 缓存的位置过期，会返回更新后的位置；chunk 数据本身由 chunkserver 提供。</p>
+    <p>如果文件区域已经 consistent，读任意副本结果相同；如果写失败后区域处于 inconsistent，不同副本可能读到不同内容。GFS 没有在 get 时提供一个“恢复成强一致”的事务操作。</p>
+
+    <h2>小文件与随机访问</h2>
+    <p>GFS 的 64MB chunk 和“主要文件很大”的假设，使它在小文件和小随机读上不占优势。</p>
+    <ul class="plain">
+      <li><strong>小文件浪费：</strong>一个很小的文件也可能占用一个 chunk 的容量。</li>
+      <li><strong>随机写：</strong>指定 offset 的 write 是支持的，但也需要 primary 定序；GFS 不提供跨 chunk 的文件事务。</li>
+      <li><strong>随机读：</strong>chunkserver 上的 OS cache 和 client 的读策略可能帮助重复读，但 GFS 没有跨请求的全局“小 IO 合并后再顺序读”调度器；把它的随机访问处理类比成 Linux 的 I/O 调度层会高估这一点。</li>
+    </ul>
+    <p>如果数据主要是大量小文件、低延迟随机访问，GFS 不是最合适的模型；GFS 的目标更接近批处理作业对大文件的顺序扫描和追加。</p>
+
+    <h2>GFS 后面的演变</h2>
+    <p>Google 后来用 Colossus 替代 GFS。Colossus 的元数据不再只由一个 master 集中管理，而是引入分布式的元数据服务，以满足更大的文件系统和元数据规模。HDFS 也受 GFS 影响，但 NameNode、DataNode、块大小、pipeline 和 HA 的实现并不相同；对照见 <a href="hdfs.html">HDFS 专页</a>。</p>
+    <p>因此，这篇页面适合用来理解“单 master + chunk 副本 + 主副本排序”的经典 GFS 模型，不应把单 master 直接等同于今天所有 Google 文件系统的实现。</p>
+
+    <p>横向位置可回看 <a href="../landscape.html#gfs">分布式存储系统总览的 GFS tab</a>；复制和一致性的通用模型见 <a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《GFS》（有道云笔记 · 开源系统内核分布式）。原笔记的 1 张图保存为 <code>assets/gfs/01.png</code>；页面按原图内容放在架构节。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>论文：<a href="https://research.google/pubs/the-google-file-system/" target="_blank" rel="noopener">The Google File System</a>（SOSP 2003）。</li>
+      <li>后续系统：<a href="https://cloud.google.com/blog/products/storage-data-transfer/a-peek-behind-colossus-googles-file-system" target="_blank" rel="noopener">A peek behind Colossus, Google's file system</a>。</li>
+      <li>相关页面：<a href="../landscape.html#gfs">分布式存储系统总览 · GFS</a>、<a href="../standalone/mysql.html">MySQL / InnoDB</a>、<a href="../../fundamentals/standalone/storage.html">单机存储</a>、<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>
