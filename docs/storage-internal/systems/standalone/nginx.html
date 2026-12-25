@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nginx：事件驱动的单机 HTTP 服务器内核 — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../vendor/prism/prism.css">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+.fig.tiny img { max-width: 300px; }
+.fig.map img { max-width: 820px; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>延伸 · 单机服务内核</span>
+    </nav>
+    <h1>Nginx：<span class="nw">事件驱动的</span> <span class="nw">单机</span> <span class="nw">HTTP 服务器内核</span></h1>
+    <p class="lede">Nginx 不是存储引擎。这篇作为第 3 层单机系统案例的延伸，按源码走读顺序，梳理 master / worker、事件循环、模块初始化、配置上下文、内存池和 HTTP phase。它和存储引擎面对同一个单机约束：用有限的进程、线程和内存，处理远超它们数量的连接。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBb694a4e5aa4cedf1bc06ae21f55928ec/note/FDB8880B0439428399AB197BD8C3E985/" target="_blank" rel="noopener"><span class="ref-title">nginx</span><span class="ref-meta">有道云笔记 · 开源系统内核单机</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Nginx" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-boot" role="tab" aria-controls="panel-boot" aria-selected="false" tabindex="-1">启动与配置</button>
+    <button type="button" class="tab" id="tab-modules" role="tab" aria-controls="panel-modules" aria-selected="false" tabindex="-1">模块系统</button>
+    <button type="button" class="tab" id="tab-memory" role="tab" aria-controls="panel-memory" aria-selected="false" tabindex="-1">内存与共享内存</button>
+    <button type="button" class="tab" id="tab-process" role="tab" aria-controls="panel-process" aria-selected="false" tabindex="-1">进程与事件循环</button>
+    <button type="button" class="tab" id="tab-http" role="tab" aria-controls="panel-http" aria-selected="false" tabindex="-1">HTTP 请求与 phase</button>
+    <button type="button" class="tab" id="tab-signals" role="tab" aria-controls="panel-signals" aria-selected="false" tabindex="-1">信号：重启与升级</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>Nginx 解决什么问题</h2>
+    <p>Nginx 是一个事件驱动的 HTTP 服务器和反向代理。它的核心不是「每个连接创建一条执行路径」，而是固定数量的 worker 进程，每个 worker 跑一个事件循环，在连接可读或可写时执行对应的回调。网络连接的生命周期被拆成事件，处理连接不需要为每条连接准备一个进程或线程。</p>
+
+    <h3>为什么不是每连接一个进程或线程</h3>
+    <ul class="plain">
+      <li><strong>创建成本：</strong>进程有地址空间，线程有栈和调度开销。连接数量越大，每连接创建一个执行单元越不划算。</li>
+      <li><strong>等待成本：</strong>大多数连接在等待网络数据，并不需要 CPU。让执行单元阻塞在 recv 上，会浪费调度资源。</li>
+      <li><strong>事件循环：</strong>socket 设为非阻塞，事件模块在连接就绪时通知 worker，worker 只对就绪的连接执行回调。一个 worker 可以轮流服务很多连接。</li>
+      <li><strong>没有每连接线程：</strong>worker 不会在发现某个 socket 可读后临时分配线程。事件回调由当前 worker 的循环依次执行，线程池只用于把部分阻塞操作搬离事件循环。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>事件驱动不等于所有 I/O 都非阻塞。</strong>Nginx 的网络 socket 是非阻塞的，但文件 I/O 仍可能阻塞 worker。配置了异步文件 I/O 和线程池后，部分文件操作可以移交给辅助线程，否则磁盘慢 I/O 会拖住该 worker 正在服务的其他连接。</p>
+    </div>
+
+    <div class="note">
+      <p><strong>Apache 对比的边界：</strong>Apache 的 prefork 模型是每连接一个进程。现代 Apache 还有 worker 和 event 等 MPM，event MPM 也会事件驱动地处理 keep-alive 连接。Nginx 的优势应从 worker 进程模型、单线程事件循环、配置与模块系统这些具体机制理解，不能概括成「Apache 每条连接都永久占用一个进程」。</p>
+    </div>
+
+    <p>事件驱动模型能支撑上万级的并发连接，但这不是固定上限。实际连接数取决于 <code>worker_processes</code>、<code>worker_connections</code>、文件描述符上限、内存和每个连接使用的缓冲区。</p>
+
+    <h2>跨平台抽象</h2>
+    <p>Nginx 的核心代码大量使用 <code>ngx_</code> 前缀，平台相关实现放在 <code>src/os/unix/</code> 和 <code>src/os/win32/</code>。公共代码调用同名接口，Unix 和 Windows 各自用宏、函数或函数表实现它，这样主流程不必到处写平台分支。源码里的 <code>ngx_open_file</code> 就是一个例子。</p>
+
+<pre><code class="language-c">/* src/os/unix/ngx_files.h */
+#define ngx_open_file(name, mode, create, access)                            \
+    open((const char *) name, mode|create, access)
+
+/* src/os/win32/ngx_files.h */
+ngx_fd_t ngx_open_file(u_char *name, u_long mode, u_long create, u_long access);</code></pre>
+
+    <p>网络抽象也采用类似方式。<code>ngx_os_io</code> 保存 <code>recv</code>、<code>send</code>、<code>recv_chain</code> 等函数指针，连接对象里保存当前使用的 <code>recv</code> / <code>send</code> 回调。事件后端则通过 <code>ngx_event_actions</code> 操作表切换 epoll、kqueue、select、poll 等实现。</p>
+
+    <h2>几个组成部分</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:78%"></colgroup>
+        <thead>
+          <tr><th>部分</th><th>职责</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>master</td><td>解析配置、打开监听 socket、fork 和管理 worker / cache 进程，处理信号。master 本身不处理 HTTP 请求。</td></tr>
+          <tr><td>worker</td><td>运行事件循环，accept 新连接，读取和解析 HTTP，执行 content handler，把响应经过 filter 链写出。</td></tr>
+          <tr><td>cache manager / loader</td><td>配置了 proxy cache 时才会出现。manager 负责淘汰过期缓存文件，loader 负责把已有缓存索引加载进共享内存。</td></tr>
+          <tr><td>共享内存</td><td>跨 worker 的共享区域，用来放限流计数、SSL session cache、proxy cache 的 keys zone、upstream zone 等数据。</td></tr>
+          <tr><td>channel</td><td>master 与子进程之间的 socketpair 控制通道，用于发送 quit / terminate / reopen 命令和广播 channel 信息。</td></tr>
+          <tr><td>事件模块</td><td>epoll、kqueue、select、poll、IOCP 等具体后端。编译时决定可用集合，运行时由 event 模块配置选择。</td></tr>
+          <tr><td>模块与配置系统</td><td>用 <code>ngx_module_t</code> 描述模块，用 <code>ngx_conf_t</code> 解析指令，把配置写进不同层级、不同类型的 context。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>一条请求怎么走</h2>
+    <ol>
+      <li><strong>启动：</strong>master 读取配置、建立监听 socket、初始化模块，再 fork worker。</li>
+      <li><strong>accept：</strong>某个 worker 监听 socket 可读，accept 出新连接，进入 HTTP connection 的初始化流程。</li>
+      <li><strong>解析请求：</strong>读请求行和请求头，设置当前连接的 read / write handler，然后开始执行 HTTP phase 引擎。</li>
+      <li><strong>选择处理方式：</strong>location 配置决定由静态文件模块、proxy、fastcgi 等 content handler 处理，必要时由 upstream 选择一个后端。</li>
+      <li><strong>写回响应：</strong>content handler 生成响应头和响应体，输出经过 filter 链，最后写到 socket。</li>
+      <li><strong>收尾：</strong>请求引用计数归零后释放 request pool。如果连接可以 keep-alive，worker 继续等同一连接上的下一个请求。</li>
+    </ol>
+
+    <h2>源码地图</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:34%"><col style="width:66%"></colgroup>
+        <thead>
+          <tr><th>源码位置</th><th>看什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>src/core/nginx.c</code></td><td><code>main</code>、启动参数、初始 pool、<code>ngx_add_inherited_sockets</code>、master / single process 分流。</td></tr>
+          <tr><td><code>src/core/ngx_cycle.c</code></td><td><code>ngx_init_cycle</code>、配置解析、共享内存、监听 socket、旧 cycle 资源释放。</td></tr>
+          <tr><td><code>src/core/ngx_module.c</code></td><td>模块 index、<code>ngx_cycle_modules</code>、<code>ngx_init_modules</code>。</td></tr>
+          <tr><td><code>src/core/ngx_conf_file.c</code></td><td><code>ngx_conf_parse</code>、<code>ngx_conf_read_token</code>、<code>ngx_conf_handler</code>。</td></tr>
+          <tr><td><code>src/core/ngx_palloc.c</code></td><td>内存池、large allocation、cleanup 链表。</td></tr>
+          <tr><td><code>src/os/unix/ngx_process.c</code></td><td><code>ngx_spawn_process</code>、<code>ngx_processes</code>、socketpair channel。</td></tr>
+          <tr><td><code>src/os/unix/ngx_process_cycle.c</code></td><td>master / worker / cache manager 的循环、worker 初始化、channel 命令。</td></tr>
+          <tr><td><code>src/event/ngx_event.c</code></td><td><code>ngx_event_process_init</code>、<code>ngx_process_events_and_timers</code>、定时器和 posted 队列。</td></tr>
+          <tr><td><code>src/http/ngx_http.c</code></td><td>HTTP 模块初始化、<code>ngx_http_add_listening</code>、phase 引擎初始化。</td></tr>
+          <tr><td><code>src/http/ngx_http_request.c</code></td><td>连接初始化、请求行 / 请求头解析、<code>ngx_http_process_request</code>、请求收尾。</td></tr>
+          <tr><td><code>src/http/ngx_http_core_module.c</code></td><td>phase checker、<code>ngx_http_core_run_phases</code>、location 与 content handler。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>系统全景</h2>
+    <p>末尾的全景导图覆盖 HTTP、模块、配置、内存、事件驱动模型、日志和进程等分支。先读正文，再回看这张图，更容易把各部分对上源码位置。</p>
+    <figure class="fig map">
+      <a href="../../assets/nginx/01.png" target="_blank" rel="noopener"><img src="../../assets/nginx/01.png" alt="Nginx 全景导图：以 nginx 为中心，分支包括 HTTP、Modules、Configuration、File、Misc、Mail、Memory、Event driven model、Log、String 和 Data Structures。"></a>
+      <figcaption>原《nginx》的 Nginx 项目全景导图。图很长，可点开原图查看细节。</figcaption>
+    </figure>
+  </section>
+
+  <section class="panel" id="panel-boot" role="tabpanel" aria-labelledby="tab-boot" tabindex="0" hidden>
+    <h2>从 main 开始</h2>
+    <p>入口在 <code>src/core/nginx.c</code> 的 <code>main</code>。下面按启动顺序列出关键步骤，省略了错误处理和平台初始化里的部分调用。</p>
+    <ol>
+      <li><strong><code>ngx_get_options</code>：</strong>解析命令行参数，设置前缀、配置文件、测试配置、发送信号等全局开关。</li>
+      <li><strong><code>ngx_time_init</code>：</strong>初始化 Nginx 缓存的时间。worker 不需要每次读时间都调用系统调用。</li>
+      <li><strong><code>ngx_log_init</code>：</strong>建立错误日志和 stderr 输出。</li>
+      <li><strong><code>ngx_create_pool</code>：</strong>为初始 cycle 创建 pool。这里传的是 1024 字节，完整 cycle pool 会在 <code>ngx_init_cycle</code> 中按 <code>NGX_CYCLE_POOL_SIZE</code> 创建。</li>
+      <li><strong>进程和平台初始化：</strong><code>ngx_process_options</code>、<code>ngx_os_init</code>、CRC32 表初始化、slab 页大小初始化等。</li>
+      <li><strong><code>ngx_add_inherited_sockets</code>：</strong>读取环境变量 <code>NGINX</code> 中的 inherited socket 列表。它主要服务于二进制热升级。</li>
+      <li><strong><code>ngx_preinit_modules</code> 和 <code>ngx_init_cycle</code>：</strong>先给模块填全局 index，再构造新的 cycle，解析配置、准备共享内存和监听 socket。</li>
+      <li><strong>决定运行方式：</strong>测试配置时退出；否则根据配置选择 single process 或 master process，安装信号处理并写 pid 文件。</li>
+    </ol>
+
+    <div class="callout">
+      <p><code>ngx_init_cycle</code> 是启动和 reload 共用的入口。首次启动时它的 <code>old_cycle</code> 是 <code>init_cycle</code>；reload 时 <code>old_cycle</code> 是当前正在工作的 cycle，所以它能复用监听 socket、共享内存和配置路径。</p>
+    </div>
+
+    <h2>inherited sockets 从哪里来</h2>
+    <p><code>ngx_add_inherited_sockets</code> 只有在热升级时会遇到。旧 master 用 <code>USR2</code> 启动新二进制，把监听 socket 的文件描述符通过 <code>NGINX</code> 环境变量交给新 master，新 master 用这些 fd 恢复监听，而不是重新 bind。拿到 fd 以后，它调用 <code>ngx_set_inherited_sockets</code>，通过 <code>getsockname</code> 等补全 sockaddr、socklen、addr_text 和协议族信息。</p>
+    <ul class="plain">
+      <li><strong>普通启动：</strong><code>cycle-&gt;listening</code> 来自配置解析。HTTP 的 <code>listen</code> 指令会走到 <code>ngx_http_add_listening</code>，创建对应的 listening 对象。</li>
+      <li><strong>配置 reload：</strong>新 cycle 会比较新的 listening 列表和旧 cycle，地址、端口等匹配时复用旧 fd，不匹配时再打开或关闭。</li>
+      <li><strong>二进制热升级：</strong>新 master 从 <code>NGINX</code> 环境变量拿到旧 master 的 fd，配置解析后再把 fd 和配置地址对应起来。</li>
+    </ul>
+    <p>所以「<code>ngx_add_inherited_sockets</code> 没有拿到元素」并不表示 <code>cycle-&gt;listening</code> 会为空。普通启动和 reload 的监听项来自配置或旧 cycle。</p>
+
+    <h2><code>ngx_init_cycle</code> 做的事</h2>
+    <ol>
+      <li>创建新的 cycle pool，复制旧 cycle 中需要保留的路径、文件句柄容量和共享内存列表。</li>
+      <li>初始化模块列表，给 core 模块调用 <code>create_conf</code>。</li>
+      <li>调用 <code>ngx_conf_parse</code> 解析 <code>nginx.conf</code>，进入 http、server、location 等块时切换对应的 conf context。</li>
+      <li>对 core 模块调用 <code>init_conf</code>。</li>
+      <li>准备共享内存 zone，匹配旧的共享内存或分配新的 mmap 区域。</li>
+      <li>处理监听 socket：复用旧 fd 或创建新 socket，然后 <code>ngx_open_listening_sockets</code> 和 <code>ngx_configure_listening_sockets</code>。</li>
+      <li>调用 <code>ngx_init_modules</code>，执行实现了 <code>init_module</code> 的模块。</li>
+      <li>提交新的 cycle，释放旧 cycle 不再需要的监听 socket、共享内存和文件句柄。</li>
+    </ol>
+
+    <h2>backlog、bind 和 setsockopt</h2>
+    <p><code>ngx_open_listening_sockets</code> 会调用 socket、setsockopt、bind、listen 等系统调用，并把 fd 存进 <code>ls-&gt;fd</code>。如果配置了 <code>reuseport</code>，或者有继承的 fd，它走对应的分支。<code>ngx_configure_listening_sockets</code> 再设置发送 / 接收缓冲区、<code>SO_REUSEADDR</code>、<code>TCP_DEFER_ACCEPT</code>、accept filter 等监听相关选项。</p>
+    <p>worker 从这些已经打开的监听 socket 上 accept，不是每个 worker 都重新 bind 一次。多个 worker 共享同一个监听 fd，accept 的分配由操作系统和 Nginx 的 accept 策略共同完成。</p>
+
+    <h2>模块的 init_module 在哪里被调用</h2>
+    <p><code>ngx_init_modules</code> 遍历 <code>cycle-&gt;modules</code>，对实现了 <code>init_module</code> 的模块调用该钩子。事件模块的 <code>ngx_event_core_module</code> 是其中的典型例子。worker 阶段的 <code>init_process</code> 则在 <code>ngx_worker_process_init</code> 中调用，两者不在同一个阶段。</p>
+
+    <div class="note">
+      <p>reload 时如果新配置解析失败，<code>ngx_init_cycle</code> 返回空，master 会保留旧的 cycle。旧 worker 继续工作，不会因为一次错误的 reload 直接失去服务。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-modules" role="tabpanel" aria-labelledby="tab-modules" tabindex="0" hidden>
+    <h2>模块列表是编译产物</h2>
+    <p>编译 Nginx 后，源码目录下的 <code>objs/ngx_modules.c</code> 会生成模块数组。静态模块的全局对象通过 <code>extern</code> 声明，再按顺序放进 <code>ngx_modules[]</code>，同时生成 <code>ngx_module_names[]</code>。这个顺序会影响模块的 index 和初始化顺序。</p>
+    <p>动态模块不进入静态数组。它被编译成共享库，在配置里通过 <code>load_module</code> 加载，再由 <code>ngx_add_module</code> 加入当前 cycle 的模块列表。</p>
+
+    <h2><code>ngx_module_t</code></h2>
+    <p>每个模块都是一个 <code>ngx_module_t</code> 全局对象。它同时描述了模块的上下文、指令表、模块类型和生命周期钩子。</p>
+<pre><code class="language-c">struct ngx_module_s {
+    ngx_uint_t            ctx_index;
+    ngx_uint_t            index;
+
+    char                 *name;
+
+    ngx_uint_t            spare0;
+    ngx_uint_t            spare1;
+
+    ngx_uint_t            version;
+    const char           *signature;
+
+    void                 *ctx;
+    ngx_command_t        *commands;
+    ngx_uint_t            type;
+
+    ngx_int_t           (*init_master)(ngx_log_t *log);
+
+    ngx_int_t           (*init_module)(ngx_cycle_t *cycle);
+
+    ngx_int_t           (*init_process)(ngx_cycle_t *cycle);
+    ngx_int_t           (*init_thread)(ngx_cycle_t *cycle);
+    void                (*exit_thread)(ngx_cycle_t *cycle);
+    void                (*exit_process)(ngx_cycle_t *cycle);
+
+    void                (*exit_master)(ngx_cycle_t *cycle);
+
+    uintptr_t             spare_hook0;
+    uintptr_t             spare_hook1;
+    uintptr_t             spare_hook2;
+    uintptr_t             spare_hook3;
+    uintptr_t             spare_hook4;
+    uintptr_t             spare_hook5;
+    uintptr_t             spare_hook6;
+    uintptr_t             spare_hook7;
+};</code></pre>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:26%"><col style="width:74%"></colgroup>
+        <thead>
+          <tr><th>钩子</th><th>调用点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>init_module</code></td><td><code>ngx_init_modules</code> 遍历 cycle 的模块后调用。</td></tr>
+          <tr><td><code>init_process</code></td><td>worker 和 single process 初始化时遍历模块调用。</td></tr>
+          <tr><td><code>exit_process</code></td><td>worker / single process 退出时调用。</td></tr>
+          <tr><td><code>exit_master</code></td><td>master 退出时调用。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>模块类型</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:30%"><col style="width:52%"></colgroup>
+        <thead>
+          <tr><th>类型</th><th>常量</th><th>例子 / 作用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>CORE</td><td><code>NGX_CORE_MODULE</code></td><td>主配置、进程、内存等核心能力，例如 <code>ngx_core_module</code>。</td></tr>
+          <tr><td>CONF</td><td><code>NGX_CONF_MODULE</code></td><td>配置文件解析本身，<code>ngx_conf_module</code>。</td></tr>
+          <tr><td>EVNT</td><td><code>NGX_EVENT_MODULE</code></td><td>epoll、kqueue、poll、select 等事件后端。</td></tr>
+          <tr><td>HTTP</td><td><code>NGX_HTTP_MODULE</code></td><td>HTTP core、静态文件、proxy、fastcgi、gzip、rewrite 等模块。</td></tr>
+          <tr><td>MAIL</td><td><code>NGX_MAIL_MODULE</code></td><td>邮件代理相关模块。</td></tr>
+          <tr><td>STREAM</td><td><code>NGX_STREAM_MODULE</code></td><td>TCP / UDP 四层代理相关模块，Nginx 1.9.0 之后加入。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>当前源码有六类模块，模块类型决定它挂在哪一套配置数组和初始化流程里。</p>
+
+    <h2>静态初始化和动态初始化</h2>
+    <p>模块的静态初始化是编译期完成的。模块定义使用 <code>NGX_MODULE_V1</code> 和 <code>NGX_MODULE_V1_PADDING</code> 宏，把 <code>ctx_index</code>、<code>index</code>、名称、版本、签名和钩子字段填进去。当前源码把两个 index 的初值设成 <code>NGX_MODULE_UNSET_INDEX</code>，也就是 <code>(ngx_uint_t) -1</code>。</p>
+    <ul class="plain">
+      <li><strong>全局 index：</strong><code>ngx_preinit_modules</code> 按 <code>ngx_modules[]</code> 的顺序写入，后续用 <code>module.index</code> 访问 core 配置数组。</li>
+      <li><strong>类型内 index：</strong>HTTP、EVENT、MAIL、STREAM 等模块在自己的块初始化时，由 <code>ngx_count_modules</code> 按类型重新编号，写进 <code>ctx_index</code>。</li>
+      <li><strong>模块上下文：</strong>core、event、http 等模块类型各有自己的 ctx 结构，里面放着 <code>create_conf</code>、<code>init_conf</code>、<code>postconfiguration</code> 等回调。</li>
+    </ul>
+    <p>因此，同一份模块定义里 <code>index</code> 和 <code>ctx_index</code> 回答的是两个不同的问题。前者是它在全部模块里的位置，后者是它在某一类模块的配置数组里的位置。</p>
+
+    <h2>配置上下文 <code>conf_ctx</code></h2>
+    <p><code>cycle-&gt;conf_ctx</code> 看起来只是一个 <code>void **</code>，但其实是一个按模块索引的配置表。核心模块的槽位通常直接指向一个结构体。HTTP 模块的槽位指向 <code>ngx_http_conf_ctx_t</code>，而它内部又分出 <code>main_conf</code>、<code>srv_conf</code>、<code>loc_conf</code> 三套按 HTTP 模块 <code>ctx_index</code> 索引的数组。</p>
+    <p>于是配置就有了层级。core 配置、event 配置、HTTP main 配置、server 级配置和 location 级配置分别存放在不同维度，解析器进入哪个上下文，就把指令交给对应模块的 set 回调。</p>
+
+    <pre><code class="language-nginx">worker_processes  1;
+
+events {
+    worker_connections  1024;
+}
+
+http {
+    server {
+        listen       80;
+        server_name  example.com;
+
+        location / {
+            root   /usr/share/nginx/html;
+            index  index.html;
+        }
+    }
+}</code></pre>
+
+    <ul class="plain">
+      <li><code>worker_processes</code> 在最外层，写入 core 模块的配置。</li>
+      <li><code>worker_connections</code> 在 <code>events</code> 块里，写入事件模块的配置。</li>
+      <li><code>listen</code> 在 <code>server</code> 块里，和 HTTP 监听、server 选择相关。</li>
+      <li><code>root</code> 和 <code>index</code> 在 <code>location</code> 块里，进入 HTTP location 配置。</li>
+    </ul>
+
+    <h2>配置解析的两段动作</h2>
+    <p><code>ngx_conf_parse</code> 反复调用 <code>ngx_conf_read_token</code> 读取下一个 token，再调用 <code>ngx_conf_handler</code> 处理它。<code>ngx_conf_read_token</code> 负责处理空格、引号、花括号和分号，<code>ngx_conf_handler</code> 根据当前模块类型和指令名找到 <code>ngx_command_t</code>，最后执行它的 <code>set</code> 回调。</p>
+    <p>配置里的 <code>http</code>、<code>server</code>、<code>location</code> 是块级指令。处理块时，解析器把 <code>cf-&gt;ctx</code> 切到新建的上下文，再递归解析块内内容。退出块后恢复原上下文。这是为什么同一套 <code>ngx_conf_parse</code> 可以同时解析多层配置。</p>
+
+    <h2>HTTP 模块的 preconfiguration / postconfiguration</h2>
+    <p>HTTP 模块在自己的 <code>ngx_http_module_t</code> 上下文里提供多种钩子。<code>preconfiguration</code> 在 <code>create_main_conf</code> / <code>create_srv_conf</code> / <code>create_loc_conf</code> 之后、解析 <code>http</code> 块之前运行。<code>postconfiguration</code> 在 <code>http</code> 块解析、server 配置合并和 location 树建立之后运行，用来把 handler 注册到 HTTP 的 phase 数组。典型做法是在 <code>postconfiguration</code> 中调用 <code>ngx_array_push</code>，把 handler 加进 <code>cmcf-&gt;phases[某个 phase].handlers</code>。</p>
+    <p>当所有 HTTP 模块都完成注册以后，<code>ngx_http_init_phase_handlers</code> 把 <code>phases[].handlers</code> 压平成 <code>phase_engine.handlers</code>，供每个请求执行。具体结构在 HTTP 请求 tab 展开。</p>
+  </section>
+
+  <section class="panel" id="panel-memory" role="tabpanel" aria-labelledby="tab-memory" tabindex="0" hidden>
+    <h2>为什么需要内存池</h2>
+    <p>Nginx 处理的是大量短生命周期对象：一个连接里有缓冲区、请求结构、header 列表和各类模块数据。很多对象会在请求结束或连接关闭时一起失效。为每个对象单独 malloc / free 会增加分配器开销和遗漏释放的风险，所以 Nginx 用 pool 按生命周期批量管理。</p>
+
+    <h2><code>ngx_pool_t</code> 的结构</h2>
+<pre><code class="language-c">typedef struct {
+    u_char               *last;
+    u_char               *end;
+    ngx_pool_t           *next;
+    ngx_uint_t            failed;
+} ngx_pool_data_t;
+
+typedef struct ngx_pool_s {
+    ngx_pool_data_t       d;
+    size_t                max;
+    ngx_pool_t           *current;
+    ngx_chain_t          *chain;
+    ngx_pool_large_t     *large;
+    ngx_pool_cleanup_t   *cleanup;
+    ngx_log_t            *log;
+} ngx_pool_t;
+
+typedef struct ngx_pool_large_s {
+    ngx_pool_large_t     *next;
+    void                 *alloc;
+} ngx_pool_large_t;
+
+typedef struct ngx_pool_cleanup_s {
+    ngx_pool_cleanup_pt   handler;
+    void                 *data;
+    ngx_pool_cleanup_t   *next;
+} ngx_pool_cleanup_t;</code></pre>
+
+    <p>一个 pool 由若干块组成。第一块的开头是 <code>ngx_pool_t</code>，后面是可用数据区。后续块的开头只放 <code>ngx_pool_data_t</code>，再往后是数据区。<code>d.last</code> 指向当前块里下一个可分配位置，<code>d.end</code> 指向块尾，<code>d.next</code> 串起下一块。</p>
+    <ul class="plain">
+      <li><code>max</code> 是走普通池内分配的大小区间上限，超过它就走 large allocation。</li>
+      <li><code>current</code> 指向当前优先尝试的块。新建池块时会递增旧块的 <code>failed</code> 计数，累计到阈值后 <code>current</code> 后移，所以它不一定等于最新分配出来的块。</li>
+      <li><code>large</code> 指向由单独 malloc 的大块内存描述链表。</li>
+      <li><code>cleanup</code> 指向清理回调链表，在 pool 销毁前执行。</li>
+      <li><code>chain</code> 可供输出 buffer 链复用，减少频繁创建 <code>ngx_chain_t</code>。</li>
+    </ul>
+
+    <figure class="fig narrow">
+      <img src="../../assets/nginx/02.png" alt="Nginx 内存池结构图：ngx_pool_t 头部包含 ngx_pool_data_t d、max、current、large、cleanup 等字段，后面是数据区；下方是多个池块和 ngx_pool_large_t 链表。">
+      <figcaption>原图中的内存池结构。小块在 pool 块里顺序切分，大块由 <code>ngx_pool_large_t</code> 链表单独记录，cleanup 负责文件和资源清理。</figcaption>
+    </figure>
+
+    <h2>小对象和 large allocation</h2>
+    <p><code>ngx_palloc</code> 先看请求大小是否不超过 <code>pool-&gt;max</code>。不超过时从池块里分配，需要对齐时用 <code>NGX_ALIGNMENT</code> 对齐；超过时走 <code>ngx_palloc_large</code>，用 <code>ngx_alloc</code> 单独申请，再把指针记录到 <code>large</code> 链表。</p>
+    <div class="note">
+      <p><strong>对齐的细节：</strong><code>NGX_POOL_ALIGNMENT</code> 是 16，池块本身按它对齐。池内每个小对象的对齐粒度是 <code>NGX_ALIGNMENT</code>，其定义是 <code>sizeof(uintptr_t)</code>，在常见 64 位平台上是 8 字节。不要把「池块按 16 字节对齐」和「每个小对象都按 16 字节对齐」混为一谈。</p>
+    </div>
+
+    <p><code>ngx_palloc</code> 会对齐返回地址，<code>ngx_pnalloc</code> 返回按字节紧排的地址，适合字符串和字节缓冲区。<code>ngx_pcalloc</code> 在分配后清零。<code>ngx_pmemalign</code> 可以按指定对齐分配。<code>ngx_pfree</code> 只能释放通过 large 链表分配的大块，小块不会单独归还。</p>
+
+    <h2>cleanup 与销毁顺序</h2>
+    <p><code>ngx_destroy_pool</code> 先遍历 <code>cleanup</code> 链表执行 handler，再释放 large 链表的每个大块，最后遍历所有 pool 块并释放它们。文件句柄、临时文件、打开的资源都通过 cleanup 注册；内存本身不需要逐个 free。</p>
+    <p>这解释了为什么 Nginx 的代码里经常能直接把文件、buffer 和事件对象挂在 pool 上。请求结束或 cycle 退出时，释放动作集中在一处，生命周期由 pool 统一管理。</p>
+
+    <h2>三种常见生命周期</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:26%"><col style="width:74%"></colgroup>
+        <thead>
+          <tr><th>pool</th><th>随什么释放</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>cycle pool</td><td>核心配置、模块上下文、监听 socket 描述、共享内存描述。reload 时旧 cycle 释放。</td></tr>
+          <tr><td>connection pool</td><td>连接对象、连接级缓冲区和事件对象。连接关闭时释放。</td></tr>
+          <tr><td>request pool</td><td>请求结构、请求头、URI 解析结果和 content handler 的对象。请求结束时释放。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>共享内存不是 pool</h2>
+    <p>pool 是进程私有的，某个 worker 的 pool 分配不会自动让其他 worker 看见。需要跨进程共享的数据要走共享内存 zone。模块调用 <code>ngx_shared_memory_add</code> 注册 zone，<code>ngx_init_cycle</code> 在配置完成以后统一分配。</p>
+    <ul class="plain">
+      <li><strong>分配：</strong>Unix 上通常用 <code>mmap</code> 的匿名共享映射，必要时走 <code>/dev/zero</code> 或 SysV shared memory。</li>
+      <li><strong>映射时机：</strong>master 在 fork 之前建立映射，worker 继承同一段内存。</li>
+      <li><strong>分配器：</strong>zone 初始化为 <code>ngx_slab_pool_t</code>，用 slab allocator 管理页和小块，并用互斥量或原子操作协调多个 worker。</li>
+      <li><strong>reload：</strong>新 cycle 按 name、tag 和 size 匹配旧 zone，匹配时复用映射并调用模块的 init 回调。</li>
+    </ul>
+    <p>常见的用法包括 <code>limit_req_zone</code> 的限流计数、<code>limit_conn_zone</code> 的连接计数、SSL session cache、<code>proxy_cache_path</code> 的 keys zone 和 upstream 的 zone。这些都需要跨 worker 可见的共享状态。</p>
+  </section>
+
+  <section class="panel" id="panel-process" role="tabpanel" aria-labelledby="tab-process" tabindex="0" hidden>
+    <h2>master 和 worker 的分工</h2>
+    <p>master 不处理请求，它负责控制面：读配置、建立监听 socket、fork 子进程、处理信号、收集子进程退出状态。worker 负责数据面：事件循环、accept、读取请求、生成响应。worker 异常退出后 master 会按配置重新拉起它。</p>
+    <p>master 启动 worker 时还会启动 cache manager 和 cache loader。它们只在配置了 cache path 时出现，都是独立的子进程。cache loader 负责加载缓存索引，cache manager 负责清理过期缓存。</p>
+
+    <h2>fork 一个 worker</h2>
+    <p><code>ngx_spawn_process</code> 在 <code>ngx_processes</code> 全局数组里找一个空槽，创建 socketpair，设置好非阻塞和 close-on-exec，然后 fork。子进程执行传入的函数，worker 分支进入 <code>ngx_worker_process_cycle</code>。父进程记录子进程的 pid、函数、参数和 channel。</p>
+    <p>子进程 fork 后继承了父进程当时已经打开的 socketpair。worker 初始化时关闭与自己无关的那一半，只保留自己的读端和其他 worker 的写端。这样每个 worker 都能向其他 worker 发送控制命令。</p>
+
+<pre><code class="language-c">for (n = 0; n &lt; ngx_last_process; n++) {
+    if (ngx_processes[n].pid == -1) {
+        continue;
+    }
+
+    if (n == ngx_process_slot) {
+        continue;
+    }
+
+    if (ngx_processes[n].channel[1] == -1) {
+        continue;
+    }
+
+    if (close(ngx_processes[n].channel[1]) == -1) {
+        ngx_log_error(NGX_LOG_ALERT, cycle-&gt;log, ngx_errno,
+                      "close() channel failed");
+    }
+}
+
+if (close(ngx_processes[ngx_process_slot].channel[0]) == -1) {
+    ngx_log_error(NGX_LOG_ALERT, cycle-&gt;log, ngx_errno,
+                  "close() channel failed");
+}</code></pre>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:30%"><col style="width:70%"></colgroup>
+        <thead>
+          <tr><th>fd</th><th>worker 处理方式</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>自己的 <code>channel[1]</code></td><td>保留，并注册读事件，接收 master 或其他 worker 发来的控制命令。</td></tr>
+          <tr><td>自己的 <code>channel[0]</code></td><td>关闭，不向自己发消息。</td></tr>
+          <tr><td>其他 worker 的 <code>channel[1]</code></td><td>关闭，不接收发给其他 worker 的消息。</td></tr>
+          <tr><td>其他 worker 的 <code>channel[0]</code></td><td>保留，用于向其他 worker 写控制命令。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>新 worker 创建后，master 调用 <code>ngx_pass_open_channel</code>，把新 worker 的 pid、slot 和 <code>channel[0]</code> 广播给已经存在的 worker。之前创建的 worker 不需要重新 fork，也能补上这只新的写端。channel 还会传递 quit、terminate、reopen 和 close channel 等命令。</p>
+
+    <h2>worker 初始化</h2>
+    <p><code>ngx_worker_process_cycle</code> 先调用 <code>ngx_worker_process_init</code>。这里会设置 uid / gid、资源限制、CPU affinity、环境变量，遍历模块调用 <code>init_process</code>；随后关闭无关 channel，再调用 <code>ngx_add_channel_event</code> 注册 channel 的读事件。</p>
+    <p>事件模块也是在这里完成初始化的。编译时决定有哪些 event 模块，运行时选中的那个模块在 <code>init_process</code> 路径上调用自己的 <code>actions.init</code>。epoll 的初始化函数会把 <code>ngx_event_actions</code> 指向 epoll 的操作表。</p>
+
+<pre><code class="language-c">module = cycle-&gt;modules[m]-&gt;ctx;
+
+if (module-&gt;actions.init(cycle, ngx_timer_resolution) != NGX_OK) {
+    exit(2);
+}
+
+/* epoll 的 init 里完成赋值 */
+ngx_event_actions = ngx_epoll_module_ctx.actions;
+
+/* 头文件里的固定接口别名 */
+#define ngx_add_event  ngx_event_actions.add</code></pre>
+
+    <h2>事件循环</h2>
+    <p><code>ngx_worker_process_cycle</code> 的主体是一个无限循环：检查是否有信号导致的退出、重新打开日志等动作，然后调用 <code>ngx_process_events_and_timers</code>。这个函数把事件等待、accept 队列、定时器到期和 posted 事件串成一轮。</p>
+
+<pre><code class="language-c">(void) ngx_process_events(cycle, timer, flags);
+
+ngx_event_process_posted(cycle, &amp;ngx_posted_accept_events);
+
+if (ngx_accept_mutex_held) {
+    ngx_shmtx_unlock(&amp;ngx_accept_mutex);
+}
+
+ngx_event_expire_timers();
+ngx_event_process_posted(cycle, &amp;ngx_posted_events);</code></pre>
+
+    <ul class="plain">
+      <li><strong>等待事件：</strong><code>ngx_process_events</code> 由事件模块实现，底层是 epoll_wait、kqueue 或 select / poll 的封装。</li>
+      <li><strong>accept 队列：</strong>监听 socket 的事件可能先进入 <code>ngx_posted_accept_events</code>，由 worker 在释放 accept mutex 前处理。</li>
+      <li><strong>定时器：</strong><code>ngx_event_expire_timers</code> 处理超时的读、写和 keepalive 定时器。</li>
+      <li><strong>posted 事件：</strong><code>ngx_posted_events</code> 保存被推迟执行的普通连接事件，避免在事件等待回调里递归过深。</li>
+      <li><strong>accept 互斥：</strong>多个 worker 共享监听 fd 时可以启用 accept mutex，让 worker 轮流持有锁来 accept。配置了 reuseport 时由内核分配连接，不再依赖这把锁。</li>
+    </ul>
+
+    <h2>从 accept 到 HTTP 连接</h2>
+    <p>监听 socket 的读事件 handler 是 <code>ngx_event_accept</code>。它 accept 新连接，设置 <code>c-&gt;recv = ngx_recv</code>、<code>c-&gt;send = ngx_send</code>，这两个包装再用 <code>ngx_io</code>（事件初始化时赋成 <code>ngx_os_io</code>）转到平台实现；随后调用 listening 对象的 <code>ls-&gt;handler(c)</code>。HTTP 场景里，这个 handler 是 <code>ngx_http_init_connection</code>，它在 <code>ngx_http_add_listening</code> 建立监听时被赋值。</p>
+    <p><code>ngx_http_init_connection</code> 会分配 HTTP connection 结构，设置读 handler 为 <code>ngx_http_init_request</code>，写 handler 先设为 <code>ngx_http_empty_handler</code>。真正的请求对象要等连接上出现第一段数据、再进入 <code>ngx_http_init_request</code> 时才创建。</p>
+
+    <div class="callout">
+      <p>监听 socket 注册到事件后端的时机在 <code>ngx_event_process_init</code>：它遍历 <code>cycle-&gt;listening</code>，把每个监听对象的读事件 handler 设为 <code>ngx_event_accept</code>。启用 accept mutex 时，事件注册会推迟到 worker 拿到锁之后。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-http" role="tabpanel" aria-labelledby="tab-http" tabindex="0" hidden>
+    <h2>HTTP 报文</h2>
+    <p>HTTP 请求由请求行、请求头和请求体组成。请求行由方法、URI、HTTP 版本构成，头部每一行是 <code>Name: value</code>，请求体可以没有，也可以通过 Content-Length 或 chunked 编码传输。URI 的完整形式是 <code>协议://主机:端口/路径</code>；请求行里通常只写路径和查询串，主机部分由 <code>Host</code> 头补上。例如：</p>
+
+<pre><code>GET /index.php HTTP/1.1
+Host: 10.10.65.26:8090
+User-Agent: Mozilla/5.0
+Connection: keep-alive
+
+[request body]</code></pre>
+
+    <p>Nginx 解析请求头完成时，并不一定已经把请求体读完。它先确定虚拟服务器和 location，后续由 content handler 决定是否读请求体、读多少以及是否落盘。这样，鉴权和访问控制可以在读取大请求体之前就直接拒绝请求。</p>
+
+    <h2>从连接初始化到请求对象</h2>
+    <figure class="fig narrow">
+      <img src="../../assets/nginx/03.png" alt="Nginx HTTP 请求流程图：client connect 后进入 ngx_event_accept、ngx_http_init_connection、ngx_http_init_request、请求行和请求头解析，再到 ngx_http_process_request、ngx_http_handler 和 ngx_http_core_run_phases。">
+      <figcaption>原《nginx》的 HTTP 请求流程图。图里的 <code>ngx_http_init_connection</code> 是连接级初始化，<code>ngx_http_init_request</code> 才是请求级初始化。</figcaption>
+    </figure>
+
+    <ol>
+      <li><strong><code>ngx_http_init_request</code>：</strong>为当前请求分配 <code>ngx_http_request_t</code> 和 request pool，保存连接信息，设置 <code>rev-&gt;handler = ngx_http_process_request_line</code>，并立即开始读请求行。</li>
+      <li><strong><code>ngx_http_process_request_line</code>：</strong>调用 <code>ngx_http_read_request_header</code> 读取数据，调用 <code>ngx_http_parse_request_line</code> 解析请求行。</li>
+      <li><strong>读不完整时：</strong>如果 socket 返回 NGX_AGAIN，调用 <code>ngx_handle_read_event</code> 保持对读事件的关注，等下次可读再进来。此时读事件的 handler 已经是 <code>ngx_http_process_request_line</code>，不是 <code>ngx_http_init_request</code>。</li>
+      <li><strong>协议版本：</strong>HTTP/0.9 请求行没有后续头部，解析完请求行就可以进入 <code>ngx_http_process_request</code>。HTTP/1.0 及以上会把读 handler 改成 <code>ngx_http_process_request_headers</code>。</li>
+      <li><strong><code>ngx_http_process_request_headers</code>：</strong>读取并解析头部字段，处理 Host、Content-Length、Transfer-Encoding、Connection 等语义。头部完整后调用 <code>ngx_http_process_request</code>。</li>
+      <li><strong><code>ngx_http_process_request</code>：</strong>把连接的读写 handler 都设为 <code>ngx_http_request_handler</code>，设置 <code>r-&gt;read_event_handler = ngx_http_block_reading</code>，然后调用 <code>ngx_http_handler</code>。</li>
+    </ol>
+
+    <p><code>ngx_http_process_request</code> 设置 <code>ngx_http_block_reading</code>，意思是请求头已经读完，后续读事件不要无条件地继续读 body。需要 body 的模块会显式调用读 body 的接口，并在读到数据后继续推进请求。这个设计让「先解析 header、再做鉴权和路由、最后按需读 body」成为可能。</p>
+
+    <h2>请求入口和 phase 引擎</h2>
+    <p><code>ngx_http_handler</code> 先根据 <code>Connection</code> 头决定是否 keepalive，再把 <code>r-&gt;phase_handler</code> 设为 0，写事件 handler 设为 <code>ngx_http_core_run_phases</code>，然后立刻执行 phase 引擎。主请求从第一个 phase 开始；内部重定向或子请求会从 server rewrite 入口重新进入。</p>
+
+<pre><code class="language-c">r-&gt;write_event_handler = ngx_http_core_run_phases;
+ngx_http_core_run_phases(r);
+
+/* ngx_http_core_run_phases 的核心循环 */
+while (ph[r-&gt;phase_handler].checker) {
+    rc = ph[r-&gt;phase_handler].checker(r, &amp;ph[r-&gt;phase_handler]);
+
+    if (rc == NGX_OK) {
+        return;
+    }
+}</code></pre>
+
+    <p>HTTP 有 11 个 phase。当前枚举中，早期版本里的 <code>NGX_HTTP_TRY_FILES_PHASE</code> 已经改为 <code>NGX_HTTP_PRECONTENT_PHASE</code>。</p>
+
+<pre><code class="language-c">typedef enum {
+    NGX_HTTP_POST_READ_PHASE = 0,
+
+    NGX_HTTP_SERVER_REWRITE_PHASE,
+
+    NGX_HTTP_FIND_CONFIG_PHASE,
+    NGX_HTTP_REWRITE_PHASE,
+    NGX_HTTP_POST_REWRITE_PHASE,
+
+    NGX_HTTP_PREACCESS_PHASE,
+
+    NGX_HTTP_ACCESS_PHASE,
+    NGX_HTTP_POST_ACCESS_PHASE,
+
+    NGX_HTTP_PRECONTENT_PHASE,
+
+    NGX_HTTP_CONTENT_PHASE,
+
+    NGX_HTTP_LOG_PHASE
+} ngx_http_phases;</code></pre>
+
+    <figure class="fig tiny">
+      <img src="../../assets/nginx/04.png" alt="原图中的 ngx_http_phases 枚举截图，列出 11 个 phase，其中包含早期名称 NGX_HTTP_TRY_FILES_PHASE。">
+      <figcaption>原笔记里的 phase 枚举截图，图中使用的是早期的 <code>NGX_HTTP_TRY_FILES_PHASE</code> 名称。</figcaption>
+    </figure>
+
+    <h2>phase、checker 和 handler</h2>
+    <p>每个 phase 有一个 handler 数组，放在 <code>ngx_http_core_main_conf_t</code> 的 <code>phases</code> 成员里。模块在 <code>postconfiguration</code> 时把自己的 handler 加到某个 phase。请求真正执行时，Nginx 不再直接遍历这些分组的数组，而是使用一张压平后的 <code>phase_engine.handlers</code> 数组。</p>
+
+<pre><code class="language-c">struct ngx_http_phase_handler_s {
+    ngx_http_phase_handler_pt  checker;
+    ngx_http_handler_pt        handler;
+    ngx_uint_t                 next;
+};</code></pre>
+
+    <ul class="plain">
+      <li><strong>checker：</strong>同一 phase 的多个 handler 共用同一个 checker，checker 决定如何调用 handler、如何处理返回值、下一步跳到哪里。</li>
+      <li><strong>handler：</strong>模块注册的业务处理函数。</li>
+      <li><strong>next：</strong>下一处要执行的 handler 的数组下标。大多数情况下是下一个 phase 的第一项，特殊 phase 会把它指回 rewrite 相关的检查点。</li>
+      <li><strong>r-&gt;phase_handler：</strong>当前请求在整个 <code>phase_engine.handlers</code> 里的下标。</li>
+    </ul>
+
+    <p>模块通过 <code>postconfiguration</code> 注册 handler，然后由 <code>ngx_http_init_phase_handlers</code> 统一压平。注册阶段和压平阶段分开，模块不需要自己安排全局执行顺序。</p>
+
+<pre><code class="language-c">if (module-&gt;postconfiguration) {
+    if (module-&gt;postconfiguration(cf) != NGX_OK) {
+        return NGX_CONF_ERROR;
+    }
+}</code></pre>
+
+    <p>以 <code>ngx_http_core_generic_phase</code> 为例：handler 返回 <code>NGX_OK</code> 时跳到 <code>ph-&gt;next</code>，返回 <code>NGX_DECLINED</code> 时继续当前 phase 的下一个 handler，返回 <code>NGX_AGAIN</code> 或 <code>NGX_DONE</code> 时先回到事件循环。返回 HTTP 错误码或 <code>NGX_ERROR</code> 时进入请求收尾流程。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:36%"><col style="width:34%"><col style="width:30%"></colgroup>
+        <thead>
+          <tr><th>phase</th><th>checker</th><th>主要作用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>NGX_HTTP_POST_READ_PHASE</code></td><td><code>ngx_http_core_generic_phase</code></td><td>读入请求行和请求头之后的早期处理。</td></tr>
+          <tr><td><code>NGX_HTTP_SERVER_REWRITE_PHASE</code></td><td><code>ngx_http_core_rewrite_phase</code></td><td>server 级别的 rewrite。</td></tr>
+          <tr><td><code>NGX_HTTP_FIND_CONFIG_PHASE</code></td><td><code>ngx_http_core_find_config_phase</code></td><td>按 URI 选 location。</td></tr>
+          <tr><td><code>NGX_HTTP_REWRITE_PHASE</code></td><td><code>ngx_http_core_rewrite_phase</code></td><td>location 级别的 rewrite。</td></tr>
+          <tr><td><code>NGX_HTTP_POST_REWRITE_PHASE</code></td><td><code>ngx_http_core_post_rewrite_phase</code></td><td>处理 rewrite 结果，URI 变化时跳回查找 location。</td></tr>
+          <tr><td><code>NGX_HTTP_PREACCESS_PHASE</code></td><td><code>ngx_http_core_generic_phase</code></td><td>访问控制之前的通用处理。</td></tr>
+          <tr><td><code>NGX_HTTP_ACCESS_PHASE</code></td><td><code>ngx_http_core_access_phase</code></td><td>allow / deny、认证等访问控制。</td></tr>
+          <tr><td><code>NGX_HTTP_POST_ACCESS_PHASE</code></td><td><code>ngx_http_core_post_access_phase</code></td><td>汇总 access 阶段的结果。</td></tr>
+          <tr><td><code>NGX_HTTP_PRECONTENT_PHASE</code></td><td><code>ngx_http_core_generic_phase</code></td><td>content 之前的尝试，比如 <code>try_files</code>。</td></tr>
+          <tr><td><code>NGX_HTTP_CONTENT_PHASE</code></td><td><code>ngx_http_core_content_phase</code></td><td>执行静态文件、proxy 等 content handler。</td></tr>
+          <tr><td><code>NGX_HTTP_LOG_PHASE</code></td><td><code>ngx_http_core_generic_phase</code></td><td>写 access log 等请求结束动作。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p><code>try_files</code> 模块注册在 <code>NGX_HTTP_PRECONTENT_PHASE</code>，由 <code>ngx_http_core_generic_phase</code> 驱动。</p>
+
+    <h2>content handler 和 filter 链</h2>
+    <p>location 配置可以指定 content handler。请求执行到 <code>NGX_HTTP_CONTENT_PHASE</code> 时，<code>ngx_http_core_content_phase</code> 会根据 <code>r-&gt;content_handler</code> 或 location 的 handler 执行对应的模块。静态文件模块读文件发送响应，proxy / fastcgi 模块连接 upstream 并把响应转回客户端。</p>
+    <p>content handler 通常做四件事：获取 location 配置、生成响应、发送响应头、发送响应体。发送头部会调用 header filter 链，发送体部会调用 body filter 链。过滤器接收请求和 <code>ngx_chain_t</code>，可以修改、压缩、分块或丢弃 buffer，再把结果交给下一个过滤器。</p>
+    <p>一个典型路径是：客户端请求进入 location，proxy 选择一个 upstream，upstream 返回 buffer 链，响应依次经过 gzip、sub_filter、chunked、write 等 filter，最终由 write filter 写进 socket。</p>
+
+    <h2>subrequest 与 posted request</h2>
+    <p>子请求由 <code>ngx_http_subrequest</code> 创建。它复用主请求的连接和 request pool，有自己的 <code>ngx_http_request_t</code>，共享主请求的 <code>headers_in</code>、变量和同一个 server 的 main / srv 配置。普通子请求的 location 会按子请求 URI 重新选择，<code>CLONE</code> 标志可以继承父请求的 location 和 phase 位置。子请求的输出通过主请求的 postponed 链接入主请求的响应流程，最终仍然走同一套 filter 链。</p>
+    <p><code>ngx_http_run_posted_requests</code> 在连接处理过程中检查主请求的 <code>posted_requests</code> 链表，依次执行被 post 的请求。这样可以把嵌套执行改成队列式执行，避免在栈上无限递归。</p>
+  </section>
+
+  <section class="panel" id="panel-signals" role="tabpanel" aria-labelledby="tab-signals" tabindex="0" hidden>
+    <h2>信号是 master 的控制面</h2>
+    <p>Nginx 把大部分生命周期操作暴露成信号。master 的信号处理函数主要设置标志，SIGCHLD 还会触发回收子进程；真正的动作在 master 的主循环里完成。worker 进程也有自己的信号标志，在事件循环里检查并执行优雅退出、快速退出或重新打开日志。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:82%"></colgroup>
+        <thead>
+          <tr><th>信号</th><th>作用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>HUP</code></td><td>重新读取配置，启动新的 worker，旧 worker 优雅退出。master 的 pid 不变。</td></tr>
+          <tr><td><code>USR2</code></td><td>热升级二进制。旧 master 启动新 master，新旧版本可以同时工作。</td></tr>
+          <tr><td><code>WINCH</code></td><td>优雅关闭 worker 进程。旧 worker 停止接受新连接，处理完当前请求后退出。</td></tr>
+          <tr><td><code>QUIT</code></td><td>优雅关闭 master 和它的 worker。</td></tr>
+          <tr><td><code>USR1</code></td><td>重新打开日志文件，常用于日志轮转。</td></tr>
+          <tr><td><code>TERM</code> / <code>INT</code></td><td>快速关闭，worker 立即退出。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>也可以用 <code>nginx -s reload</code>、<code>nginx -s quit</code>、<code>nginx -s reopen</code> 这些命令，它们本质上也是向 pid 文件里的 master 发送对应信号。</p>
+
+    <h2>热重启：HUP</h2>
+    <p>修改配置后用 <code>HUP</code> 让 master 重新加载。master 调用 <code>ngx_init_cycle</code> 解析新配置。解析成功后，master 启动新的 worker，再向旧 worker 发送 <code>QUIT</code>，旧 worker 停止接受新连接，处理完当前请求后退出。</p>
+    <ul class="plain">
+      <li>如果新配置解析失败，master 保留旧 cycle，旧 worker 继续服务。</li>
+      <li>master 自身不退出，pid 文件不变，所以这条路径适合日常 reload。</li>
+      <li>监听 socket 和共享内存如果配置匹配，会复用旧资源，不被重新 bind 或重新 mmap。</li>
+    </ul>
+
+    <h2>热升级：USR2</h2>
+    <p>热升级是要换成一份新的 Nginx 可执行文件，不只是重读配置。旧 master 收到 <code>USR2</code> 后，先把原来的 pid 文件改名为 <code>nginx.pid.oldbin</code>，再启动新二进制对应的新 master。新 master 启动后写入自己的 <code>nginx.pid</code>。此时新旧 master 和各自的 worker 同时工作。</p>
+    <ol>
+      <li>旧 master 收到 <code>USR2</code>，把 pid 文件改名为 <code>nginx.pid.oldbin</code>，再启动新 master。</li>
+      <li>新 master 启动自己的 worker，开始接受新连接。</li>
+      <li>向旧 master 发送 <code>WINCH</code>，让旧 worker 优雅退出。</li>
+      <li>旧 worker 全部退出后，向旧 master 发送 <code>QUIT</code>，关闭旧 master。</li>
+    </ol>
+
+<pre><code class="language-bash"># 不中断现有 HTTP 服务，重新加载配置
+kill -HUP $(cat /usr/local/nginx/logs/nginx.pid)
+
+# 热升级：让旧 master 启动新二进制对应的 master
+kill -USR2 $(cat /usr/local/nginx/logs/nginx.pid)
+
+# 让旧 master 的 worker 处理完当前请求后退出
+kill -WINCH $(cat /usr/local/nginx/logs/nginx.pid.oldbin)
+
+# 旧 worker 全部退出后，关闭旧 master
+kill -QUIT $(cat /usr/local/nginx/logs/nginx.pid.oldbin)</code></pre>
+
+    <div class="note">
+      <p><strong>WINCH 不是退出 master。</strong>它关闭的是旧 master 的 worker 进程，旧 master 仍然活着。要真正结束旧 master，需要再发 <code>QUIT</code>。如果新版本启动失败，旧 master 还没有被关闭，可以据此恢复旧配置或回滚二进制。</p>
+    </div>
+
+    <h2>优雅退出和快速退出</h2>
+    <p><code>QUIT</code> 走优雅退出：worker 停止监听新连接，关闭空闲连接，等待正在处理的请求完成。master 等待所有 worker 退出后才结束。快速退出 <code>TERM</code> 或 <code>INT</code> 会让 worker 尽快结束，未完成的请求可能被中断。</p>
+    <p>master 的主循环使用 <code>sigsuspend</code> 等待信号。收到信号后，它设置 <code>ngx_reconfigure</code>、<code>ngx_change_binary</code>、<code>ngx_quit</code> 等标志，再在同一个循环里执行相应动作。这样信号处理本身只做最少的工作，配置解析、fork、等待子进程等动作都留到安全位置执行。</p>
+
+    <h2>worker 怎样看到这些动作</h2>
+    <p>master 会通过信号或 channel 通知 worker。worker 在事件循环中检查 <code>ngx_quit</code>、<code>ngx_terminate</code>、<code>ngx_reopen</code> 等标志，关闭监听 socket、关闭空闲连接或重新打开日志。channel 在这里承担控制命令传递的角色，不承载业务 HTTP 数据。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《nginx》（有道云笔记 · 开源系统内核单机）。4 张原图均来自原笔记，按本页正文出现顺序重排为 <code>assets/nginx/01.png</code>–<code>04.png</code>。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>原笔记参考：<a href="http://www.aosabook.org/en/nginx.html" target="_blank" rel="noopener">The Architecture of Open Source Applications: nginx</a>、<a href="http://blog.csdn.net/lengzijian/article/details/7597852" target="_blank" rel="noopener">nginx 架构分析</a>、<a href="http://tengine.taobao.org/book/" target="_blank" rel="noopener">Tengine 书</a>。</li>
+      <li>官方源码：<a href="https://github.com/nginx/nginx" target="_blank" rel="noopener">nginx/nginx</a>。</li>
+      <li>官方文档：<a href="https://nginx.org/en/docs/control.html" target="_blank" rel="noopener">Controlling nginx</a>、<a href="https://nginx.org/en/docs/dev/development_guide.html" target="_blank" rel="noopener">Development guide</a>。</li>
+      <li>相关页面：<a href="simpledb.html">MIT simpleDB</a>、<a href="mysql.html">MySQL / InnoDB</a>、<a href="leveldb.html">LevelDB</a>、<a href="../../fundamentals/standalone/storage.html">单机存储</a>、<a href="../../fundamentals/standalone/responsibilities.html">单机职责</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../vendor/prism/prism.js" data-manual></script>
+<script src="../../vendor/prism/prism-c.min.js"></script>
+<script src="../../vendor/prism/prism-nginx.min.js"></script>
+<script src="../../vendor/prism/prism-bash.min.js"></script>
+<script>Prism.highlightAll();</script>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LevelDB：单机 LSM 存储内核 — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../vendor/prism/prism.css">
+<style>
+.doc-head h1 { text-wrap: balance; }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>standalone（单机）</span>
+    </nav>
+    <h1>LevelDB：单机 LSM 存储内核</h1>
+    <p class="lede">LevelDB 是 Google 的嵌入式单机 Key-Value 存储库。它把写入先放进日志和 MemTable，再刷成按 key 有序的 SSTable，通过后台 Compaction 分层整理。本文沿着原笔记的代码走读顺序，把写入、读取、文件格式、Compaction、恢复和 Snapshot 串起来。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBb694a4e5aa4cedf1bc06ae21f55928ec/note/34A8FA03A51A4C119C9FA0E71AD7BB39/" target="_blank" rel="noopener"><span class="ref-title">leveldb</span><span class="ref-meta">有道云笔记 · 开源系统内核单机</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="LevelDB" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-write" role="tab" aria-controls="panel-write" aria-selected="false" tabindex="-1">写入：WriteBatch 与 WAL</button>
+    <button type="button" class="tab" id="tab-formats" role="tab" aria-controls="panel-formats" aria-selected="false" tabindex="-1">文件格式：log 与 SSTable</button>
+    <button type="button" class="tab" id="tab-read" role="tab" aria-controls="panel-read" aria-selected="false" tabindex="-1">读取：MemTable 到 Table Cache</button>
+    <button type="button" class="tab" id="tab-compaction" role="tab" aria-controls="panel-compaction" aria-selected="false" tabindex="-1">Compaction：分层与多路归并</button>
+    <button type="button" class="tab" id="tab-recovery" role="tab" aria-controls="panel-recovery" aria-selected="false" tabindex="-1">打开与恢复：MANIFEST 与日志</button>
+    <button type="button" class="tab" id="tab-versions" role="tab" aria-controls="panel-versions" aria-selected="false" tabindex="-1">快照与版本：Snapshot / Version</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>LevelDB 是什么</h2>
+    <p>LevelDB 是 Google 的嵌入式单机 Key-Value 存储库，不是一个数据库服务。它把 key 和 value 当作字节串，按 key 的排序存储；数据主体在磁盘上，进程内用 MemTable 和 block cache 加速。原笔记说它能处理十亿级规模的 Key-Value 数据，这是它作为单机 LSM 存储引擎的定位。</p>
+    <ul class="plain">
+      <li><strong>磁盘为主：</strong>它不会像 Redis 那样把主要数据放在内存里。MemTable 只保存最近写入的数据，老数据在 SSTable 里。</li>
+      <li><strong>按 key 有序：</strong>key 的排序由 Comparator 决定，默认是字节序；应用可以传入自定义比较器。</li>
+      <li><strong>支持快照：</strong>Snapshot 给读取提供一个一致的只读视图，写操作不会让正在读的快照看到半途的数据。</li>
+      <li><strong>写路径短：</strong>一次写入是一次日志顺序追加和一次内存写入。写操作通常比随机读快，顺序读写又比随机读写快。</li>
+    </ul>
+
+    <p>原笔记记录的性能数据是随机写约 40 万条/秒，随机读约 6 万条/秒。这个数字依赖硬件、key/value 大小、压缩和缓存配置，更适合用来理解 LSM 的写入优势，而不是当作固定承诺。</p>
+
+    <div class="note">
+      <p><strong>边界：</strong>LevelDB 是嵌入到进程里的库，不是独立服务。它提供原子 WriteBatch 和一致性 Snapshot，不提供 SQL、跨多个 WriteBatch 的事务隔离级别、复制、故障切换或跨节点协调。一个数据库目录通过 LOCK 文件限制同时只有一个进程打开。</p>
+    </div>
+
+    <h2>一条数据从哪里来，到哪里去</h2>
+    <p>LevelDB 的核心是 LSM-tree 风格的写入路径。写请求先追加到 WAL，再插入内存中的 MemTable。MemTable 写满后变成只读的 Immutable MemTable，后台将它刷成一个 Level 0 的 SSTable。SSTable 随后在后台一层层向下合并。</p>
+    <ol>
+      <li><strong>写入：</strong>Put / Delete 被封装成 WriteBatch，先写 log，再写 MemTable。</li>
+      <li><strong>刷盘：</strong>MemTable 满了以后切换为 Immutable MemTable，后台把它写进 L0 SSTable。</li>
+      <li><strong>分层：</strong>Level 0 的文件之间可能重叠，Level 1 及以下按 key 范围互不重叠。</li>
+      <li><strong>Compaction：</strong>后台把上层文件和下一层的重叠文件多路归并，产生新的文件，清理旧版本和无效文件。</li>
+      <li><strong>读取：</strong>先查最新的 MemTable，再查 Immutable MemTable，最后按层查 SSTable。越老的 key 可能需要检查越多的文件。</li>
+    </ol>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/01.png" alt="LevelDB 架构图：MemTable 接收写入，满后变成 Immutable MemTable，后台 Compaction 写入磁盘上的 Level 0、Level 1、Level 2 SSTable；磁盘上还有 log、Manifest 和 Current 文件。">
+      <figcaption>原《leveldb》架构图：内存中的 MemTable 和 Immutable MemTable，磁盘上的 Level 0 / 1 / 2 SSTable，以及 .log、MANIFEST、CURRENT 文件。Compaction 从 Immutable MemTable 刷到 L0，并在层级之间合并文件。</figcaption>
+    </figure>
+
+    <h2>六个主要部分</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:78%"></colgroup>
+        <thead>
+          <tr><th>部分</th><th>作用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>MemTable</td><td>内存中的有序结构，保存最近写入的 key-value。底层是 SkipList，按内部 key 排序。</td></tr>
+          <tr><td>Immutable MemTable</td><td>MemTable 写满、切换之后得到的只读 MemTable。后台会把它刷成 L0 SSTable。</td></tr>
+          <tr><td>log</td><td>当前写入的 WAL。先写日志再改 MemTable，用于崩溃恢复。每个 MemTable 对应一个 log。</td></tr>
+          <tr><td>SSTable</td><td>磁盘上的有序表，按 level 组织。Level 0 来自 MemTable 刷盘，后续层由 Compaction 生成。</td></tr>
+          <tr><td>MANIFEST</td><td>记录各个 level 的 SSTable 元数据、文件编号、序列号和 Compaction 指针。本身按 log 格式追加写入。</td></tr>
+          <tr><td>CURRENT</td><td>一个文本文件，内容指向当前使用的 MANIFEST 文件。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>MemTable、Immutable MemTable、log、SSTable、MANIFEST、CURRENT 这六个部分构成了 LevelDB 的主体。除此之外，目录里还有锁文件、临时文件和 info log 等辅助文件。</p>
+
+    <h2>目录里有哪些文件</h2>
+    <figure class="fig">
+      <img src="../../assets/leveldb/02.png" alt="LevelDB 文件类型表：MANIFEST、.log、.sst、.dbtmp、CURRENT、LOCK、LOG、LOG.old。">
+      <figcaption>原图的文件类型表。MANIFEST 是清单文件，.log 是 WAL，.sst 是排序表，.dbtmp 是临时文件，CURRENT 指向当前 MANIFEST，LOCK 是数据库锁，LOG / LOG.old 是 info log。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>MANIFEST-&lt;number&gt;：</strong>当前版本的文件清单，按 log 格式追加 VersionEdit。</li>
+      <li><strong>CURRENT：</strong>文本文件，记录当前 MANIFEST 的文件名。打开数据库时先读它。</li>
+      <li><strong>&lt;number&gt;.log：</strong>写前日志，不是 info log。每个 MemTable 对应一份 log。</li>
+      <li><strong>&lt;number&gt;.sst / .ldb：</strong>SSTable 文件。原图和较老的笔记用 .sst 后缀，当前 LevelDB 新写文件通常用 .ldb，读取时兼容旧 .sst。</li>
+      <li><strong>&lt;number&gt;.dbtmp：</strong>临时文件，例如更新 CURRENT 时先写临时文件再改名。</li>
+      <li><strong>LOCK：</strong>进程级文件锁，防止两个进程同时打开同一个数据库目录。</li>
+      <li><strong>LOG / LOG.old：</strong>info log 和它的旧文件，和 WAL 的 .log 不是一回事。</li>
+    </ul>
+    <p>log、SSTable、临时文件和 MANIFEST 文件名里的编号都由 <code>next_file_number</code> 管理，单调递增，避免重用旧文件名。MANIFEST 记录的是“当前这一版视图”，文件清理时要参考它和正在进行的 Compaction。</p>
+
+    <h2>为什么归在 standalone</h2>
+    <p>LevelDB 把数据放在本地目录，进程直接读写这些文件，没有服务进程之间的网络协议，也没有副本或选主。它的并发控制、持久化和恢复都发生在单机之内，所以放在第 3 层的 standalone 组。</p>
+    <ul class="plain">
+      <li><strong>写路径：</strong>WAL、MemTable、SSTable 的边界，对应单机存储里的 WAL 和 LSM。</li>
+      <li><strong>读路径：</strong>MemTable、level、TableCache 和 block cache 如何配合，对应读放大和缓存层次。</li>
+      <li><strong>Version：</strong>一个文件级视图如何让并发读写不受 Compaction 删文件的干扰。</li>
+      <li><strong>与复制的边界：</strong>LevelDB 自己不做复制。要做多副本，需要外部的复制、日志分发或快照传输机制。</li>
+    </ul>
+    <p>和 <a href="mysql.html">MySQL / InnoDB</a> 对照看会更清楚：InnoDB 用 B+ 树原地更新数据页，LevelDB 用 LSM 追加写入和后台合并。两者都在单机内完成事务和恢复，但路径完全不同。LSM 的一般原理见<a href="../../fundamentals/standalone/storage.html">单机存储</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-write" role="tabpanel" aria-labelledby="tab-write" tabindex="0" hidden>
+    <h2>一次 Put / Delete 的路径</h2>
+    <p>LevelDB 的写入不是直接把数据写进 SSTable。它先在内存里累积，再用日志保证掉电后能重放。一次写入从 API 到存储层要经过 WriteBatch、WAL 和 MemTable。</p>
+    <ol>
+      <li><strong>封装 WriteBatch：</strong><code>Put</code> 和 <code>Delete</code> 都先写进一个 WriteBatch。Delete 不删除文件里的旧值，而是插入一个带删除标记的记录。</li>
+      <li><strong>进入写队列：</strong><code>DBImpl::Write</code> 把请求封装成 Writer，放到 writers 队列。多个并发写入可以组成一个 batch group，由一次日志写入完成。</li>
+      <li><strong>准备空间：</strong><code>MakeRoomForWrite</code> 检查 MemTable 是否已满、L0 文件是否过多。必要时把 MemTable 切换为 Immutable MemTable，并创建新的 log 和 MemTable。</li>
+      <li><strong>分配序列号：</strong>批次的 WriteBatch 获得一个起始序列号，批次里的每条记录使用连续递增的 sequence。</li>
+      <li><strong>写 WAL：</strong>通过 <code>log::Writer::AddRecord</code> 把批次追加到当前日志。日志记录可以跨越 32 KB 的物理 block。</li>
+      <li><strong>写 MemTable：</strong><code>WriteBatchInternal::InsertInto</code> 遍历批次，把每条记录插入 MemTable 的 SkipList。</li>
+      <li><strong>推进版本：</strong>更新当前 sequence，后续读取可以按 sequence 判断新旧。</li>
+    </ol>
+
+    <p>原笔记说一次写入只涉及一次磁盘顺序写和一次内存写入，指的就是这条主路径。日志写入和 MemTable 插入完成后，写操作就可以返回。</p>
+
+    <h2>WriteBatch 的编码</h2>
+    <p>WriteBatch 是 LevelDB 的原子写入单位。它在内存里是一个字符串，开头是固定的 12 字节头部，后面是若干条记录。头部是 8 字节的 sequence 和 4 字节的 count。</p>
+    <pre><code class="language-cpp">WriteBatch::rep_ :=
+    sequence: fixed64
+    count: fixed32
+    data: record[count]
+
+record :=
+    kTypeValue      varstring varstring
+    kTypeDeletion   varstring
+
+varstring :=
+    len: varint32
+    data: uint8[len]</code></pre>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:18%"><col style="width:62%"></colgroup>
+        <thead>
+          <tr><th>字段</th><th>长度</th><th>含义</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>sequence</td><td>8 字节，fixed64</td><td>这一批记录的第一个序列号。批内每条记录依次递增。</td></tr>
+          <tr><td>count</td><td>4 字节，fixed32</td><td>批次里的记录条数，用于检查编码是否完整。</td></tr>
+          <tr><td>tag</td><td>1 字节</td><td><code>kTypeValue</code> 或 <code>kTypeDeletion</code>，决定后面跟 key/value 还是只跟 key。</td></tr>
+          <tr><td>key</td><td>varint32 长度 + 字节</td><td>记录的用户 key。</td></tr>
+          <tr><td>value</td><td>varint32 长度 + 字节</td><td>只有 <code>kTypeValue</code> 才有。删除记录不带 value。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <ul class="plain">
+      <li><strong>Put：</strong>写入 <code>kTypeValue</code>，再写 key 和 value。</li>
+      <li><strong>Delete：</strong>写入 <code>kTypeDeletion</code>，只写 key。旧值不会被立即抹掉，删除标记会在后续 Compaction 中清理。</li>
+      <li><strong>原子性：</strong>一个 WriteBatch 作为一个逻辑日志记录写入，恢复时整体重放。多个 WriteBatch 之间不构成跨批次事务。</li>
+      <li><strong>批量写入：</strong>并发线程的 WriteBatch 可以合并成 batch group，减少日志写入次数。每个线程自己的批次仍然是原子的。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>WriteOptions.sync 决定掉电语义：</strong>LevelDB 默认 <code>sync = false</code>，写操作把日志交给操作系统缓冲后返回。进程崩溃时通常还能从内核缓存恢复，但机器掉电可能丢掉最近的写入。只有 <code>sync = true</code> 才会在返回前 fsync 日志。这个边界和 <a href="../../fundamentals/standalone/responsibilities.html">单机职责</a>里的“写入成功不等于持久化”是同一个问题。</p>
+    </div>
+
+    <h2>MemTable：SkipList 里的有序写入</h2>
+    <p>MemTable 是一个接口，内部真正维护数据的是 <code>SkipList</code>。它按内部 key 排序。内部 key 由用户 key 和 8 字节的 tag 组成，tag 里包含 sequence 和 value type，排序时同一个用户 key 的较大 sequence 排在前面。</p>
+    <ul class="plain">
+      <li><strong>插入：</strong><code>MemTable::Add(sequence, type, key, value)</code> 在 SkipList 中找到位置并插入。SkipList 的平均查找和插入复杂度是 O(log n)。</li>
+      <li><strong>删除：</strong>Delete 也走 Add，只是 type 是 <code>kTypeDeletion</code>，value 为空。</li>
+      <li><strong>读取：</strong>用指定的 sequence 找到不大于该序列的最近版本。查找过程中会跳过已经删除或被更新覆盖的记录。</li>
+      <li><strong>切换：</strong>MemTable 占用达到 <code>write_buffer_size</code> 后，它变成 Immutable MemTable，新的写入进入新的 MemTable 和新的 log。</li>
+      <li><strong>Lucene 类比：</strong>原笔记把 MemTable 与 Lucene 的内存索引、SSTable 与合并后的 segment 做类比。两者都是先把写变成有序内存结构，再在后台写成分段文件并合并。</li>
+    </ul>
+
+    <h2>MakeRoomForWrite 与 L0 限流</h2>
+    <p><code>MakeRoomForWrite</code> 是写路径上的闸门。它同时处理 MemTable 切换、L0 文件积压和写入限速。默认参数可以说明这个机制的尺度。</p>
+    <ul class="plain">
+      <li><strong>MemTable 阈值：</strong><code>write_buffer_size</code> 默认 4 MB。达到阈值后创建新的 MemTable 和新 log，旧 MemTable 进入后台刷盘。</li>
+      <li><strong>L0 文件数：</strong>L0 的 Compaction 触发阈值默认 4。L0 文件达到 8 时开始减慢写入，达到 12 时停止写入，等待后台 Compaction。</li>
+      <li><strong>SSTable 大小：</strong>目标文件大小默认 2 MB。</li>
+      <li><strong>其他默认值：</strong><code>max_open_files</code> 默认 1000，<code>block_size</code> 默认 4 KB，<code>block_restart_interval</code> 默认 16，<code>block_cache</code> 未提供时内部使用 8 MB。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>写入性能和持久性要分开看。</strong>LSM 让写入变成顺序日志加内存插入，获得了很高的写吞吐。WriteBatch 和 WAL 提供了原子重放的基础，但默认不 fsync，机器掉电时的持久性取决于 <code>WriteOptions.sync</code>。</p>
+    </div>
+
+    <p>写进 log 的记录如何跨 Block 拼接，WriteBatch 如何按顺序插入 MemTable，Manifest 如何记录文件变化，分别见<a href="#formats">文件格式</a>和<a href="#recovery">打开与恢复</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-formats" role="tabpanel" aria-labelledby="tab-formats" tabindex="0" hidden>
+    <h2>两种块格式，两个目标</h2>
+    <p>LevelDB 在磁盘上有两类主要的块结构。log 文件按写入顺序追加，记录本身不按 key 排序，目标是快速顺序写和可靠的恢复。SSTable 按 key 排序，目标是高效的查找和范围扫描。两者都按块组织，但块里的逻辑布局完全不同。</p>
+
+    <h2>log 文件：32 KB block 和四种记录类型</h2>
+    <p>log 文件是写前日志，按 32 KB 的物理 block 组织。一条逻辑记录如果超过当前 block 的剩余空间，会被切成 FIRST、MIDDLE、LAST 三段，最后一段可能落在后续 block。一次物理读取通常读一个 block，再按记录类型把片段拼成完整记录。</p>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/03.png" alt="LevelDB log 记录跨 Block示意图：Record A 是 FULL，Record B 被拆成 FIRST、MIDDLE、LAST 三个片段，Record C 是 FULL。">
+      <figcaption>原图：Record A 在一个 block 里是 FULL。Record B 跨越三个 block，依次是 FIRST、MIDDLE、LAST。Record C 在新的 block 里是 FULL。</figcaption>
+    </figure>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/04.png" alt="LevelDB log 记录格式：每条记录由 checksum、记录长度、类型和数据组成，类型可以是 FULL、FIRST、MIDDLE、LAST。">
+      <figcaption>原图：每条 log 记录由校验和、记录长度、类型和数据组成。类型标记该片段是完整记录还是分段记录的一部分。</figcaption>
+    </figure>
+
+    <ul class="plain">
+      <li><strong>头部 7 字节：</strong>checksum 4 字节，length 2 字节，type 1 字节。checksum 是 type 和 data 的 CRC32C。</li>
+      <li><strong>FULL：</strong>一条完整记录放在一个 block 里。</li>
+      <li><strong>FIRST / MIDDLE / LAST：</strong>一条大记录跨 block 时的首段、中间段和末段。</li>
+      <li><strong>trailer：</strong>如果 block 末尾不足 7 字节，放不下下一条记录的头部，剩余字节作为全零 trailer 跳过。</li>
+      <li><strong>恢复：</strong>读到损坏记录或中途崩溃留下的不完整片段时，可以从 block 边界重新同步。</li>
+    </ul>
+
+    <p>log 文件的 key 顺序没有意义，因为写入顺序就是它要保留的顺序。SSTable 则必须在文件内按键排序，这样索引和二分查找才成立。</p>
+
+    <h2>SSTable：按块组织的排序表</h2>
+    <p>SSTable 的文件布局是固定的。文件开头是连续的 Data Block，后面是 Meta Block，再后面是 MetaIndex Block、Index Block 和固定长度的 Footer。每个块都可以被压缩，块尾记录压缩类型和 CRC。</p>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/05.png" alt="LevelDB SSTable 物理块布局：Block 1 到 Block 8，每个 block 带 Type 和 CRC 尾部。">
+      <figcaption>原图：SSTable 被切成固定大小的物理 block。每个 block 末尾有压缩类型和 CRC 校验码，用于判断数据是否损坏。</figcaption>
+    </figure>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/06.png" alt="LevelDB SSTable 逻辑布局：前面是 Data block，后面是 Meta block、MetaBlock Index、Index block 和 Footer。">
+      <figcaption>原图：SSTable 的逻辑布局。前面若干 Data Block 存实际 key-value，后面是 Meta Block、MetaBlock Index、Index Block 和 Footer。Meta Block 可以放 filter 等辅助数据。</figcaption>
+    </figure>
+
+    <ul class="plain">
+      <li><strong>Data Block：</strong>实际存储按 key 排序的 key-value 记录。</li>
+      <li><strong>Meta Block：</strong>辅助数据区。配置 FilterPolicy 后，通常在这里存放 Bloom filter。原图把这个区域画成 Meta Block 1、2，说明它是可扩展的。</li>
+      <li><strong>MetaIndex Block：</strong>记录每个 Meta Block 的名称和位置。比如 filter block 会以 <code>filter.&lt;name&gt;</code> 作为 key。</li>
+      <li><strong>Index Block：</strong>每个 Data Block 对应一条索引，记录分隔 key 和 Data Block 的 BlockHandle。</li>
+      <li><strong>Footer：</strong>固定长度，保存 MetaIndex Block 和 Index Block 的 BlockHandle，最后是魔数。</li>
+      <li><strong>压缩：</strong>默认使用 Snappy，也可以不压缩。较新版本的 LevelDB 还提供 Zstd 选项。每个 block 的 Type 字段告诉读者如何解压。</li>
+    </ul>
+
+    <h2>Index Block：用分隔 key 定位 Data Block</h2>
+    <p>Index Block 里每一条索引对应一个 Data Block。索引 key 是一个分隔符：它大于等于该 Data Block 的最大 key，并且小于下一个 Data Block 的第一个 key。value 是指向 Data Block 的 BlockHandle。这个分隔 key 未必是某条真实记录，可以是压缩过的短 key。</p>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/07.png" alt="LevelDB SSTable 索引示意图：Data block i 和 i+1 对应 Index i 和 Index i+1，索引项包含分隔 key、偏移和大小。">
+      <figcaption>原图：Data Block i 与 i+1，每个块对应一条索引。索引由分隔 key、偏移和大小组成，用来定位包含目标 key 的 Data Block。</figcaption>
+    </figure>
+
+    <p>BlockHandle 是 SSTable 内部指针的统一表示，包含两个 varint64：offset 和 size。偏移告诉读者块在文件中的起点，大小告诉读者要读多少字节。Footer 和 Index Block 里的指针都用这种形式保存。</p>
+
+    <h2>Footer：40 字节的句柄区加魔数</h2>
+    <figure class="fig">
+      <img src="../../assets/leveldb/08.png" alt="LevelDB SSTable Footer：metaindex_handle、index_handle、padding 和 Magic number。">
+      <figcaption>原图的 Footer：metaindex_handle、index_handle、padding 和 Magic number。两个 handle 各用 varint64 编码 offset 和 size，padding 补齐到 40 字节，最后是 8 字节魔数。</figcaption>
+    </figure>
+    <p>Footer 固定为 48 字节。前面 40 字节放两个 BlockHandle 和填充区，最后 8 字节是魔数 <code>0xdb4775248b80fb57</code>。打开 SSTable 时先读文件尾部的 Footer，再根据两个 handle 定位 MetaIndex 和 Index。两个字段分别是 <code>metaindex_handle</code> 和 <code>index_handle</code>。</p>
+
+    <h2>Data Block：前缀压缩与重启点</h2>
+    <p>Data Block 内的记录按内部 key 排序。LevelDB 对 key 做前缀压缩，只存当前 key 相对于前一个 key 的非共享部分。为了能二分查找，每隔固定的记录数会设置一个重启点，在重启点重新完整保存 key。</p>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/09.png" alt="LevelDB Data Block 的重启点：Block 内容里是 Record 1 到 Record 7，尾部有 Restart[0]、Restart[1]、Restart[2] 和 num_restarts。">
+      <figcaption>原图：Block 内容存记录，尾部存重启点数组和重启点数量。重启点存的是记录在 block 内的偏移，用来做二分查找。</figcaption>
+    </figure>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/10.png" alt="LevelDB block 记录格式：key共享长度、key非共享长度、value长度、key非共享内容和value内容。">
+      <figcaption>原图：一条 block 记录的字段。key 只保存与前一条记录共享后的差异部分。重启点上的记录不共享前缀，shared 为 0。</figcaption>
+    </figure>
+
+    <pre><code class="language-cpp">shared_bytes: varint32
+unshared_bytes: varint32
+value_length: varint32
+key_delta: char[unshared_bytes]
+value: char[value_length]</code></pre>
+
+    <ul class="plain">
+      <li><strong>前缀压缩：</strong>普通记录只保存 key 的非共享部分。key 是内部 key，不是只看用户 key。</li>
+      <li><strong>重启点：</strong>默认每 16 个记录（<code>block_restart_interval</code>）设一个重启点。重启点记录完整 key，<code>shared_bytes</code> 为 0。</li>
+      <li><strong>尾部数组：</strong>重启点偏移按顺序放在 block 尾部，最后再存 <code>num_restarts</code>。</li>
+      <li><strong>查找：</strong>先对重启点二分，找到可能包含目标 key 的区间，再在区间内顺序解码。</li>
+      <li><strong>校验：</strong>block 尾部的 Type 和 CRC 不在上面的 Entry 结构里，它们在物理 block 的末尾。读取时先校验，再解压并解析 Entry。</li>
+    </ul>
+
+    <h2>MANIFEST 和 CURRENT</h2>
+    <p>MANIFEST 也用 log 文件格式：它不是 SSTable 那种有序表，而是由一条条 VersionEdit 记录组成的日志。每条记录描述“从上一版到这一版”变化了哪些文件、level、序列号等信息。CURRENT 是一个文本文件，内容就是当前 MANIFEST 的文件名。</p>
+    <ul class="plain">
+      <li><strong>打开：</strong>读取 CURRENT，找到 MANIFEST，重放其中的 VersionEdit，恢复 VersionSet。</li>
+      <li><strong>更新：</strong>Compaction 或刷盘后生成新的 VersionEdit，追加到 MANIFEST。</li>
+      <li><strong>文件编号：</strong>log、SSTable、临时文件和 MANIFEST 的文件名都带递增编号。编号来自 <code>next_file_number</code>。</li>
+      <li><strong>临时替换：</strong>CURRENT 更新时先写临时文件再改名，避免读者看到写了一半的 CURRENT。</li>
+      <li><strong>辅助文件：</strong>LOCK 用于进程互斥，LOG 和 LOG.old 是 info log，不是 WAL。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>Meta Block 里到底有什么：</strong>Meta Block 是一个预留区域。启动时如果配置了 FilterPolicy，就会写入 filter meta block。Bloom filter 默认不开启，开启后能减少“key 不存在”时的磁盘读取，但不会告诉读者 key 在哪里。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-read" role="tabpanel" aria-labelledby="tab-read" tabindex="0" hidden>
+    <h2>读取顺序：从最新到最旧</h2>
+    <p>LevelDB 的 Get 先查内存，再查磁盘。它从最新的数据源开始，找到第一个对当前 sequence 可见的版本就返回。数据源的新旧顺序是 MemTable、Immutable MemTable、Level 0、Level 1，以此类推。</p>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/11.png" alt="LevelDB 读取路径：MemTable、Immutable MemTable、Level 0 SSTable、Level 1 SSTable、Level 2 SSTable，以及 Manifest 中的文件范围。">
+      <figcaption>原图的读取顺序：MemTable、Immutable MemTable，然后磁盘上的 Level 0、Level 1、Level 2。Manifest 记录每个文件的 key 范围，帮助判断哪个文件可能包含目标 key。</figcaption>
+    </figure>
+
+    <ol>
+      <li><strong>MemTable：</strong>在 SkipList 里查找目标 user key 的最近版本。</li>
+      <li><strong>Immutable MemTable：</strong>它还在内存里，但只读。查完 MemTable 后继续查它。</li>
+      <li><strong>Level 0：</strong>L0 文件之间可能重叠，所以要检查所有范围覆盖该 key 的文件。先看新文件。</li>
+      <li><strong>Level 1 及以下：</strong>每层的文件范围互不重叠，可以用 Version 中的 FileMetaData 做二分查找，定位到唯一可能包含 key 的文件。</li>
+      <li><strong>找到为止：</strong>如果当前 layer 的文件里没有该 key，就继续查下一层。比较时使用 user key 和 sequence，保证得到指定时刻可见的版本。</li>
+    </ol>
+
+    <h2>Version 与 FileMetaData</h2>
+    <p>Version 代表当前所有层文件的一个快照。每个 level 对应一个文件列表，每个文件用 FileMetaData 描述：文件编号、文件大小、最小 key、最大 key、允许的 seek 次数等。读路径只依赖 Version，不需要直接去扫描整个目录。</p>
+    <ul class="plain">
+      <li><strong>L0 的重叠：</strong>同一层的多个文件可能有相同的 key 范围，不能靠文件范围直接排除，必须按新旧顺序逐个查。</li>
+      <li><strong>L1 及以下的不重叠：</strong>文件之间范围不重叠，可以用最大、最小 key 做二分。</li>
+      <li><strong>sequence 比较：</strong>每个 key 可能有多个版本。读取时选择序列号不大于读取 sequence 的最新版本。</li>
+      <li><strong>旧文件清理：</strong>正在进行的 Iterator 会持有 Version 的引用，Compaction 不能删除这些仍被引用的文件。</li>
+    </ul>
+
+    <h2>找一个 SSTable 文件里的 key</h2>
+    <p>确定某个 SSTable 可能包含 key 后，读取过程会经过 TableCache、Index Block 和 Data Block。SSTable 文件先按 Footer 找到 Index，再按索引找到数据块。</p>
+    <ol>
+      <li><strong>TableCache：</strong>用文件编号查表。如果表已经打开，直接复用；否则打开文件并读出索引。</li>
+      <li><strong>Index Block：</strong>通过分隔 key 定位到可能包含目标 key 的 Data Block。</li>
+      <li><strong>Data Block：</strong>读取块，校验 CRC，按需解压，解码前缀压缩记录，在重启点之间二分。</li>
+      <li><strong>比较：</strong>按内部 key 比较 user key 和 sequence，找到符合读取 sequence 的最近版本。</li>
+      <li><strong>缓存：</strong>把打开的 Table 和读出的 block 放进缓存，减少重复磁盘 I/O。</li>
+    </ol>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/12.png" alt="LevelDB Table Cache 示意图：缓存项包含 SSTable 文件名、File handle、Table pointer，以及 Table index 和 File cache_id。">
+      <figcaption>原图的 Table Cache：以文件编号为 key，保存打开的文件句柄、Table 对象指针等。多个 Table 可以共享同一个 file cache id，table 内部再通过 BlockCache 缓存块。</figcaption>
+    </figure>
+
+    <div class="note">
+      <p><strong>两类缓存：</strong>原笔记说读取时用了“索引块 cache”和“内容块 cache”。对应到实现，可以理解为 TableCache 缓存已经打开的 Table（包括索引等元数据），block cache 缓存从 SSTable 读出的 block。打开表时把 Index 读进内存，之后定位 Data Block 和读取内容块都可以复用缓存。</p>
+    </div>
+
+    <h2>为什么老 key 或缺失 key 可能很慢</h2>
+    <p>读路径从新到旧，越老的 key 越可能要穿过更多层。L0 又允许多个文件范围重叠，因此一次 Get 可能检查多个 L0 文件，再逐层向下。源笔记里的问题是：“如果碰上一个比较老的 kv，性能会很差？”答案是有可能，这就是读放大。</p>
+    <ul class="plain">
+      <li><strong>最坏情况：</strong>key 在很深的层，或者根本不存在，需要查过 L0 的多个文件和下面每一层的候选文件。</li>
+      <li><strong>冷启动路径：</strong>即使在最理想情况下，也要先读索引块，再读数据块。索引部分和内容部分都要读磁盘。</li>
+      <li><strong>Bloom filter：</strong>配置 FilterPolicy 后，每个 SSTable 可以带 Bloom filter。对于不存在的 key，它能快速排除大部分文件，但会有误判。</li>
+      <li><strong>Compaction：</strong>减少层内文件数量、合并覆盖范围、清理旧版本，从而降低读放大和空间占用。</li>
+    </ul>
+
+    <p>Snapshot 的 Get 也走同一套路径，只是读取时把 sequence 设为 snapshot 的序列号，跳过更新的记录。Snapshot 如何保存、Compaction 如何配合，见<a href="#versions">快照与版本</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-compaction" role="tabpanel" aria-labelledby="tab-compaction" tabindex="0" hidden>
+    <h2>Compaction 解决什么问题</h2>
+    <p>LSM 的写入很快，代价是数据会分散在很多文件和很多层里，旧版本和删除标记也会残留。Compaction 在后台做三件事：删除无效数据、减少文件数量、把数据向下层合并，从而控制读放大和空间占用。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:82%"></colgroup>
+        <thead>
+          <tr><th>层级</th><th>默认规模和约束</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Level 0</td><td>由 MemTable 刷盘直接生成，文件之间 key 范围可能重叠。文件数默认达到 4 触发 Compaction，达到 8 减慢写入，达到 12 停止写入。</td></tr>
+          <tr><td>Level 1</td><td>文件之间 key 范围不重叠，总大小按 10 MB 控制。</td></tr>
+          <tr><td>Level 2</td><td>总大小按 100 MB 控制。</td></tr>
+          <tr><td>Level n</td><td>总大小按 10^n MB 控制。默认一共 7 层。</td></tr>
+          <tr><td>SSTable</td><td>目标文件大小默认 2 MB。Compaction 达到目标大小就切换到新输出文件。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Minor Compaction：Immutable MemTable 刷成 L0</h2>
+    <p>当 MemTable 达到阈值时，它会变成 Immutable MemTable。后台把它按 key 顺序写成一个新的 L0 SSTable，写好 Index 和 Footer，再把这个文件加入当前 Version。</p>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/13.png" alt="LevelDB Minor Compaction：Immutable MemTable 按 key 顺序写入 Level 0 SSTable，生成 Data Block 和 Index Block。">
+      <figcaption>原图：Immutable MemTable 中的 key-value 按 key 排序写出，形成一个 Level 0 的新 SSTable。写完后建立该文件的 Index，再把文件加入 L0。</figcaption>
+    </figure>
+
+    <ul class="plain">
+      <li><strong>排序写出：</strong>Immutable MemTable 本身按内部 key 有序，刷盘时顺序遍历即可，不需要额外排序。</li>
+      <li><strong>删除标记保留：</strong>Minor Compaction 不删除被标记的 key。删除标记还需要在更高层的 Compaction 中遮挡旧版本，提前删除会让旧值重新出现。</li>
+      <li><strong>新 L0 文件：</strong>写入完成后更新 Version，让新的读取能看到这个文件。旧 log 在 MemTable 成功刷盘后可以删除。</li>
+      <li><strong>新写入进入哪：</strong>新的写入已经进入新的 MemTable 和新 log。Immutable MemTable 只允许读，不再接受写。</li>
+      <li><strong>后台调度：</strong>刷盘由后台线程执行，写路径只需要切换内存结构，不必等待文件系统写完。</li>
+    </ul>
+
+    <h2>Major Compaction：把上层文件合并到下一层</h2>
+    <p>Major Compaction 选择某个 Level 的一个文件，和下一层所有重叠的文件合并，生成新的下层文件。对于 L0，因为文件范围可能重叠，选择时要包含所有相关的 L0 文件。这样合并完成后，L1 及以下才能继续保持不重叠。</p>
+
+    <figure class="fig">
+      <img src="../../assets/leveldb/14.png" alt="LevelDB Major Compaction：底层多个文件和上一层文件做多路归并排序，按 key 和 sequence 比较后决定是否丢弃。">
+      <figcaption>原图：Major Compaction 做多路归并。输入来自本层和下一层的多个 SSTable，按 user key 排序，同一个 key 按 sequence 从大到小。合并时决定每个 key 是否保留或丢弃。</figcaption>
+    </figure>
+
+    <h3>什么时候触发</h3>
+    <ul class="plain">
+      <li><strong>启动后：</strong>恢复完成后，如果 L0 文件数或其他层大小超过阈值，会调度 Compaction。</li>
+      <li><strong>用户触发：</strong><code>CompactRange</code> 指定 level 和 key 范围，手动做合并。</li>
+      <li><strong>一次合并完成后：</strong>一次 Compaction 结束，会再次检查是否还需要继续调度。</li>
+      <li><strong>Get 之后：</strong>如果某个文件的 seek 预算耗尽，会把该文件标记为需要 Compaction。</li>
+      <li><strong>写入路径：</strong>MemTable 切换、L0 文件积压时，<code>MakeRoomForWrite</code> 会等待或调度后台工作。</li>
+    </ul>
+
+    <h3>选出要合并的文件</h3>
+    <ul class="plain">
+      <li><strong>分数：</strong>L0 用“文件数除以 4”计算分数。L1 及以上用“本层总大小除以 10^n MB”计算分数。分数最高的层优先。</li>
+      <li><strong>手动范围：</strong>指定 level、begin、end 时，选择与范围有交集的所有文件。</li>
+      <li><strong>Seek Compaction：</strong>每个文件有 <code>allowed_seeks</code> 预算，初始值约为 file_size / 16 KB，最小 100。读操作消耗预算，耗尽后触发对这个文件的 Compaction。</li>
+      <li><strong>轮转选择：</strong>每个 level 保存一个 <code>compact_pointer</code>，记录上次合并到的 key。下次从该 key 之后选择文件，不在同一位置来回打转。</li>
+      <li><strong>扩展输入：</strong>先找本层文件和下一层的重叠文件，再用这些文件的最小、最大 key 反向扩展。扩展不收敛或合并后的范围过大时，退回最初的输入集合。</li>
+      <li><strong>Trivial move：</strong>本层只有一个文件、下一层没有重叠文件、且上上层重叠数据总量不超过约 20 MB 时，可以直接把这个文件移到下一层，不重写数据。</li>
+    </ul>
+
+    <h3>多路归并过程</h3>
+    <ol>
+      <li><strong>释放互斥锁：</strong>合并计算期间会释放数据库锁，避免长时间阻塞前台读写。</li>
+      <li><strong>构建合并迭代器：</strong>L0 用 Level0Iterator 把多个文件的多路合并包装起来；L1 及以上用 LevelIterator。所有迭代器放进最小堆。</li>
+      <li><strong>比较顺序：</strong>先比较 user key，再比较 sequence，sequence 大的排在前面。这样同一个 key 的最新版本先出现。</li>
+      <li><strong>优先刷 Immutable：</strong>每处理一项数据前都会检查 Immutable MemTable。如果它还在，就先把 Immutable MemTable 刷到 L0，再继续合并。</li>
+      <li><strong>决定保留：</strong>每个 user key 只保留第一个、也就是最新的版本。更旧的版本只有在仍然被 Snapshot 需要时才保留。</li>
+      <li><strong>删除标记：</strong>遇到删除标记时，要检查更深的层是否还存在同一个 key 的旧数据。如果没有旧数据，这个删除标记也没有保留必要。</li>
+      <li><strong>输出与安装：</strong>把保留的记录写入新的 SSTable，达到 2 MB 左右就切换文件。完成后用 VersionEdit 记录删除的旧文件和新增的文件，再安装新的 Version。</li>
+      <li><strong>保护输出文件：</strong>正在生成的文件编号会放进 <code>pending_outputs_</code>，避免清理线程在安装完成前删掉它们。</li>
+    </ol>
+
+    <div class="note">
+      <p><strong>Snapshot 的保留规则：</strong>一个 Snapshot 对应某个 sequence。Compaction 遇到多个版本时，要保留最老的活跃 Snapshot 还能读到的那一版。它不能只按“最新版本”一刀切，否则一个较早的快照会突然看不到旧值。</p>
+    </div>
+
+    <h3>三种放大的取舍</h3>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:80%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>在 LevelDB 里表现为什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>读放大</td><td>Get 可能要查 L0 的多个重叠文件和下面每一层的候选文件。Bloom filter 能减少不存在 key 的磁盘读取，Compaction 能减少文件数和层数。</td></tr>
+          <tr><td>写放大</td><td>数据先写 WAL，再写 MemTable，刷成 L0，之后在每层 Compaction 中反复重写。写入放大换来的是顺序写和较少的随机写。</td></tr>
+          <tr><td>空间放大</td><td>旧版本和删除标记在 Compaction 前会占用空间。L0 积压或旧版本无法清理时，空间占用会更高。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>LSM 的选择就是在这三种放大之间取舍。LevelDB 用顺序写入换写吞吐，用后台 Compaction 控读放大，再用 Snapshot 保证读的一致性。更一般的介质和 LSM 取舍见<a href="../../fundamentals/standalone/storage.html">单机存储</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-recovery" role="tabpanel" aria-labelledby="tab-recovery" tabindex="0" hidden>
+    <h2>Open 做了什么</h2>
+    <p>打开数据库时，<code>DBImpl::Open</code> 根据 Options 和 dbname 初始化 DBImpl，然后调用 <code>Recover</code>。恢复的目标是把上次关闭或崩溃前的文件状态和日志状态重新拼成当前数据库。</p>
+    <ol>
+      <li><strong>读 CURRENT：</strong>找到当前使用的 MANIFEST 文件。</li>
+      <li><strong>重放 MANIFEST：</strong>MANIFEST 里是 VersionEdit 记录，重放后得到各 level 的 SSTable 列表、文件名、key 范围、log number、next file number、last sequence 等信息。</li>
+      <li><strong>恢复文件系统状态：</strong>检查哪些文件还在使用，清理不再需要的旧文件。</li>
+      <li><strong>回放日志：</strong>调用 <code>RecoverLogFile</code>，把还没有刷成 SSTable 的 log 记录重放到 MemTable。</li>
+      <li><strong>刷新恢复出的 MemTable：</strong>如果恢复时积攒的 MemTable 达到阈值，或者已经到了最后一个日志文件，就把恢复出的数据写成 L0 SSTable。</li>
+      <li><strong>更新 MANIFEST：</strong>把恢复过程中新增的文件、log number、sequence 等信息写成 VersionEdit，更新到 MANIFEST。</li>
+      <li><strong>开始新的写入：</strong>创建新的 log 和 MemTable，之后的写入进入新的 log。</li>
+    </ol>
+    <p>Open 恢复的是“已经写进 log 的操作”和“已经在 MANIFEST 中登记的文件”，不会凭空恢复从未写过日志的数据。恢复完成后，文件编号和 sequence 继续沿原来的递增方向前进。</p>
+
+    <h2>每个 MemTable 对应一个 log</h2>
+    <p>LevelDB 在 MemTable 切换时会创建新的 log。旧的 MemTable 变成 Immutable MemTable，等待后台刷盘。每个 log 和它对应的 MemTable 绑定，因此恢复时要根据 MANIFEST 中的 <code>log_number</code> 找回仍然需要的 log。</p>
+    <ul class="plain">
+      <li><strong>log_number：</strong>当前仍需要保留的最小 log 编号。小于这个编号的日志，其数据已经写进 SSTable，不再需要回放。</li>
+      <li><strong>旧 log：</strong>Immutable MemTable 成功刷成 L0 后，对应的旧 log 和旧 MemTable 可以释放。</li>
+      <li><strong>正常恢复：</strong>启动时回放从 log_number 开始的日志，重放出的 WriteBatch 依次插入 MemTable。</li>
+      <li><strong>崩溃时机：</strong>如果崩溃发生在 Immutable MemTable 还没刷完时，数据库目录里会同时存在 Immutable 的旧 log 和当前 MemTable 的新 log。</li>
+    </ul>
+    <p>源笔记对第二个场景的结论是“两个日志都要回放”。从实现上看，只要这两份日志都还在 <code>log_number</code> 之后，恢复流程就会按顺序重放它们。等到 Immutable 成功刷成 SSTable、Version 和 MANIFEST 更新之后，旧 log 才能安全删除。</p>
+
+    <h2>日志回放和 MANIFEST 更新</h2>
+    <p><code>RecoverLogFile</code> 依次读取日志记录，把每条记录还原成 WriteBatch，再插入 MemTable。如果恢复过程中 MemTable 达到 <code>write_buffer_size</code>，就把它刷成 L0 SSTable，并生成本次恢复的 VersionEdit。最后一个日志文件即使还没写满，也常会刷成一个 SSTable，这样恢复后的状态更简单。</p>
+    <ul class="plain">
+      <li><strong>重放单位：</strong>一条 WriteBatch 是一个逻辑单位，里面的 Put / Delete 按 sequence 插入 MemTable。</li>
+      <li><strong>删除记录：</strong>删除标记同样要写入 MemTable 和重建的 SSTable，不能因为它在恢复就丢掉。</li>
+      <li><strong>MANIFEST：</strong>恢复完成后，把新增的 L0 文件、log number、next file number、last sequence 等信息追加到 MANIFEST。</li>
+      <li><strong>CURRENT：</strong>如果本次打开了新的 MANIFEST，会先写临时文件再改名，让 CURRENT 指向它。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>恢复和耐久性不是同一件事。</strong>log 能把已经进入文件系统的记录重放出来。为了应对掉电，写入时还需要 <code>WriteOptions.sync = true</code> 触发 fsync。默认的 <code>sync = false</code> 更接近 write() 语义，进程崩溃和机器掉电的结果不同。</p>
+    </div>
+
+    <p>恢复依赖的文件清单和文件格式见<a href="#formats">文件格式</a>，恢复后的版本如何变化见<a href="#versions">快照与版本</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-versions" role="tabpanel" aria-labelledby="tab-versions" tabindex="0" hidden>
+    <h2>SequenceNumber：每条写入的版本坐标</h2>
+    <p>SequenceNumber 是 LevelDB 的核心版本号。每次对数据库做更新都会消耗一个 sequence。内部 key 把用户 key 和一个 64 位的 tag 放在一起，tag 的低 8 位存 value type，其余 56 位存 sequence。</p>
+    <ul class="plain">
+      <li><strong>存储宽度：</strong>SequenceNumber 的类型是 64 位，实际可用的最大值是 2^56 - 1。剩下的 8 位用于 <code>kTypeValue</code> / <code>kTypeDeletion</code>。</li>
+      <li><strong>内部 key：</strong>由一个用户 key 加 8 字节 tag 构成。tag 的编码是 <code>(sequence &lt;&lt; 8) | type</code>。</li>
+      <li><strong>排序：</strong>InternalKeyComparator 先按用户 key 升序比较，再按 sequence 降序比较。这样同一个 key 的最新版本在迭代时先出现。</li>
+      <li><strong>写入递增：</strong>一个 WriteBatch 记录起始 sequence，批内每条记录依次递增。恢复时也从这些 sequence 重建 MemTable。</li>
+    </ul>
+
+    <h2>Snapshot：只读的一致性视图</h2>
+    <p>Snapshot 是一个读取时的版本坐标，不是一个数据副本。用户调用 <code>GetSnapshot()</code> 得到一个 Snapshot，之后用 <code>ReadOptions.snapshot</code> 读取，就能看到该 sequence 对应的 key-value 状态。</p>
+    <ul class="plain">
+      <li><strong>创建：</strong>Snapshot 对象记录当前 sequence，并插入 DBImpl 的双向链表。</li>
+      <li><strong>读取：</strong>Get 或 Iterator 使用这个 sequence，跳过比它更新的记录。</li>
+      <li><strong>Compaction：</strong>Compaction 必须保留被活跃 Snapshot 需要的旧版本。删除标记只有在不会遮挡更旧数据时才能丢弃。</li>
+      <li><strong>释放：</strong>调用 <code>ReleaseSnapshot</code> 后，Snapshot 从链表移除，旧版本才有机会被清理。</li>
+      <li><strong>非快照读取：</strong>如果没有显式 Snapshot，读取会在开始时使用一个隐式的 sequence，读到该时刻的一致状态。</li>
+    </ul>
+
+    <h2>Version：文件级别的视图</h2>
+    <p>如果说 Snapshot 是记录级的版本，Version 就是文件级的版本。一个 Version 记录了当前每一层由哪些 SSTable 组成。读路径只要拿到 Version，就能知道应该在哪些文件、哪些 key 范围里查找。</p>
+    <ul class="plain">
+      <li><strong>结构：</strong>Version 内部按 level 保存 FileMetaData 数组。每个 FileMetaData 有文件编号、文件大小、smallest key、largest key、seek 预算等信息。</li>
+      <li><strong>引用计数：</strong>创建 Iterator 时会增加当前 Version 的引用。Compaction 想删除文件时，必须先等这些读者释放 Version。</li>
+      <li><strong>一致视图：</strong>一个 Iterator 在打开时锁定一个 Version，之后 Compaction 生成新文件不会影响它的遍历结果。</li>
+      <li><strong>版本管理：</strong>VersionSet 管理当前版本和所有历史版本，并负责把变化安装到当前版本。</li>
+    </ul>
+
+    <h2>VersionSet 与 VersionEdit</h2>
+    <p>VersionSet 是数据库文件状态的协调者。它保存当前 Version、MANIFEST、各 level 的 compact pointer、next file number、log number 和 last sequence。Compaction 不直接修改当前 Version，而是先生成一份 VersionEdit，再把这份变化安装成新版本。</p>
+    <ul class="plain">
+      <li><strong>current_：</strong>当前正在服务的 Version 指针。</li>
+      <li><strong>MANIFEST：</strong>VersionEdit 的持久化日志。恢复时重放它，重建 VersionSet。</li>
+      <li><strong>compact_pointer_：</strong>每个 level 上一次合并结束的 key，下次从它后面继续，保证轮转。</li>
+      <li><strong>next_file_number：</strong>下一个可用的文件编号，log、SSTable、临时文件都从这里分配。</li>
+      <li><strong>log_number、last_sequence：</strong>当前仍需保留的日志起点和最新序列号。</li>
+    </ul>
+    <p>VersionEdit 是“差异”而不是完整快照。它记录新增了哪些文件、删除了哪些文件、log_number、prev_log_number、next_file_number、last_sequence、compact pointer 等变化。VersionSet 把当前 Version 和 VersionEdit 合成新 Version，再通过 <code>LogAndApply</code> 把 VersionEdit 写入 MANIFEST。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:24%"><col style="width:76%"></colgroup>
+        <thead>
+          <tr><th>DBImpl 成员</th><th>作用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>mem_</code> / <code>imm_</code></td><td>当前 MemTable 和只读的 Immutable MemTable。</td></tr>
+          <tr><td><code>log_</code></td><td>当前 WAL 的 Writer。MemTable 切换时替换。</td></tr>
+          <tr><td><code>versions_</code></td><td>VersionSet，管理文件-level 的版本和 MANIFEST。</td></tr>
+          <tr><td><code>table_cache_</code></td><td>已打开 SSTable 的 TableCache。</td></tr>
+          <tr><td><code>snapshots_</code></td><td>活跃 Snapshot 的双向链表。最老的 Snapshot 会影响 Compaction 的清理策略。</td></tr>
+          <tr><td><code>pending_outputs_</code></td><td>正在生成中的 Compaction 输出文件编号，防止清理线程提前删除。</td></tr>
+          <tr><td><code>writers_</code></td><td>等待写入的 Writer 队列，用于合并并发写入的 batch group。</td></tr>
+          <tr><td><code>mutex_</code></td><td>保护 DBImpl 的内存状态和写入队列。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Snapshot 和 Version 的区别</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>Snapshot</th><th>Version</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>粒度</td><td>记录级。用 sequence 决定某个 key 的哪个版本可见。</td><td>文件级。记录每个 level 当前有哪些 SSTable。</td></tr>
+          <tr><td>目的</td><td>让读取看到某个时刻的一致状态。</td><td>让读路径和 Iterator 看到一致的文件集合。</td></tr>
+          <tr><td>持有方式</td><td>DBImpl 维护活跃 Snapshot 链表。</td><td>Version 有引用计数，Iterator 打开时持有。</td></tr>
+          <tr><td>Compaction 影响</td><td>限制哪些旧版本不能清理。</td><td>限制哪些文件不能删除，并决定新文件如何安装。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>单机快照不是分布式复制。</strong>Snapshot 只在当前进程和当前数据库目录里提供一个只读版本。它不会生成副本，也不提供主从复制。需要多副本时，仍然要在 LevelDB 之外做日志分发、快照传输或复制协议。</p>
+    </div>
+
+    <p>把前面的路径合起来看，LevelDB 用 WAL 保证可恢复、用 MemTable 和 SSTable 组织有序数据、用 Compaction 控制多层文件、用 Snapshot 和 Version 分别保证记录级和文件级的一致性。和 B+ 树引擎对照，见<a href="mysql.html">MySQL / InnoDB</a>，通用原理见<a href="../../fundamentals/standalone/storage.html">单机存储</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《leveldb》（有道云笔记 · 开源系统内核单机）。14 张原图均来自原笔记，按本页正文出现顺序重排为 <code>assets/leveldb/01.png</code>–<code>14.png</code>。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>项目主页：<a href="https://github.com/google/leveldb" target="_blank" rel="noopener">google/leveldb</a>。</li>
+      <li>官方文档：<a href="https://github.com/google/leveldb/blob/main/doc/impl.md" target="_blank" rel="noopener">Implementation notes</a>、<a href="https://github.com/google/leveldb/blob/main/doc/log_format.md" target="_blank" rel="noopener">Log format</a>、<a href="https://github.com/google/leveldb/blob/main/doc/table_format.md" target="_blank" rel="noopener">Table format</a>。</li>
+      <li>源码：<a href="https://github.com/google/leveldb/blob/main/db/write_batch.cc" target="_blank" rel="noopener">write_batch.cc</a>、<a href="https://github.com/google/leveldb/blob/main/db/db_impl.cc" target="_blank" rel="noopener">db_impl.cc</a>、<a href="https://github.com/google/leveldb/blob/main/db/version_set.cc" target="_blank" rel="noopener">version_set.cc</a>、<a href="https://github.com/google/leveldb/blob/main/table/block_builder.cc" target="_blank" rel="noopener">block_builder.cc</a>。</li>
+      <li>配置默认值：<a href="https://github.com/google/leveldb/blob/main/include/leveldb/options.h" target="_blank" rel="noopener">options.h</a>。</li>
+      <li>相关页面：<a href="mysql.html">MySQL / InnoDB</a>、<a href="simpledb.html">MIT simpleDB</a>、<a href="../../fundamentals/standalone/storage.html">单机存储</a>、<a href="../../fundamentals/standalone/responsibilities.html">单机职责</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../vendor/prism/prism.js" data-manual></script>
+<script src="../../vendor/prism/prism-c.min.js"></script>
+<script src="../../vendor/prism/prism-cpp.min.js"></script>
+<script>Prism.highlightAll();</script>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

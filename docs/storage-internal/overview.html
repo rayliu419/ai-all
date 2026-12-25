@@ -120,7 +120,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
     <ul class="facts">
       <li>数据源 <b>有道云笔记</b>（不读「非技术」目录）</li>
       <li>来源 <b>4</b> 个目录、<b>56</b> 篇盘点 + <b>2</b> 篇补充（基础架构设计）</li>
-      <li>已出页面 <b>15</b> 个（Linux 3 / 通用原理 10 / 系统案例 2）</li>
+      <li>已出页面 <b>17</b> 个（Linux 3 / 通用原理 10 / 系统案例 4，含 1 篇延伸）</li>
     </ul>
   </header>
 
@@ -174,7 +174,8 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
         <li>不依赖某个具体系统、多个系统通用的原理？→ 第 2 层</li>
         <li>某个真实系统的实现与取舍？→ 第 3 层</li>
       </ol>
-      <p>都不是（nginx、IAC、DNS、负载均衡、Flink、MapReduce 这类通用系统设计、Web 或计算内容）→ 不迁，留在原处。</p>
+      <p>都不是（IAC、DNS、负载均衡、Flink、MapReduce 这类通用系统设计、Web 或计算内容）→ 不迁，留在原处。</p>
+      <p>例外：Nginx 作为单机服务内核的延伸迁入第 3 层，不对应存储系统分类。</p>
     </div>
   
 
@@ -188,7 +189,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
 │   ├── driver-and-file/
 │   ├── storage/
 │   ├── simpledb/
-│   └── mysql/
+│   ├── mysql/
+│   ├── leveldb/
+│   └── nginx/
 ├── vendor/
 │   └── prism/           代码高亮（Prism 1.29.0，本地）
 ├── linux/                第 1 层：Linux 存储 I/O（暂停）
@@ -208,7 +211,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
     ├── landscape.html
     ├── standalone/
     │   ├── simpledb.html
-    │   └── mysql.html
+    │   ├── mysql.html
+    │   ├── leveldb.html
+    │   └── nginx.html
     ├── distributed-fs/
     ├── kv/
     ├── sql/
@@ -380,9 +385,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>leveldb</td>
-            <td><code>systems/standalone/leveldb.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="systems/standalone/leveldb.html"><code>systems/standalone/leveldb.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>写路径、WAL、SSTable 格式、Compaction、MANIFEST 恢复、Snapshot / Version；14 张原图</td>
           </tr>
           <tr>
             <td>http server 和 web框架</td>
@@ -398,9 +403,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>nginx</td>
-            <td>—</td>
-            <td><span class="badge skip">不迁</span></td>
-            <td></td>
+            <td><a href="systems/standalone/nginx.html"><code>systems/standalone/nginx.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>单机服务内核延伸：事件驱动、模块、配置、内存池、HTTP phase；4 张原图</td>
           </tr>
           <tr class="map-group"><td colspan="4">开源系统内核分布式（12 篇）</td></tr>
           <tr>
@@ -684,7 +689,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
         </div>
         <p class="cat-h">第 2 层已全部迁完</p>
         <div class="groups">
-          <div class="group"><span class="group-name">下一层</span><span class="group-items">第 3 层 · 系统案例（已出 2 篇：MIT simpleDB、MySQL / InnoDB，继续迁移）</span></div>
+          <div class="group"><span class="group-name">下一层</span><span class="group-items">第 3 层 · 系统案例（已出 4 篇：MIT simpleDB、MySQL / InnoDB、LevelDB、Nginx 延伸，继续迁移）</span></div>
         </div>
         <p class="leftout">另：缓存、性能两篇按内容归属移入 <code>docs/system-design/</code>（缓存并入 <a href="../system-design/caching-and-messaging.html">caching-and-messaging.html</a>，性能为 <a href="../system-design/performance.html">performance.html</a>）。</p>
         <p class="leftout">不迁：负载均衡专题、DNS、批处理任务、系统设计的重点、关于系统设计的一些思考、基于拦截器实现框架功能、DSL与代码自动生成、软件架构风格。</p>
@@ -694,12 +699,12 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
       <section class="panel" id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
         <p class="cat-h">已出</p>
         <div class="groups">
-          <div class="group"><span class="group-name">standalone</span><span class="group-items"><a href="systems/standalone/simpledb.html">MIT simpleDB：教学数据库的存储与执行内核</a><span class="from">页与文件、Operator、RBO / CBO、事务与锁、B+ 树索引</span><a href="systems/standalone/mysql.html">MySQL / InnoDB：SQL 执行与事务内核</a><span class="from">Server / 引擎层、redo / binlog / undo、隔离与 MVCC、回表与覆盖索引、全局 / 表 / 行锁</span></span></div>
+          <div class="group"><span class="group-name">standalone</span><span class="group-items"><a href="systems/standalone/simpledb.html">MIT simpleDB：教学数据库的存储与执行内核</a><span class="from">页与文件、Operator、RBO / CBO、事务与锁、B+ 树索引</span><a href="systems/standalone/mysql.html">MySQL / InnoDB：SQL 执行与事务内核</a><span class="from">Server / 引擎层、redo / binlog / undo、隔离与 MVCC、回表与覆盖索引、全局 / 表 / 行锁</span><a href="systems/standalone/leveldb.html">LevelDB：单机 LSM 存储内核</a><span class="from">WriteBatch / WAL、MemTable、SSTable 与 log 格式、Compaction、MANIFEST 恢复、Snapshot / Version</span></span></div>
+          <div class="group"><span class="group-name">延伸 · 单机服务</span><span class="group-items"><a href="systems/standalone/nginx.html">Nginx：事件驱动的单机 HTTP 服务器内核</a><span class="from">master / worker、事件循环、模块与配置、内存池、HTTP phase、热重启 / 热升级</span></span></div>
         </div>
         <p class="cat-h">待迁入</p>
         <div class="groups">
           <div class="group"><span class="group-name">landscape</span><span class="group-items">分布式存储系统的详细比较</span></div>
-          <div class="group"><span class="group-name">standalone</span><span class="group-items">leveldb</span></div>
           <div class="group"><span class="group-name">distributed-fs</span><span class="group-items">GFS / HDFS / NFS</span></div>
           <div class="group"><span class="group-name">kv</span><span class="group-items">DynamoDB / Cassandra / HBase</span></div>
           <div class="group"><span class="group-name">sql</span><span class="group-items">NewSQL</span></div>
@@ -708,14 +713,14 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           <div class="group"><span class="group-name">cloud-analytics</span><span class="group-items">Aurora / Amazon Redshift — 来自其他技术目录，待提取</span></div>
           <div class="group"><span class="group-name">高可用（可选）</span><span class="group-items">Redis Sentinel</span></div>
         </div>
-        <p class="leftout">不迁：MapReduce、Flink（计算）、nginx、http server 和 web框架、IAC。</p>
+        <p class="leftout">不迁：MapReduce、Flink（计算）、http server 和 web框架、IAC。</p>
       </section>
 
     </div>
   </section>
 
   <footer class="doc-foot">
-    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇。另补《操作系统底层读写》《分布式架构的单机组件》（基础架构设计）。2026-12-24 已出 15 个页面（Linux 3 / 通用原理 10 / 系统案例 2）。</p>
+    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇。另补《操作系统底层读写》《分布式架构的单机组件》（基础架构设计）。2026-12-25 已出 17 个页面（Linux 3 / 通用原理 10 / 系统案例 4，含 1 篇延伸）。</p>
     <p>图片：assets/&lt;篇名&gt;/，原分辨率 PNG；html 引用同一批文件。迁移稿不生成 md。</p>
   </footer>
 

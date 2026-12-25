@@ -8,8 +8,12 @@ Code highlighting for the layer 3 system pages that contain code blocks.
   - `prism.js` — Prism core plus the default languages; used with `data-manual`.
   - `prism-java.min.js` — Java grammar.
   - `prism-sql.min.js` — SQL grammar for MySQL pages.
+  - `prism-c.min.js` — C grammar, dependency of the C++ grammar and used for Nginx source snippets.
+  - `prism-cpp.min.js` — C++ grammar for LevelDB pages.
+  - `prism-nginx.min.js` — Nginx configuration grammar.
+  - `prism-bash.min.js` — shell grammar for signal and reload commands.
   - `prism.css` — token colors adapted to the `storage-internal` palette.
   - `LICENSE` — Prism's MIT license.
-- Used by: `../../systems/standalone/simpledb.html` (Java) and `../../systems/standalone/mysql.html` (SQL).
+- Used by: `../../systems/standalone/simpledb.html` (Java), `../../systems/standalone/mysql.html` (SQL), `../../systems/standalone/leveldb.html` (C++), and `../../systems/standalone/nginx.html` (C, Nginx config, Bash).
 
 Pages load the scripts locally and call `Prism.highlightAll()` after the needed grammar is registered. This avoids a CDN dependency for the static reading pages.
