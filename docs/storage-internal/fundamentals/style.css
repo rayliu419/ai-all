@@ -77,6 +77,8 @@ td:first-child{color:var(--ink)}
 th{background:var(--panel)}
 th + th,td + td{border-left:1px solid var(--rule);padding-left:.75rem}
 .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+td ul{margin:.2rem 0 .2rem 1.1rem;padding:0}
+td li{margin:.1rem 0}
 .table-wrap table{min-width:640px}
 .table-fixed{table-layout:fixed;min-width:720px}
 .table-fixed th,.table-fixed td{overflow-wrap:anywhere}

@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Flink：流式计算引擎、状态与时间 — 计算内核</title>
+<link rel="stylesheet" href="../../storage-internal/fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.fig img { background: #fff; }
+.fig-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; margin: 0 0 1.3rem; }
+.fig-grid .fig { margin: 0; }
+@media (max-width: 760px) { .fig-grid { grid-template-columns: 1fr; } }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+@media (max-width: 480px){ .doc-head h1 { font-size: 2rem; letter-spacing: 0; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../overview.html">计算内核</a><span class="sep">/</span>
+      <a href="../overview.html#pages">系统</a><span class="sep">/</span>
+      <span>流处理</span>
+    </nav>
+    <h1>Flink：流式计算引擎、状态与时间</h1>
+    <p class="lede">源笔记从一个很实际的问题出发：业务数据一直在变，但把数据 ETL 到数仓再查 SQL，实时性不够，还会反复 dump 业务库。流式计算引擎把输入变成持续的数据流，用事件时间、窗口和状态直接算结果。本页保留原笔记的“批处理 → 微批 → 流处理”主线，并校正状态归属、分组术语、Beam runner 和版本信息。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEBbcd31f1d0b33518285469b8ef85e32d0/" target="_blank" rel="noopener"><span class="ref-title">Flink</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Flink" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-model" role="tab" aria-controls="panel-model" aria-selected="false" tabindex="-1">执行模型</button>
+    <button type="button" class="tab" id="tab-partition" role="tab" aria-controls="panel-partition" aria-selected="false" tabindex="-1">分组与并行</button>
+    <button type="button" class="tab" id="tab-time" role="tab" aria-controls="panel-time" aria-selected="false" tabindex="-1">时间与窗口</button>
+    <button type="button" class="tab" id="tab-state" role="tab" aria-controls="panel-state" aria-selected="false" tabindex="-1">状态与容错</button>
+    <button type="button" class="tab" id="tab-batch" role="tab" aria-controls="panel-batch" aria-selected="false" tabindex="-1">批流统一与 Beam</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">边界与误区</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>为什么要有流式计算引擎</h2>
+    <p>源笔记的开场是实时统计需求：区域出租车需求、实时指标更新等。传统做法是把业务数据 ETL 到数据仓库，再跑 SQL 出报表。问题不只是“数据量太大处理不了”，还包括数据复制、业务库 dump 和“结果出来时已经过时”。流式计算把数据源（例如 Kafka）当作持续输入，让计算发生在数据经过的路径上。</p>
+
+    <div class="fig-grid">
+      <figure class="fig">
+        <img src="../assets/flink/01.png" alt="传统数据处理架构：事务处理与数据仓库">
+        <figcaption>源笔记图 1：传统数据处理架构。事务系统负责在线交易，分析通常要另走一条链路。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/flink/02.png" alt="分析处理：ETL 到数据仓库">
+        <figcaption>源笔记图 2：把业务数据复制到数据仓库再分析，复制与 ETL 会引入延迟和额外压力。</figcaption>
+      </figure>
+    </div>
+
+    <p>源笔记把演进概括成“离线 → Spark Streaming 微批 → Flink 流式”。这条线有助于理解差异，但它是简化的历史叙述：Spark Structured Streaming 仍以 micro-batch 为默认执行方式，也提供了连续处理模式；Storm、Kafka Streams、Beam 和各家云流处理服务也各有定位。Flink 的突出特点不是“只有它能做流”，而是把事件时间、状态、窗口和 checkpoint 做成一套统一的流处理语义。</p>
+
+    <figure class="fig narrow">
+      <img src="../assets/flink/04.png" alt="离线数仓与实时数仓对比">
+      <figcaption>源笔记图 4：离线数仓与实时数仓的对比。实时数仓以消息队列 / KV 作为数据存放之一，并不等于“把所有存储都换成 Kafka”。</figcaption>
+    </figure>
+
+    <h2>Flink 的核心承诺</h2>
+    <ul class="plain">
+      <li><strong>持续处理：</strong>输入是无界数据流，任务长期运行；有界输入也可以用同一套 API 当作批处理执行。</li>
+      <li><strong>事件时间：</strong>按事件发生时间而不是机器处理时间定义窗口，并用水位线描述时间进展。</li>
+      <li><strong>状态：</strong>算子和键可以有状态，状态的更新、恢复和扩缩容由框架的内存与状态后端管理。</li>
+      <li><strong>容错：</strong>周期性 checkpoint 保存 source 位置与算子状态，失败后恢复并重放数据。细节在 <a href="../algorithms/distributed-snapshot.html">分布式快照</a> 页展开。</li>
+      <li><strong>统一批流：</strong>DataStream API、Table API / SQL 和批执行模式共享一部分模型，但不是把所有差异都抹平。</li>
+    </ul>
+
+    <h2>源笔记中需要校正的表述</h2>
+    <ul class="plain">
+      <li><strong>“状态需要自行在应用程序中处理”：</strong>不准确。Flink 会管理 keyed / operator state 的存储、快照和恢复；应用负责定义状态结构、更新逻辑和清理策略。</li>
+      <li><strong>“Flink 自行恢复”：</strong>需要 checkpoint、可重放的 source 与配置好的重启策略共同成立；没有 checkpoint 就没有可恢复的状态。</li>
+      <li><strong>“存储系统变为了 Kafka”：</strong>在实时数仓的采集链路里 Kafka 常作为可重放日志，但 Flink 的输出仍可能写到数仓、数据库或对象存储。Kafka 是输入端，不是 Flink 的存储引擎。</li>
+      <li><strong>“第三代 Flink”：</strong>这是当时的课堂式分期。当前更准确的描述是流处理引擎在 event time、state、checkpoint 与批流统一上的演进。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>版本边界：</strong>截至 2026-12-26，Apache Flink 最新稳定版本为 2.4.0（2026-12-22 发布），1.20 仍是 LTS 分支。阅读旧视频和旧博客时，注意 checkpoint、state backend、Kafka connector 和 API 的版本差异。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-model" role="tabpanel" aria-labelledby="tab-model" tabindex="0" hidden>
+    <h2>JobManager 与 TaskManager</h2>
+    <p>Flink 运行时可以粗略分成控制面和执行面：JobManager 负责作业的调度、检查点协调和资源申请，TaskManager 提供 task slot 并执行具体算子。客户端把程序转成 JobGraph，JobManager 再把它展开成 ExecutionGraph，按并行度调度到 TaskManager 上。</p>
+    <ul class="plain">
+      <li><strong>JobManager：</strong>包含 Dispatcher、ResourceManager、JobMaster 等角色；JobMaster 管一个作业的执行，Checkpoint Coordinator 触发并协调该作业的 checkpoint。</li>
+      <li><strong>TaskManager：</strong>执行 task，管理 task slot 和本地状态；一个 TaskManager 可以运行该作业的多个并行 subtask。</li>
+      <li><strong>并行度：</strong>每个算子可以有并行度，算子的多个 subtask 之间通过网络传递数据；keyed state 的分布由 key group 决定。</li>
+      <li><strong>Operator chain：</strong>Flink 会把能够合并的算子串进同一个 task，减少序列化和网络往返；链的边界会影响并行度和恢复粒度。</li>
+      <li><strong>Source / Sink：</strong>source 读取 Kafka 等外部系统并记录位置，sink 写外部存储；连接器决定 source 能否重放、sink 是否支持事务或幂等。</li>
+    </ul>
+
+    <h2>源笔记的 WordCount 与分流问题</h2>
+    <p>源笔记问：同一个流要分给多个 worker 处理，应该按什么规则分？这与 Flink 的并行度和分区策略直接相关。对需要按键聚合或有 keyed state 的算子，必须在同一个 key 上稳定地映射到同一个分区；对无状态、只需要均摊负载的计算，轮询或再平衡更有意义。真正需要保证的是：分区策略、状态分布和恢复方式要一致。</p>
+    <p>关于“round-robin 恢复时怎么知道哪些记录属于挂掉的节点”，Flink 的答案不是让应用记住每条记录去了哪里，而是：checkpoint 同时记录 source 的位置和每个算子的状态；恢复时恢复算子并行度并重放 checkpoint 之后的源数据，分区逻辑重新按同一规则执行。如果作业图或分区策略变了，就要考虑 key group 重新分配、状态迁移和兼容性，不能假设旧 checkpoint 自动适配所有拓扑变化。</p>
+  </section>
+
+  <section class="panel" id="panel-partition" role="tabpanel" aria-labelledby="tab-partition" tabindex="0" hidden>
+    <h2>源图里的 stream grouping，不全是 Flink API</h2>
+    <p>源笔记的图 6 和图 7 展示了 stream grouping 的几种策略，并用“Key Grouping / Shuffle Grouping / Partial Key Grouping”的名称比较负载和内存。这组名称来自流处理分组讨论（更接近 Storm 的分组命名），不是 Flink 的 API 列表。Flink 的对应能力主要通过自带的分区器表达。</p>
+
+    <div class="fig-grid">
+      <figure class="fig">
+        <img src="../assets/flink/06.png" alt="stream grouping 将流中的数据分给多个 worker">
+        <figcaption>源笔记图 6：stream grouping 把记录分配给多个 worker。按 key 分组能保持 key 的局部性，但可能产生负载不均。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/flink/07.png" alt="stream grouping 的优缺点对照">
+        <figcaption>源笔记图 7：源课件的 grouping 对照。Key Grouping 可扩展、内存低，但可能倾斜；Shuffle Grouping 负载均衡，但聚合状态更大；Partial Key Grouping 试图在二者之间折中。</figcaption>
+      </figure>
+    </div>
+
+    <h2>Flink 中常用的分区与连接方式</h2>
+    <div class="table-wrap">
+    <table class="thin table-fixed">
+      <colgroup><col style="width:22%"><col style="width:36%"><col style="width:42%"></colgroup>
+      <thead>
+        <tr><th>方式</th><th>语义</th><th>适用与代价</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>keyBy</code></td><td>按 key 的哈希分区，同一个 key 进入同一个并行实例，形成 keyed state。</td><td>适合按键聚合、连接和窗口。热点 key 会集中到一个 subtask，需要用拆分、预聚合或业务分桶来缓解。</td></tr>
+        <tr><td><code>rebalance</code></td><td>轮询式重分发，尽量让下游 subtask 负载均衡。</td><td>适合无状态或不需要保持 key 归属的计算。改变分区没有 keyed state 的局部性，不能直接替代 keyBy。</td></tr>
+        <tr><td><code>forward</code></td><td>上下游并行度相同且不重新分区，数据点对点传递。</td><td>开销最小；并行度变化时需要先显式分区。</td></tr>
+        <tr><td><code>broadcast</code></td><td>把每条记录复制到下游所有 subtask。</td><td>适合广播配置或规则。数据量放大为下游并行度的倍数。</td></tr>
+        <tr><td><code>rescale</code></td><td>按上下游并行度比例把数据轮询分配到一部分下游。</td><td>用于扩缩容，减少全局重分配的连接数；仍需考虑状态恢复和 key 分布。</td></tr>
+        <tr><td><code>shuffle</code></td><td>随机分发到下游，负载均衡但不保留 key 局部性。</td><td>适合重分布数据；代价是后续按键计算需要再次 shuffle。</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h2>倾斜与 Partial Key Grouping</h2>
+    <p>源图的 Partial Key Grouping 试图在 key 分组和随机分组之间折中：把同一个 key 在多处复制或拆分处理，再合并结果，从而缓解热点。代价是额外的状态、聚合与协调成本。它不是 Flink 的内置 API；在实际 Flink 作业里，常见做法是把热点 key 加盐后拆成多个子 key 做两级聚合，或者先做局部预聚合再按键汇总。</p>
+    <p>源笔记说“有状态可以按字段 hash，不能 round-robin”，这个方向是对的：keyed state 必须和 key 的分区绑定。无状态计算当然可以使用轮询，但一旦后续需要 keyed state，就要重新考虑分区；分区方式不是孤立的性能参数，而是作业语义的一部分。</p>
+  </section>
+
+  <section class="panel" id="panel-time" role="tabpanel" aria-labelledby="tab-time" tabindex="0" hidden>
+    <h2>三种时间语义</h2>
+    <p>源笔记说 Flink 支持基于时间、计数和 session 的窗口。要把“时间”讲清楚，先区分时间来自哪里：</p>
+    <ul class="plain">
+      <li><strong>事件时间（event time）：</strong>记录里携带的发生时间。乱序、延迟的数据仍然按事件发生顺序归属窗口；水位线（watermark）描述事件时间已经推进到哪里。</li>
+      <li><strong>处理时间（processing time）：</strong>算子处理记录时的机器时间。实现简单、延迟低，但重放或乱序时会改变结果，不能保证按事件时间聚合。</li>
+      <li><strong>摄入时间（ingestion time）：</strong>记录进入 Flink 的时间，介于事件时间和处理时间之间；它记录的是源端的到达顺序，不是业务发生时间。</li>
+    </ul>
+
+    <h2>水位线、窗口与迟到数据</h2>
+    <p>水位线是一种事件时间进展的估计。窗口可以根据水位线触发，但水位线不代表“所有更早的事件都已经到齐”。允许迟到时间（allowed lateness）和侧输出（side output）用于处理晚到的数据；是否保留迟到结果、是否更新下游，取决于作业要求。</p>
+    <ul class="plain">
+      <li><strong>滚动窗口：</strong>固定长度、不重叠，适合按分钟或小时统计。</li>
+      <li><strong>滑动窗口：</strong>固定长度、可以重叠，一个事件可能落入多个窗口。</li>
+      <li><strong>会话窗口：</strong>按活动间隔合并事件，适合用户会话和稀疏事件。</li>
+      <li><strong>计数窗口：</strong>按记录条数触发，不依赖时间进展。</li>
+      <li><strong>窗口 TVF / Table API：</strong>Flink SQL 用窗口表值函数表达时间窗口，能和 join、聚合一起组合。</li>
+    </ul>
+
+    <h2>Kafka 时间戳不是水位线</h2>
+    <p>源笔记把 Kafka 视作持续输入是合理的，但 Kafka record 的 timestamp、consumer offset 和 Flink 的 watermark 是三个不同层次的量。offset 表示分区日志中的位置，record timestamp 表示记录附带的时间，watermark 是 Flink 算子对事件时间进展的声明。把 Kafka 的 offset 当成水位线、把 record timestamp 直接当作窗口进展，都会导致语义错误。相关讨论见 <a href="../../storage-internal/systems/distributed/log-stream/rocketmq-kafka.html">RocketMQ 与 Kafka</a> 的“流式存储与计算”tab。</p>
+
+    <div class="callout">
+      <p><strong>源笔记的 WordCount 例子：</strong>从 socket 不断读取一行行文本，keyBy 后对每个单词做 window / 聚合，结果会随着时间不断输出。窗口的边界由事件时间或处理时间决定，而不是由“文件读完”决定。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-state" role="tabpanel" aria-labelledby="tab-state" tabindex="0" hidden>
+    <h2>状态由框架管理，逻辑由应用定义</h2>
+    <p>Flink 的 state 分为 keyed state 和 operator state：前者与 key 绑定，后者绑定到算子并行实例；广播状态（broadcast state）是一种适合“规则广播到所有算子”的特殊形式。状态后端的职责是保存这些状态，并在 checkpoint 时生成一致的快照。</p>
+    <ul class="plain">
+      <li><strong>Keyed state：</strong>必须在 keyBy 之后使用，常见形式是 value、list、map 等；扩缩容通过 key group 重新分配。</li>
+      <li><strong>Operator state：</strong>和并行实例绑定，例如 source 的 offset 列表；并行度变化时的重分配需要连接器或用户实现。</li>
+      <li><strong>状态位置：</strong>运行时可以在内存、嵌入式存储或远端状态后端中，checkpoint 则写到配置的可靠存储（本地内存仅适合开发测试）。</li>
+      <li><strong>状态清理：</strong>可以用 TTL、状态清理逻辑和定时器控制状态规模；状态不是永久记忆，会随作业生命周期持续增长。</li>
+    </ul>
+
+    <h2>Checkpoint、Savepoint 与重启</h2>
+    <ul class="plain">
+      <li><strong>Checkpoint：</strong>Flink 周期性触发，用于故障恢复；由框架管理，记录 source 位置和算子状态，具体快照机制见 <a href="../algorithms/distributed-snapshot.html">分布式快照</a>。</li>
+      <li><strong>Savepoint：</strong>用户主动触发的状态快照，常用于升级、修改并行度、迁移作业和计划内停机；不是自动周期 checkpoint 的替代品。</li>
+      <li><strong>重启策略：</strong>任务失败后如何恢复由重启策略决定，恢复的目标是最近一次完成的 checkpoint；没有 checkpoint 或 source 不能重放时，无法恢复内部状态。</li>
+      <li><strong>Exactly-once 的边界：</strong>Flink 可以保证内部状态在 checkpoint 恢复下的 exactly-once 语义；端到端是否 exactly-once 还取决于 source 能否重放、sink 是否支持事务或幂等写。</li>
+    </ul>
+
+    <h2>从源笔记的“自行恢复”说开</h2>
+    <p>源笔记写“自行恢复”，又写“状态需要自行在应用程序中处理”，这两句需要分开看。恢复流程本身由 Flink 的 checkpoint 和重启策略承担，不需要应用自己写一套恢复日志；但应用必须正确使用 state，不能把需要一致性的中间结果藏在普通变量里。重启时 source 位置与算子状态都从 checkpoint 恢复，因此连接器和 sink 的语义也是整个故障恢复的一部分。</p>
+  </section>
+
+  <section class="panel" id="panel-batch" role="tabpanel" aria-labelledby="tab-batch" tabindex="0" hidden>
+    <h2>源笔记里的“三代”与 Beam</h2>
+    <figure class="fig narrow">
+      <img src="../assets/flink/03.png" alt="Spark Streaming、Storm 与 Flink 的能力示意">
+      <figcaption>源笔记图 3：源课件用几个气泡概括 Spark Streaming、Storm 与 Flink 的侧重点。这是当时的概念对比，不是当前版本的性能基准。</figcaption>
+    </figure>
+    <p>源笔记介绍了 Apache Beam 的“一次编写、多个 runner 运行”模型。今天的 Beam 仍然提供 Java、Python、Go SDK，runner 列表也已更新：官方文档列出 DirectRunner、PrismRunner、FlinkRunner、SparkRunner、DataflowRunner、SamzaRunner 等。原笔记提到的 Gearpump / Flex 已不是当前文档里的主要 runner，Apex 也不再作为典型代表。</p>
+    <ul class="plain">
+      <li><strong>Beam 的模型：</strong>把有界和无界数据都看作 PCollection，通过 ParDo、GroupByKey、窗口、触发器等组合；runner 负责把它翻译成具体引擎的执行计划。</li>
+      <li><strong>Flink 的实现：</strong>Flink 自有 DataStream API、Table API / SQL 和批 / 流执行模式；Beam 的 FlinkRunner 是另一层可移植 API，不是 Flink 的全部能力。</li>
+      <li><strong>批流统一：</strong>有界输入也能用 Flink 处理，但批的调度、shuffle、故障恢复和状态生命周期与无界流不同；不要把“同一套 API”误读成“没有任何差异”。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>Kafka 是存储，Flink 是计算</h2>
+    <figure class="fig">
+      <img src="../assets/flink/05.png" alt="Kafka 作为 broker 接收数据，Flink 做分析处理">
+      <figcaption>源笔记图 5：Gathering → Broker → Analysis。Kafka 负责缓冲、保留和按 offset 分发事件，Flink 负责窗口、状态和计算。</figcaption>
+    </figure>
+    <p>源笔记说“从实时数仓角度看，存储系统变为了 Kafka”。这个说法只描述了采集侧的替换，不能推出“Flink 需要 Kafka 才能做流计算”或“Kafka 能替代窗口和状态计算”。更准确的边界是：Kafka 保存事件和 offset，Flink 消耗事件并维护计算状态；二者经常一起出现，但职责不同。</p>
+
+    <h2>读这个主题时最容易混淆的几件事</h2>
+    <ul class="plain">
+      <li><strong>事件时间不是处理时间：</strong>两者会得到不同的窗口结果，乱序和晚到数据下尤其明显。</li>
+      <li><strong>offset 不是 watermark：</strong>offset 是日志位置，watermark 是事件时间进展。</li>
+      <li><strong>checkpoint 不是 savepoint：</strong>前者用于自动故障恢复，后者用于计划内状态迁移和升级。</li>
+      <li><strong>keyBy 不是通用负载均衡：</strong>它保证 key 的局部性，代价是热点 key 会集中；rebalance 能均衡负载，但不保留 keyed state 的归属。</li>
+      <li><strong>内部 exactly-once 不是端到端 exactly-once：</strong>外部副作用、sink 提交和 source 重放必须一起设计。</li>
+      <li><strong>Flink 不是“只能处理无界流”：</strong>它支持批处理，也有 SQL / 批执行模式，只是有界和无界输入的最优执行策略不同。</li>
+    </ul>
+
+    <h2>去哪看上下文</h2>
+    <ul class="plain">
+      <li><a href="../algorithms/distributed-snapshot.html">分布式快照</a>：Chandy-Lamport 与 Flink ABS，解释 checkpoint 为什么一致。</li>
+      <li><a href="mapreduce.html">MapReduce</a>：批处理的输入切分、shuffle 和重跑模型。</li>
+      <li><a href="../../storage-internal/systems/distributed/log-stream/rocketmq-kafka.html">RocketMQ 与 Kafka</a>：分区日志、consumer group、offset 与流式存储 / 计算边界。</li>
+      <li><a href="../../system-design/data-processing-and-olap.html">数据处理与 OLAP</a>：批流架构、Lambda / Kappa、数仓与 OLAP。</li>
+      <li><a href="../../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>：为什么 snapshot 不等于共识。</li>
+    </ul>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《Flink》（有道云笔记 · 开源系统内核分布式）。原笔记 7 张图按正文顺序放在 <code>assets/flink/</code>：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li><code>01.png</code>：传统数据处理架构，源笔记图 1。</li>
+      <li><code>02.png</code>：ETL 到数据仓库，源笔记图 2。</li>
+      <li><code>03.png</code>：Spark Streaming / Storm / Flink 的能力示意，源笔记图 3。</li>
+      <li><code>04.png</code>：离线数仓与实时数仓对比，源笔记图 4。</li>
+      <li><code>05.png</code>：Kafka 到 Flink 的分析链路，源笔记图 5。</li>
+      <li><code>06.png</code>：stream grouping 将流分给多个 worker，源笔记图 6。</li>
+      <li><code>07.png</code>：grouping 优缺点对照，源笔记图 7。</li>
+    </ul>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>Apache Flink：<a href="https://nightlies.apache.org/flink/flink-docs-release-2.4/docs/concepts/flink-architecture/" target="_blank" rel="noopener">Flink Architecture</a>、<a href="https://nightlies.apache.org/flink/flink-docs-release-2.4/docs/concepts/stateful-stream-processing/" target="_blank" rel="noopener">Stateful Stream Processing</a>、<a href="https://nightlies.apache.org/flink/flink-docs-release-2.4/docs/ops/state/checkpoints/" target="_blank" rel="noopener">Checkpoints</a>、<a href="https://nightlies.apache.org/flink/flink-docs-release-2.4/docs/ops/state/checkpoints_vs_savepoints/" target="_blank" rel="noopener">Checkpoints vs. Savepoints</a>。</li>
+      <li>Flink 版本：<a href="https://flink.apache.org/downloads/" target="_blank" rel="noopener">Downloads</a>（2.4.0 为 2026-12-22 发布的最新稳定版，1.20 为 LTS）。</li>
+      <li>Apache Beam：<a href="https://beam.apache.org/documentation/" target="_blank" rel="noopener">Documentation — Runners</a>。</li>
+      <li>相关：<a href="../../storage-internal/systems/distributed/log-stream/rocketmq-kafka.html">流式存储与计算</a>、<a href="../../system-design/data-processing-and-olap.html">数据处理与 OLAP</a>、<a href="../../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../storage-internal/fundamentals/reader.js"></script>
+
+<!-- 回到顶部 -->
+<style>
+  #backToTop {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 9999;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid rgba(23, 37, 28, .18);
+    border-radius: 50%;
+    background: #17251C;
+    color: #F7FAF7;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(23, 37, 28, .22);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(8px);
+    transition: opacity .2s ease, transform .2s ease, visibility .2s ease, background .2s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #backToTop.is-visible { opacity: 1; visibility: visible; transform: translateY(0); }
+  #backToTop:hover { background: #2F6B4F; }
+  #backToTop:focus-visible { outline: 2px solid #2F6B4F; outline-offset: 2px; }
+  @media (max-width: 600px) {
+    #backToTop { right: 16px; bottom: 16px; width: 40px; height: 40px; font-size: 18px; }
+  }
+  @media (prefers-reduced-motion: reduce) { #backToTop { transition: none; } }
+  @media print { #backToTop { display: none; } }
+</style>
+<button id="backToTop" type="button" aria-label="回到顶部" title="回到顶部">↑</button>
+<script>
+  (function () {
+    var topBtn = document.getElementById('backToTop');
+    if (!topBtn) return;
+    var toggle = function () { topBtn.classList.toggle('is-visible', window.scrollY > 300); };
+    window.addEventListener('scroll', toggle, { passive: true });
+    toggle();
+    topBtn.addEventListener('click', function () {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+  })();
+</script>
+</body>
+</html>

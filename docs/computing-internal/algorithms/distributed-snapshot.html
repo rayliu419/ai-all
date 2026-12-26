@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>分布式快照：Chandy-Lamport 与 Flink ABS — 计算内核</title>
+<link rel="stylesheet" href="../../storage-internal/fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.fig img { background: #fff; }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+@media (max-width: 480px){ .doc-head h1 { font-size: 2rem; letter-spacing: 0; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../overview.html">计算内核</a><span class="sep">/</span>
+      <a href="../overview.html#pages">算法</a><span class="sep">/</span>
+      <span>分布式快照</span>
+    </nav>
+    <h1>分布式快照：Chandy-Lamport 与 Flink ABS</h1>
+    <p class="lede">批处理里一个 map 任务失败，重跑它、覆盖旧输出通常就够了。流处理不行：上游结果可能已经流到下游，单点重跑会破坏全局状态。分布式快照要解决的正是这个问题——在系统继续运行的同时，留下一份“全局一致”的状态，失败后从这份状态和源端位置恢复。本页从 Chandy-Lamport 讲到 Flink 的 Asynchronous Barrier Snapshotting。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBbcebe75b58a34fe3cceb09ce6b11d897/note/WEB958a199e94aad736684b80ff118f15e6/" target="_blank" rel="noopener"><span class="ref-title">分布式快照</span><span class="ref-meta">有道云笔记 · 分布式算法</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="分布式快照" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-chandy" role="tab" aria-controls="panel-chandy" aria-selected="false" tabindex="-1">Chandy-Lamport</button>
+    <button type="button" class="tab" id="tab-abs" role="tab" aria-controls="panel-abs" aria-selected="false" tabindex="-1">Flink ABS</button>
+    <button type="button" class="tab" id="tab-align" role="tab" aria-controls="panel-align" aria-selected="false" tabindex="-1">对齐与完成</button>
+    <button type="button" class="tab" id="tab-recover" role="tab" aria-controls="panel-recover" aria-selected="false" tabindex="-1">恢复、Checkpoint 与 Savepoint</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">边界与误区</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>快照要一致，而不是“各拍各的”</h2>
+    <p>源笔记从两种“传统快照”的代价开始：全局快照时停止处理会影响延迟，快照空间还可能包含不需要保留的数据。对持续运行的流处理来说，停机和全量复制都不可接受。分布式计算需要一种不停止全局计算的快照，并且快照要能作为一个整体用于恢复。</p>
+
+    <figure class="fig">
+      <img src="../assets/distributed-snapshot/01.png" alt="Streaming Dataflow：source、transformation、sink">
+      <figcaption>源笔记图 1：Streaming Dataflow。source、map / keyBy / window / apply 等 transformation、sink 组成数据流；状态和输入位置都要被快照覆盖。</figcaption>
+    </figure>
+
+    <h2>为什么 MapReduce 的恢复方式不够</h2>
+    <p>源笔记对比了两种系统的故障恢复：MapReduce 中某个 mapper 失败，重新执行这个 mapper、读同一个 split、覆盖旧输出即可；流式流水线里，失败节点可能已经把输出交给了下游，且中间结果没有“文件覆盖”这种边界，不能简单重跑一个节点。</p>
+    <ul class="plain">
+      <li><strong>有状态：</strong>算子当前持有的计数、窗口、join 状态不是从输入文件重新读一遍就能恢复的。</li>
+      <li><strong>有在途数据：</strong>从上游发出但还没有被下游处理的记录，重放时可能重复、也可能丢失。</li>
+      <li><strong>需要全局切面：</strong>所有算子的状态加上连接通道中的在途记录，要对应同一个逻辑时刻；否则恢复后的状态会互相矛盾。</li>
+    </ul>
+
+    <h2>源笔记的结论</h2>
+    <p>Flink 的故障恢复不能照搬 MapReduce 的“只重启挂掉的 task”。它要把所有算子的状态恢复到某个一致的 checkpoint，并把 source 的读取位置重置，重放 checkpoint 之后的数据。这个机制就是 Asynchronous Barrier Snapshotting（ABS）。</p>
+  </section>
+
+  <section class="panel" id="panel-chandy" role="tabpanel" aria-labelledby="tab-chandy" tabindex="0" hidden>
+    <h2>Chandy-Lamport：记录一个一致全局状态</h2>
+    <p>Chandy 和 Lamport 在 1985 年提出的算法，目标是在分布式系统中记录一个一致的全局快照（consistent global snapshot）。它假设进程之间通过单向通道通信，通道上消息的到达顺序可控，并用“标记消息”（marker）在通道里传播。</p>
+    <ul class="plain">
+      <li><strong>发起：</strong>一个进程记录自己的本地状态，然后向所有输出通道发送 marker。</li>
+      <li><strong>收到 marker：</strong>如果进程第一次从某个输入通道收到 marker，就记录本地状态，开始记录进入该通道的消息，并向后续输出通道转发 marker。</li>
+      <li><strong>通道状态：</strong>从记录本地状态开始，到从对应通道收到 marker 为止，这条通道上收到的消息属于通道状态；marker 之后的记录不属于本次快照。</li>
+      <li><strong>一致切：</strong>算法把进程状态和通道中的在途消息拼成一个合法的全局状态；终止判定需要额外的消息或协调机制。</li>
+    </ul>
+
+    <h2>“全局快照”不等于暂停全球</h2>
+    <p>Chandy-Lamport 让各进程按自己的节奏记录状态，不要求所有进程同时暂停。它的一致性来自 marker 与通道语义，而不是全局时钟。这一点和源笔记关心的“流处理不能停下来拍 snapshot”是一致的。</p>
+    <p>源笔记提到“中间节点的状态受多个流共同影响”。在多输入算子里，来自不同输入的 marker 到达时间不同，算法必须定义清楚什么时候记录算子状态；这正是 Flink 需要对多输入 operator 做 barrier 对齐的原因。</p>
+  </section>
+
+  <section class="panel" id="panel-abs" role="tabpanel" aria-labelledby="tab-abs" tabindex="0" hidden>
+    <h2>ABS：把 barrier 插进数据流</h2>
+    <p>Flink 的机制来自论文 <em>Lightweight Asynchronous Snapshots for Distributed Dataflows</em>。它在 Chandy-Lamport 的思想上针对数据流执行引擎做了调整：不在控制面为每条边单独运行 marker 协议，而是把 checkpoint barrier 作为特殊记录插入数据流，让 barrier 随记录一起流动。</p>
+
+    <figure class="fig">
+      <img src="../assets/distributed-snapshot/02.png" alt="数据流中的 checkpoint barrier">
+      <figcaption>源笔记图 2：数据流中的 checkpoint barrier。barrier n、n-1 等把记录分成不同 checkpoint 的区间；记录不能越过 barrier。</figcaption>
+    </figure>
+
+    <ul class="plain">
+      <li><strong>触发：</strong>Checkpoint Coordinator 发起一次 checkpoint；被触发时，source 在各自的输出流中注入 barrier。</li>
+      <li><strong>携带 checkpoint id：</strong>多个 source 注入的 barrier 只要属于同一次 checkpoint，就带相同的 checkpoint id；它们不需要在同一瞬间产生。</li>
+      <li><strong>顺序：</strong>barrier 和数据记录在同一条流里流动，不能越过记录；屏障前面的记录属于本次快照，屏障后面的记录属于下一段。</li>
+      <li><strong>异步：</strong>算子可以把状态写入状态后端并异步完成，不必在整个集群上串行停顿。</li>
+    </ul>
+
+    <p>源笔记写“中央协调器周期性地给所有 source 注入 stage barrier”。更准确的拆分是：Coordinator 触发这次 checkpoint，source 接收到触发后在输出中注入 barrier。源笔记使用的是课堂化说法，方向是对的，别把 Coordinator 理解成它自己往每条数据流里写记录。</p>
+
+    <h2>记录哪些东西</h2>
+    <ul class="plain">
+      <li><strong>Source 位置：</strong>例如 Kafka 每个分区的 offset；这决定恢复后从哪里重放。</li>
+      <li><strong>算子状态：</strong>keyed state、operator state 等；由状态后端写入可靠性存储。</li>
+      <li><strong>通道 / 在途数据：</strong>对齐模式下，算子等 barrier 时会把先到达的数据暂存；未对齐模式则把这些在途记录作为快照的一部分。</li>
+      <li><strong>元数据：</strong>本次 checkpoint 的 id、状态句柄、位置信息等，由 Coordinator 汇总并保存。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-align" role="tabpanel" aria-labelledby="tab-align" tabindex="0" hidden>
+    <h2>多输入 operator 为什么要对齐</h2>
+    <p>源笔记写：当非 source 任务收到某个输入上的 barrier 时，它会阻塞这个输入，直到所有输入都收到同一个 checkpoint 的 barrier；然后记录状态，再向下游发送 barrier。这个“先对齐再继续”的过程就是 aligned checkpoint。</p>
+
+    <figure class="fig">
+      <img src="../assets/distributed-snapshot/03.png" alt="多输入 operator 的 barrier 对齐">
+      <figcaption>源笔记图 3：多输入 operator 的 barrier 对齐。先到 barrier 的输入会暂停，其他输入的数据进入缓冲区；等所有输入的同一 checkpoint barrier 到齐后再记录状态。</figcaption>
+    </figure>
+
+    <ul class="plain">
+      <li><strong>对齐的作用：</strong>算子记录的状态覆盖的是同一个一致切；来自某个输入、在 barrier 之后的记录不能提前混入状态。</li>
+      <li><strong>对齐的成本：</strong>在背压或慢输入下，先到的 barrier 会让对应输入等待；这会影响 checkpoint 完成时间和吞吐。</li>
+      <li><strong>没有对齐就没有一致切：</strong>不同输入状态落在不同逻辑时间点，恢复后的计算可能重复或漏算。</li>
+    </ul>
+
+    <h2>Checkpoint 什么时候算完成</h2>
+    <figure class="fig">
+      <img src="../assets/distributed-snapshot/04.png" alt="checkpoint 的启动、进行与完成">
+      <figcaption>源笔记图 4：从 Starting Checkpoint、Checkpoint in Progress 到 Checkpoint Completed。Coordinator 维护 checkpoint 数据，source 记录当前位置；各个 sink 收到自己的输入 barrier 后确认，Coordinator 汇总完成状态。</figcaption>
+    </figure>
+    <p>按 Flink 文档的说法，当任务收到所有输入流的 barrier 后，它把 barrier 发给下游；当 sink 算子从所有输入收到 barrier n 并确认后，这个 snapshot 才算完成。源笔记强调“只有在 sink ack 以后，这个 checkpoint 才算做完”，这个直觉是对的。实现上 Checkpoint Coordinator 负责触发、收集确认并维护 checkpoint 元数据，不是只等某个 sink 在本地写一个文件。</p>
+    <p>完成之后，Flink 可以把较早的 checkpoint 回收；恢复时永远选择最近的、已完成的 checkpoint。尚未完成的 checkpoint 不能作为恢复点，这也是“barrier 到达”与“checkpoint 完成”必须分开的原因。</p>
+  </section>
+
+  <section class="panel" id="panel-recover" role="tabpanel" aria-labelledby="tab-recover" tabindex="0" hidden>
+    <h2>失败恢复：从哪里接着算</h2>
+    <p>源笔记的恢复流程可以概括成四步，和 Flink 的文档一致：</p>
+    <ul class="plain">
+      <li>找到最近一次已完成的 checkpoint。</li>
+      <li>重启需要恢复的 task，并恢复所有算子的状态。</li>
+      <li>把 source 的位置重置到该 checkpoint 记录的位置。</li>
+      <li>从这些 source 位置重放数据，重新执行 checkpoint 之后的计算。</li>
+    </ul>
+    <p>流式系统不能只重启失败的单个 task，因为下游可能已经消费了它的输出；恢复粒度必须覆盖整条作业的 operator 状态和 source 位置。这并不等于“所有数据都重算一遍”，而是从最近 checkpoint 之后重放。</p>
+
+    <h2>对齐与非对齐 checkpoint</h2>
+    <p>Flink 从 1.11 起支持 unaligned checkpoint。它的思路是让 barrier 越过正在网络上传输的记录，把这些在途记录也记进快照，从而减少 barrier 对齐时的等待。官方文档指出，这种方式更接近 Chandy-Lamport 的原始思路，但 Flink 仍然在 source 注入 barrier，避免给 Coordinator 太多额外负担。</p>
+    <ul class="plain">
+      <li><strong>Aligned checkpoint：</strong>通常更容易理解，依赖输入缓冲与 barrier 对齐；在严重背压下可能变慢。</li>
+      <li><strong>Unaligned checkpoint：</strong>把在途数据纳入状态，减少对齐时间；代价是 checkpoint 体积和额外的 IO 可能增加。</li>
+      <li><strong>不是二选一的口号：</strong>要根据状态大小、背压、恢复时间和存储成本来选，不能只看“延迟更低”。</li>
+    </ul>
+
+    <h2>Checkpoint 与 Savepoint</h2>
+    <div class="table-wrap">
+    <table class="thin table-fixed">
+      <colgroup><col style="width:18%"><col style="width:38%"><col style="width:44%"></colgroup>
+      <thead>
+        <tr><th>维度</th><th>Checkpoint</th><th>Savepoint</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>触发</td><td>Flink 周期性触发，用于故障恢复</td><td>用户主动触发，用于升级、迁移、扩缩容和计划内停机</td></tr>
+        <tr><td>生命周期</td><td>框架管理，旧 checkpoint 会自动清理</td><td>由用户管理，通常需要保留到迁移或恢复完成</td></tr>
+        <tr><td>内容</td><td>同一套一致快照机制，包含状态和 source 位置</td><td>本质也是状态快照，但触发时机和保留策略不同</td></tr>
+        <tr><td>常见误区</td><td>以为每个 checkpoint 都永久保留</td><td>以为 savepoint 会自动解决升级兼容性</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>两者不是“快照”与“非快照”的关系，而是同一类状态快照在不同生命周期中的用途。升级作业时，savepoint 的兼容性还取决于状态 schema、算子 UID 和连接器的版本。</p>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>快照不是共识，也不是全局锁</h2>
+    <ul class="plain">
+      <li><strong>不解决选主：</strong>快照记录状态，不负责决定谁写日志、谁提交结果；需要共识的系统另有 Raft / Paxos 一类协议。</li>
+      <li><strong>不消灭暂停：</strong>aligned checkpoint 需要在算子处对齐 barrier，背压严重时仍会影响吞吐；它只是避免全局停机的快照方式，不是零成本。</li>
+      <li><strong>不等于端到端 exactly-once：</strong>Flink 的内部状态可以恢复，但 sink 的外部副作用、事务提交和数据源重放仍需一起考虑。</li>
+      <li><strong>不能忽略源端位置：</strong>没有记录 source offset，只恢复算子状态也无法正确重放；没有可重放的源，恢复只能从更早或人工位置开始。</li>
+      <li><strong>不等于备份：</strong>checkpoint 主要是为了从作业内部状态恢复；跨集群容灾、数据损坏和长期保留属于另一类备份设计。</li>
+    </ul>
+
+    <h2>源笔记里值得保留的对照</h2>
+    <p>MapReduce 的恢复靠重跑任务和覆盖输出，原因是它没有长期保留的算子状态；流式系统有 state 和在途 channel，必须维护一致的全局快照。源笔记还提到“keyBy 的 worker 挂了，要恢复当前 state 和 data channel 的 state”，这句话把“算子状态”和“通道状态”都指了出来，是理解 Aligned / Unaligned checkpoint 差异的入口。</p>
+    <p>相关页面：<a href="../systems/flink.html">Flink</a>、<a href="../../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../storage-internal/systems/distributed/log-stream/rocketmq-kafka.html">流式存储与计算</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《分布式快照》（有道云笔记 · 分布式算法），标题来自论文 <em>Lightweight Asynchronous Snapshots for Distributed Dataflows</em>。原笔记 4 张图按正文顺序放在 <code>assets/distributed-snapshot/</code>：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li><code>01.png</code>：Streaming Dataflow，源笔记图 1。</li>
+      <li><code>02.png</code>：checkpoint barrier 与数据流，源笔记图 2。</li>
+      <li><code>03.png</code>：多输入 operator 的 barrier 对齐，源笔记图 3。</li>
+      <li><code>04.png</code>：checkpoint 启动、进行与完成，源笔记图 4。</li>
+    </ul>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>Chandy &amp; Lamport：<a href="https://dl.acm.org/doi/10.1145/214451.214456" target="_blank" rel="noopener">Distributed Snapshots: Determining Global States of Distributed Systems</a>（ACM TOCS，1985）。</li>
+      <li>Carbone 等：<a href="https://arxiv.org/abs/1506.08603" target="_blank" rel="noopener">Lightweight Asynchronous Snapshots for Distributed Dataflows</a>（2015）。</li>
+      <li>Apache Flink：<a href="https://nightlies.apache.org/flink/flink-docs-release-2.4/docs/concepts/stateful-stream-processing/" target="_blank" rel="noopener">Stateful Stream Processing</a>、<a href="https://nightlies.apache.org/flink/flink-docs-release-2.4/docs/ops/state/checkpoints/" target="_blank" rel="noopener">Checkpoints</a>、<a href="https://nightlies.apache.org/flink/flink-docs-release-2.4/docs/ops/state/checkpoints_vs_savepoints/" target="_blank" rel="noopener">Checkpoints vs. Savepoints</a>。</li>
+      <li>相关：<a href="../systems/flink.html">Flink</a>、<a href="../../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../storage-internal/fundamentals/reader.js"></script>
+
+<!-- 回到顶部 -->
+<style>
+  #backToTop {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 9999;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid rgba(23, 37, 28, .18);
+    border-radius: 50%;
+    background: #17251C;
+    color: #F7FAF7;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(23, 37, 28, .22);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(8px);
+    transition: opacity .2s ease, transform .2s ease, visibility .2s ease, background .2s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #backToTop.is-visible { opacity: 1; visibility: visible; transform: translateY(0); }
+  #backToTop:hover { background: #2F6B4F; }
+  #backToTop:focus-visible { outline: 2px solid #2F6B4F; outline-offset: 2px; }
+  @media (max-width: 600px) {
+    #backToTop { right: 16px; bottom: 16px; width: 40px; height: 40px; font-size: 18px; }
+  }
+  @media (prefers-reduced-motion: reduce) { #backToTop { transition: none; } }
+  @media print { #backToTop { display: none; } }
+</style>
+<button id="backToTop" type="button" aria-label="回到顶部" title="回到顶部">↑</button>
+<script>
+  (function () {
+    var topBtn = document.getElementById('backToTop');
+    if (!topBtn) return;
+    var toggle = function () { topBtn.classList.toggle('is-visible', window.scrollY > 300); };
+    window.addEventListener('scroll', toggle, { passive: true });
+    toggle();
+    topBtn.addEventListener('click', function () {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+  })();
+</script>
+</body>
+</html>

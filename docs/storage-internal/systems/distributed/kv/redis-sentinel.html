@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Redis Sentinel：监控、Quorum 与故障转移 — 存储内核</title>
+<link rel="stylesheet" href="../../../fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.tabs { gap: 0 1.25rem; }
+.fig img { max-width: 620px; }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+@media (max-width: 480px) { .doc-head h1 { font-size: 2rem; letter-spacing: 0; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>KV 与宽表</span>
+    </nav>
+    <h1>Redis Sentinel：监控、Quorum 与故障转移</h1>
+    <p class="lede">Redis Sentinel 为不使用 Redis Cluster 的 Redis 主从部署提供高可用。它不存 Redis 数据，只做一组控制面工作：监控实例、共享故障判断、选出执行故障转移的 Sentinel leader、从副本中选一个新 master、把其他副本重新挂上去，并让客户端发现新地址。本页保留源笔记“监控与投票”的主线，并按 Redis 官方 Sentinel 文档校正 SDOWN / ODOWN、leader 选举和客户端通知。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEB815b551579c7e32d70ec857cdc77de76/" target="_blank" rel="noopener"><span class="ref-title">Redis Sentinel</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Redis Sentinel" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-detect" role="tab" aria-controls="panel-detect" aria-selected="false" tabindex="-1">监控与下线判定</button>
+    <button type="button" class="tab" id="tab-failover" role="tab" aria-controls="panel-failover" aria-selected="false" tabindex="-1">选主与故障转移</button>
+    <button type="button" class="tab" id="tab-clients" role="tab" aria-controls="panel-clients" aria-selected="false" tabindex="-1">配置传播与客户端</button>
+    <button type="button" class="tab" id="tab-consistency" role="tab" aria-controls="panel-consistency" aria-selected="false" tabindex="-1">一致性与边界</button>
+    <button type="button" class="tab" id="tab-notes" role="tab" aria-controls="panel-notes" aria-selected="false" tabindex="-1">源笔记校正与部署</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>它负责高可用，不负责分片</h2>
+    <p>官方文档把 Sentinel 的能力分成四项：监控、通知、自动故障转移、配置提供者（configuration provider）。其中“配置提供者”常被忽略，但对于客户端来说很关键：Sentinel 是当前 master 地址的权威来源之一，客户端通过 Sentinel 查询或订阅故障转移事件，而不是自己维护 master IP。</p>
+    <ul class="plain">
+      <li><strong>监控：</strong>Sentinel 持续检查 master / replica 是否按预期工作。</li>
+      <li><strong>通知：</strong>通过 API 和事件通知管理员或其他程序。</li>
+      <li><strong>自动故障转移：</strong>master 不可用时提升一个 replica，改写其他 replica 的复制关系，并让客户端知道新地址。</li>
+      <li><strong>配置提供者：</strong>客户端向 Sentinel 询问当前 master 的位置。</li>
+    </ul>
+
+    <figure class="fig">
+      <a href="../../../assets/redis-sentinel/01.png" target="_blank" rel="noopener"><img src="../../../assets/redis-sentinel/01.png" alt="Redis Sentinel 架构：Master Node、Slave Node、三个 Sentinel Node，客户端连接 Sentinel，quorum = 2" loading="lazy"></a>
+      <figcaption>源笔记图 1：Redis Sentinel 架构。上方是一个 master 和一个 replica，下方是三个 Sentinel；应用客户端连接 Sentinel 获取当前 master 地址。图中 <code>quorum = 2</code>，表示至少两个 Sentinel 同意才能判定客观下线，真正执行故障转移还需要多数 Sentinel 选出的 leader。</figcaption>
+    </figure>
+
+    <h2>Sentinel 自己也是一个分布式系统</h2>
+    <p>单个 Sentinel 可以监控，但它不是一个可靠的高可用控制面。官方要求至少三个 Sentinel 实例，并放在相互独立、不会一起故障的机器或故障域。多个 Sentinel 合作有两个直接收益：故障判断由多方确认，降低单点误判；部分 Sentinel 失效时，只要仍有多数可达，故障转移仍可进行。</p>
+    <div class="callout">
+      <p><strong>边界：</strong>Sentinel 只面向不启用 Redis Cluster 的主从部署。Redis Cluster 自己处理分片与故障转移，客户端会看到 MOVED / ASK 重定向；那是 Redis Cluster 的协议，不是 Sentinel 的通知方式。</p>
+    </div>
+
+    <h2>为什么我们平时较少听到“类似 Sentinel 的系统”</h2>
+    <p>源笔记问：为什么没听说过类似 Redis Sentinel 这样的分布式系统？其实这类组件并不少，只是名称和边界不同。</p>
+    <ul class="plain">
+      <li>数据库高可用管理工具：MySQL 的 MHA / Orchestrator、PostgreSQL 的 Patroni 等，都做监控、选主和故障转移控制。</li>
+      <li>通用协调系统：etcd、ZooKeeper、Consul 提供选举、租约和配置分发，可被上层系统用来实现主节点管理。</li>
+      <li>Redis 生态里，Sentinel 是 Redis 自带的、面向 Redis 主从的专用控制面；它的特殊之处在于与 Redis 的复制、INFO、Pub/Sub 和客户端协议紧密集成。</li>
+      <li>很多云托管 Redis 服务把这类控制面藏在产品内部，用户只看到自动故障转移的开关，所以日常讨论里不常出现 Sentinel 这个名字。</li>
+    </ul>
+
+    <p>源笔记把它概括成“分布式拨测 + 投票”，作为对故障检测和选主方向的直觉是成立的。但要注意：投票判断的是“谁有资格执行故障转移”，并不是用投票决定 Redis 数据的一致性。</p>
+  </section>
+
+  <section class="panel" id="panel-detect" role="tabpanel" aria-labelledby="tab-detect" tabindex="0" hidden>
+    <h2>SDOWN 与 ODOWN 是两件事</h2>
+    <p>源笔记把“一个 Sentinel 认为节点不可用”和“多数 Sentinel 共同确认节点不可用”都写成下线，容易把 SDOWN 和 ODOWN 混在一起。官方文档区分得很清楚。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+        <colgroup><col style="width:17%"><col style="width:41%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>状态</th><th>含义</th><th>何时进入</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>SDOWN</td>
+            <td>Subjectively Down，某个 Sentinel 从自己的视角判断实例不可达，是本地判断。</td>
+            <td>在 <code>down-after-milliseconds</code> 指定的整个时间窗口内，没有收到有效 PING 回复。</td>
+          </tr>
+          <tr>
+            <td>ODOWN</td>
+            <td>Objectively Down，Sentinel 之间对 master 的故障取得了足够多的一致意见。</td>
+            <td>至少 <code>quorum</code> 个 Sentinel 报告 SDOWN，并通过 <code>SENTINEL is-master-down-by-addr</code> 反馈后。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>哪些 PING 回复算“有效”</h2>
+    <p>Sentinel 向 master 和 replica 发送 PING。官方文档列出的有效回复包括 <code>+PONG</code>、<code>-LOADING</code> 和 <code>-MASTERDOWN</code>；其他错误或没有回复都不算有效。还有一个容易忽略的细节：如果某个实例在 <code>INFO</code> 中声称自己是 replica，但它按配置本应是 master，Sentinel 会把它视为下线。判断的是“它在当前角色下是否健康”，不是只看 TCP 端口通不通。</p>
+    <ul class="plain">
+      <li><strong>不是一次丢包就下线：</strong>要在整个 <code>down-after-milliseconds</code> 窗口里都没有有效回复，才进入 SDOWN。</li>
+      <li><strong>SDOWN 可以恢复：</strong>重新收到有效回复后会退出 SDOWN，不把它当成“已经被永久踢出集群”。</li>
+      <li><strong>单个 Sentinel 的 SDOWN 不等于故障转移：</strong>它只是本地的故障信号，后续还要看其他 Sentinel 是否同意。</li>
+    </ul>
+
+    <h2>Quorum 只负责“发现”，不负责“执行”</h2>
+    <p>官方文档特别强调：<code>quorum</code> 只用于发现 master 是否不可达。达到 quorum 后 Sentinel 可以进入 ODOWN 并尝试发起故障转移，但真正执行故障转移还需要选举出一个 leader Sentinel，而 leader 需要多数 Sentinel 的投票。</p>
+    <ul class="plain">
+      <li><strong>5 个 Sentinel，quorum = 2：</strong>两个 Sentinel 同时认为 master 不可达时可以进入 ODOWN；但至少有 3 个 Sentinel 可达并完成投票，故障转移才能进行。</li>
+      <li><strong>quorum 设得比多数还高：</strong>意味着要有更多 Sentinel 同时同意才能发现故障，检测门槛更高，但也可能在少数派故障时更难触发。</li>
+      <li><strong>少数派网络分区：</strong>如果多数 Sentinel 无法互相通信，Sentinel 不会启动故障转移，从而避免分区两边各自产生一个 master。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>源笔记校正：</strong>“多数 Sentinel 认为某个主节点不可用时标记为主观下线”应改为“达到 quorum 的 Sentinel 共同同意后进入客观下线（ODOWN）”。主观下线（SDOWN）是单个 Sentinel 的本地判断。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-failover" role="tabpanel" aria-labelledby="tab-failover" tabindex="0" hidden>
+    <h2>先选 leader Sentinel，再选新 Redis master</h2>
+    <p>源笔记写“一旦多数 Sentinel 标记主节点为主观下线，就开始选举一个新的主节点，使用 Raft 或类似共识算法”。这里需要拆开：Sentinel 先选出负责这次故障转移的 leader Sentinel，再由这个 leader 选择一个 replica 并把它提升为 master。选举的是 Sentinel，不是让多数 Sentinels 直接投票选 Redis master。</p>
+    <ul class="plain">
+      <li><strong>Leader 选举：</strong>Sentinel 的 leader election 常被描述为受 Raft 的 leader election 启发，但在 Sentinel 里它只服务于故障转移授权，不是用 Raft 日志复制 Redis 数据。</li>
+      <li><strong>多数票：</strong>只有在多数 Sentinel 同意时，某个 Sentinel 才能成为本次故障转移的 leader；每个故障转移会获得一个不同的 configuration epoch。</li>
+      <li><strong>配置版本：</strong>configuration epoch 用来给新的 master 配置编号，防止旧配置覆盖新配置。</li>
+      <li><strong>安全与活性：</strong>Sentinel 文档承诺同一 master 的故障转移使用不同的 epoch，并且在多数 Sentinel 可通信时，最终能选出一个 leader。</li>
+    </ul>
+
+    <h2>Leader 怎么选副本</h2>
+    <p>leader 在 ODOWN 且获得多数授权后，开始评估可提升的副本。官方文档给出的筛选和排序方向如下：</p>
+    <ul class="plain">
+      <li><strong>先剔除不可靠副本：</strong>与 master 断开太久、超过 <code>down-after-milliseconds * 10</code> 加上 master 进入 SDOWN 以来时间的副本，会被跳过。</li>
+      <li><strong>副本优先级：</strong>比较 <code>replica-priority</code>，数值越小越优先，设为 0 的副本永远不会被提升。</li>
+      <li><strong>复制进度：</strong>优先级相同时比较 replication offset，接收 master 数据更多的副本优先。</li>
+      <li><strong>Run ID：</strong>前两项仍相同时比较 run ID，选字典序更小的，让选择过程确定而不是随机。</li>
+    </ul>
+
+    <h2>故障转移步骤</h2>
+    <ol>
+      <li>多个 Sentinel 通过 SDOWN / ODOWN 判定 master 不可用，并进入故障转移流程。</li>
+      <li>Sentinel 之间投票选出本次故障转移的 leader。</li>
+      <li>leader 按副本优先级、复制进度和 run ID 选出要提升的副本。</li>
+      <li>leader 向该副本发送 <code>REPLICAOF NO ONE</code>，并观察它的 <code>INFO</code> 是否切换为 master。</li>
+      <li>leader 把其他副本重新配置为指向新 master，<code>parallel-syncs</code> 控制同时同步的副本数。</li>
+      <li>新配置带着新的 configuration epoch 传播给其他 Sentinel；旧 master 如果重新可达，通常会被配置为新 master 的 replica。</li>
+    </ol>
+
+    <p>源笔记说“选出新主节点后，Sentinel 节点协调将其他从节点切换到新的主节点”，顺序上应先有 leader Sentinel，再有被提升的 master。故障转移成功的一个判据是 leader 成功向被选副本发送了 <code>REPLICAOF NO ONE</code>，并且随后在 <code>INFO</code> 中看到它成为 master；这并不要求其他副本已经完成同步。</p>
+
+    <div class="callout">
+      <p><strong>关于“Raft”的准确说法：</strong>说 Sentinel 的 leader 选举“采用 Raft 或类似共识算法”是一种简化。它采用了 Raft 风格的 leader 选举和 epoch 思路，但没有用 Raft 复制 Redis 数据，也不是通过多数票直接选定新的 Redis master。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-clients" role="tabpanel" aria-labelledby="tab-clients" tabindex="0" hidden>
+    <h2>客户端从 Sentinel 获取 master 地址</h2>
+    <p>Sentinel 是 Redis 主从部署的配置提供者。客户端不需要把 master IP 写死，而是连接 Sentinel，查询当前 master 的地址；故障转移发生后，客户端重新查询或订阅事件来更新地址。官方 API 中常用的是：</p>
+    <pre><code>SENTINEL get-master-addr-by-name mymaster</code></pre>
+    <p>客户端也可以通过 Pub/Sub 订阅 Sentinel 事件。最受关注的事件是 <code>+switch-master</code>，它给出 master 名称以及旧地址、新地址。客户端库通常会把“查询 Sentinel 地址、连接 master、订阅切换事件”封装起来；如果客户端没有 Sentinel 支持，就需要额外的代理、虚拟 IP 或脚本完成重定向。</p>
+
+    <div class="callout">
+      <p><strong>源笔记校正：</strong>MOVED / ASK 是 Redis Cluster 的客户端重定向响应，不是 Redis Sentinel 的通知方式。Sentinel 客户端通过 Sentinel API、Pub/Sub 事件或库的封装发现新 master，而不是从 Sentinel 收到 MOVED / ASK。</p>
+    </div>
+
+    <h2>自动发现</h2>
+    <p>Sentinel 之间通过 Pub/Sub 的 hello 消息自动发现彼此，也会从 master 的 <code>INFO</code> 自动发现 replica。因此初始配置通常只需要指定要监控的 master，不需要手工列出每个 replica 和每个 Sentinel。Sentinel 会把发现到的副本和其他 Sentinel 写进自己的 <code>sentinel.conf</code>，并在重启时重新加载。</p>
+    <ul class="plain">
+      <li><strong>持久化状态：</strong>Sentinel 的状态保存在配置文件里，配置发生变化或故障转移完成后会重写它。运行 Sentinel 必须提供可写、可持久化的配置文件。</li>
+      <li><strong>端口：</strong>Sentinel 默认监听 26379；Redis 默认监听 6379。两者使用不同的端口和进程。</li>
+      <li><strong>客户端协议：</strong>Sentinel 接受 Redis 协议命令，所以可以用 <code>redis-cli</code> 查询它，但它不代理普通的 Redis 数据命令。</li>
+      <li><strong>Docker / NAT：</strong>端口或地址映射会破坏 Sentinel 的自动发现，可能需要 <code>announce-ip</code>、<code>announce-port</code>，或使用 host 网络模式。</li>
+    </ul>
+
+    <h2>配置项示例</h2>
+    <pre><code>sentinel monitor mymaster 10.0.0.11 6379 2
+sentinel down-after-milliseconds mymaster 30000
+sentinel failover-timeout mymaster 180000
+sentinel parallel-syncs mymaster 1</code></pre>
+    <p>上面的 <code>quorum = 2</code> 是故障发现的门槛，不代表只需要两个 Sentinel 的多数；如果部署了 5 个 Sentinel，故障转移仍需至少 3 个可达 Sentinel 投票。篇幅较短的例子容易让人误以为 quorum 和多数是同一个数，实际要分别看。</p>
+  </section>
+
+  <section class="panel" id="panel-consistency" role="tabpanel" aria-labelledby="tab-consistency" tabindex="0" hidden>
+    <h2>Redis 主从是异步复制</h2>
+    <p>Sentinel 不改变 Redis 复制模型。Redis master 将写命令异步发给 replica，master 确认写入时，replica 可能还没有收到。因此 Sentinel 的自动故障转移不能保证已确认的写入在故障后仍然存在。官方文档明确提醒：Sentinel + Redis 的部署不保证故障时保留所有已确认写。</p>
+    <ul class="plain">
+      <li><strong>故障时丢写：</strong>被提升的 replica 可能落后于旧 master，旧 master 上已确认但尚未复制过去的写会丢失。</li>
+      <li><strong>分区时旧 master 还能写：</strong>如果旧 master 被网络隔离但没有停止接受写，它和客户端可能在旧分区继续写入；其他 Sentinel 提升新 master 后，双方形成两个可写节点，旧数据最终可能被丢弃。</li>
+      <li><strong>缓解方式：</strong>master 可以配置 <code>min-replicas-to-write</code> 和 <code>min-replicas-max-lag</code>，在无法复制到足够多、足够新的副本时停止接受写，缩小丢写窗口。代价是副本不足或延迟升高时 master 会变得不可写。</li>
+    </ul>
+
+    <h2>多数票解决的是控制面，不是数据一致性</h2>
+    <p>Sentinel 的多数机制保证的是：多数 Sentinel 可以选出一个 leader，同一 epoch 下不会有两个 Sentinel 同时被授权执行故障转移。它没有让 Redis 的键值复制变成 Raft 或 Paxos 式的日志复制，也没有提供线性一致的读。Sentinel 自己的配置也会在分区恢复后向更高 configuration epoch 收敛。</p>
+    <ul class="plain">
+      <li><strong>故障检测：</strong>SDOWN 是本地判断，ODOWN 需要 quorum，故障转移需要 leader 获得多数票。</li>
+      <li><strong>配置传播：</strong>Sentinel 配置是最终一致的，网络分区时每个分区会收敛到本地可达的较新配置。</li>
+      <li><strong>数据安全：</strong>Redis 主从异步复制仍可能丢写；Sentinel 不会把 master 变成强一致存储。</li>
+      <li><strong>少数派：</strong>没有多数 Sentinel 可通信时，Sentinel 不会开始故障转移，避免分区两边各自选主。</li>
+      <li><strong>节点角色：</strong>旧 master 恢复后通常作为新 master 的 replica 加入；它不会自动重新变回 master。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>它不是 Redis Cluster：</strong>Sentinel 解决“master 挂了谁来接”的高可用问题，不负责把 key 分到多个 master。Redis Cluster 用 hash slot 分片并由集群节点自己处理故障转移，客户端会收到 MOVED / ASK；两套机制不能混着描述。</p>
+    </div>
+
+    <p>相关页面：<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../../system-design/DB-switch.html">DB 切换</a>、<a href="../../../../system-design/high-availability.html">高可用设计模式</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" tabindex="0" hidden>
+    <h2>源笔记校正表</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+        <colgroup><col style="width:43%"><col style="width:57%"></colgroup>
+        <thead>
+          <tr><th>源笔记说法</th><th>校正</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>多数 Sentinel 认为主节点不可用时，标记为主观下线（SDOWN）。</td>
+            <td><ul><li>单个 Sentinel 的本地判断是 SDOWN。</li><li>达到 quorum 的 Sentinel 共同同意后进入 ODOWN。</li></ul></td>
+          </tr>
+          <tr>
+            <td>多数 Sentinel 开始选举一个新的 Redis master，通常使用 Raft 或类似共识算法。</td>
+            <td><ul><li>多数票先选出负责本次故障转移的 leader Sentinel。</li><li>leader 再按副本优先级、复制进度和 run ID 选出新 master。</li><li>Sentinel 的 leader 选举受 Raft 风格影响，但不用 Raft 复制 Redis 数据。</li></ul></td>
+          </tr>
+          <tr>
+            <td>Sentinel 通知客户端故障转移，通常发送 MOVED 或 ASK 响应。</td>
+            <td><ul><li>MOVED / ASK 属于 Redis Cluster 的重定向语义。</li><li>Sentinel 通过 <code>SENTINEL get-master-addr-by-name</code>、Pub/Sub 事件以及支持 Sentinel 的客户端库提供新 master 地址。</li></ul></td>
+          </tr>
+          <tr>
+            <td>下线的节点恢复后，Sentinel 允许它重新加入集群。</td>
+            <td><ul><li>Sentinel 会按当前配置重新配置它。</li><li>旧 master 通常被配置为新 master 的 replica，历史数据可能被丢弃或需要重新同步。</li></ul></td>
+          </tr>
+          <tr>
+            <td>很少听说类似 Redis Sentinel 的分布式系统。</td>
+            <td><ul><li>数据库侧有 MHA / Orchestrator / Patroni 等 HA 控制工具。</li><li>etcd / ZooKeeper / Consul 提供通用的选举、租约和配置分发。</li><li>Sentinel 的特别之处是 Redis 自带、面向 Redis 主从，并和 Redis 协议深度集成。</li></ul></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>部署检查</h2>
+    <ul class="plain">
+      <li><strong>至少三个 Sentinel：</strong>放在独立故障域，常见规模为 3 或 5 个；少于三个无法可靠覆盖 master 所在机器一起故障的情况。</li>
+      <li><strong>quorum 与多数分开设置：</strong>quorum 决定何时进入 ODOWN；故障转移仍需多数可达 Sentinel 的投票。不要用“两个 Sentinel + quorum 1”作为生产 HA。</li>
+      <li><strong>确认客户端支持：</strong>客户端必须会从 Sentinel 查询 master、处理切换；否则要准备代理、VIP 或脚本重定向。</li>
+      <li><strong>调参与测试：</strong>根据网络和执行时间设置 <code>down-after-milliseconds</code>、<code>failover-timeout</code>、<code>parallel-syncs</code>，并在测试环境实际演练故障转移。</li>
+      <li><strong>网络与鉴权：</strong>
+        <ul>
+          <li>Sentinel 的 26379 端口需要对其他 Sentinel 开放。</li>
+          <li>有密码或 ACL 时配置 <code>sentinel auth-pass</code> / <code>sentinel auth-user</code>。</li>
+          <li>Docker / NAT 环境要处理 announce 地址。</li>
+        </ul>
+      </li>
+      <li><strong>丢写边界：</strong>如果业务不能接受明显的丢写窗口，评估 <code>min-replicas-to-write</code> 和 <code>min-replicas-max-lag</code> 的可用性代价。</li>
+    </ul>
+
+    <h2>版本与来源</h2>
+    <p>Sentinel 2 是当前文档描述的版本，自 Redis 2.8 起随 Redis 发布；Sentinel 1（Redis 2.6）已废弃。阅读旧资料时，注意把 Sentinel 的主从故障转移和 Redis Cluster 的 slot 重定向分开。</p>
+    <p>相关页面：<a href="hbase.html">HBase</a>、<a href="cassandra.html">Cassandra</a>、<a href="dynamodb.html">DynamoDB</a>、<a href="../../landscape.html">分布式存储系统总览</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../../../system-design/DB-switch.html">DB 切换</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《Redis Sentinel》（有道云笔记 · 开源系统内核分布式）。源笔记的 1 张架构图保存为 <code>assets/redis-sentinel/01.png</code>：master / replica、三个 Sentinel 和客户端，标注了 <code>quorum = 2</code>。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>Redis：<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/" target="_blank" rel="noopener">High availability with Redis Sentinel</a>。本页的 SDOWN / ODOWN、quorum、leader 选举、副本选择与配置传播均参照该文档。</li>
+      <li>Redis：<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/replication/" target="_blank" rel="noopener">Replication</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/scaling/" target="_blank" rel="noopener">Scale with Redis Cluster</a>。</li>
+      <li>相关：<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../../system-design/DB-switch.html">DB 切换</a>、<a href="../../../../system-design/high-availability.html">高可用设计模式</a>、<a href="../../../../system-design/caching-and-messaging.html">缓存与消息队列选型</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../../fundamentals/reader.js"></script>
+</body>
+</html>

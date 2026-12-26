@@ -107,7 +107,20 @@
           <tr><th>方向</th><th>典型做法</th><th>收益</th><th>代价 / 风险</th></tr>
         </thead>
         <tbody>
-          <tr><td>算法优化</td><td>降低时间 / 空间复杂度；避免重复计算、N+1、全量扫描；选择更合适的数据结构；预计算</td><td>往往收益大、成本低；单机即可见效</td><td>需要测量热点；复杂度改进可能牺牲可读性、内存或精度；算法错误风险</td></tr>
+          <tr><td>算法优化</td><td>
+<ul>
+  <li>降低时间 / 空间复杂度。</li>
+  <li>避免重复计算、N+1、全量扫描。</li>
+  <li>选择更合适的数据结构。</li>
+  <li>预计算。</li>
+</ul>
+</td><td>往往收益大、成本低；单机即可见效</td><td>
+<ul>
+  <li>需要测量热点。</li>
+  <li>复杂度改进可能牺牲可读性、内存或精度。</li>
+  <li>算法错误风险。</li>
+</ul>
+</td></tr>
           <tr><td>架构优化</td><td>sharding、replica、cache、queue、读写分离、CDN、并行 / 异步</td><td>提升吞吐、降低延迟、隔离负载</td><td>分布式复杂度、一致性 / 运维成本；可能把瓶颈转移到路由、网络或缓存</td></tr>
           <tr><td>分段读取 / 流式处理</td><td>分页、keyset pagination、chunk / batch 读取、流式消费；避免一次把全部数据载入内存</td><td>降低峰值内存、缩短响应、可背压</td><td>多次往返、游标 / 一致性、批大小与延迟的权衡；分页排序 / 跳过成本</td></tr>
           <tr><td>数据库优化</td><td>SQL、索引、配置、数据模型、事务 / 锁、分区 / 分片、读写分离、缓存</td><td>直接减少 I/O、CPU、锁等待和网络往返</td><td>schema / 数据迁移、写入放大、复制延迟、跨分片复杂度</td></tr>
@@ -157,13 +170,77 @@
           <tr><th>手段</th><th>主要针对</th><th>怎么做</th><th>代价 / 注意</th></tr>
         </thead>
         <tbody>
-          <tr><td>Cache / buffer / CDN</td><td>重复读、跨设备速率差、远端延迟</td><td>缓存数据 / 计算结果；buffer 平滑生产者和消费者速度；CDN 把静态内容放在边缘</td><td>缓存一致性、失效、穿透 / 击穿 / 雪崩；write buffer 的持久性和顺序；CDN 的私有内容 / purge 问题</td></tr>
-          <tr><td>Queue</td><td>突发流量、异步解耦、削峰</td><td>请求先入队，消费者按能力处理；backpressure / 限流</td><td>增加端到端延迟；顺序、重复、积压、死信；队列本身可能成为瓶颈 / 单点</td></tr>
-          <tr><td>批处理 + 异步</td><td>高频小请求、fsync / RPC 固定开销</td><td>合并写入 / 网络请求 / 文件系统调用；group commit；后台任务</td><td>延迟换吞吐；批越大、等待越久；崩溃时批量状态、幂等和重试；可能影响可用性</td></tr>
-          <tr><td>Load balance</td><td>实例负载不均、无状态扩容</td><td>L4 / L7 / DNS / 客户端负载均衡；健康检查；对 stateful 使用一致性哈希 / slot</td><td>LB / DNS 自身瓶颈或 SPOF；粘性会话；健康检查误判；不均匀的请求成本</td></tr>
-          <tr><td>并行计算</td><td>可独立拆分的 CPU / I/O 工作</td><td>线程池、异步任务、MapReduce / 分区并行、Scatter-Gather</td><td>协调开销；共享资源竞争；fan-out 尾延迟；线程 / 连接耗尽；结果合并</td></tr>
-          <tr><td>Replication</td><td>读扩展、可用性、数据安全</td><td>只读副本、跨节点 / 跨机房副本、quorum / 共识</td><td>写放大、复制延迟、一致性 / 冲突；写吞吐通常受 leader / quorum 限制；见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a></td></tr>
-          <tr><td>Sharding</td><td>数据容量、写入吞吐、并行处理</td><td>按 key / 范围 / 哈希分片；分区路由；重平衡</td><td>跨分片查询 / 事务、热点、迁移；见<a href="../storage-internal/fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a></td></tr>
+          <tr><td>Cache / buffer / CDN</td><td>重复读、跨设备速率差、远端延迟</td><td>
+<ul>
+  <li>缓存数据 / 计算结果。</li>
+  <li>buffer 平滑生产者和消费者速度。</li>
+  <li>CDN 把静态内容放在边缘。</li>
+</ul>
+</td><td>
+<ul>
+  <li>缓存一致性、失效、穿透 / 击穿 / 雪崩。</li>
+  <li>write buffer 的持久性和顺序。</li>
+  <li>CDN 的私有内容 / purge 问题。</li>
+</ul>
+</td></tr>
+          <tr><td>Queue</td><td>突发流量、异步解耦、削峰</td><td>请求先入队，消费者按能力处理；backpressure / 限流</td><td>
+<ul>
+  <li>增加端到端延迟。</li>
+  <li>顺序、重复、积压、死信。</li>
+  <li>队列本身可能成为瓶颈 / 单点。</li>
+</ul>
+</td></tr>
+          <tr><td>批处理 + 异步</td><td>高频小请求、fsync / RPC 固定开销</td><td>
+<ul>
+  <li>合并写入 / 网络请求 / 文件系统调用。</li>
+  <li>group commit。</li>
+  <li>后台任务。</li>
+</ul>
+</td><td>
+<ul>
+  <li>延迟换吞吐。</li>
+  <li>批越大、等待越久。</li>
+  <li>崩溃时批量状态、幂等和重试。</li>
+  <li>可能影响可用性。</li>
+</ul>
+</td></tr>
+          <tr><td>Load balance</td><td>实例负载不均、无状态扩容</td><td>
+<ul>
+  <li>L4 / L7 / DNS / 客户端负载均衡。</li>
+  <li>健康检查。</li>
+  <li>对 stateful 使用一致性哈希 / slot。</li>
+</ul>
+</td><td>
+<ul>
+  <li>LB / DNS 自身瓶颈或 SPOF。</li>
+  <li>粘性会话。</li>
+  <li>健康检查误判。</li>
+  <li>不均匀的请求成本。</li>
+</ul>
+</td></tr>
+          <tr><td>并行计算</td><td>可独立拆分的 CPU / I/O 工作</td><td>线程池、异步任务、MapReduce / 分区并行、Scatter-Gather</td><td>
+<ul>
+  <li>协调开销。</li>
+  <li>共享资源竞争。</li>
+  <li>fan-out 尾延迟。</li>
+  <li>线程 / 连接耗尽。</li>
+  <li>结果合并。</li>
+</ul>
+</td></tr>
+          <tr><td>Replication</td><td>读扩展、可用性、数据安全</td><td>只读副本、跨节点 / 跨机房副本、quorum / 共识</td><td>
+<ul>
+  <li>写放大、复制延迟、一致性 / 冲突。</li>
+  <li>写吞吐通常受 leader / quorum 限制。</li>
+  <li>见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>。</li>
+</ul>
+</td></tr>
+          <tr><td>Sharding</td><td>数据容量、写入吞吐、并行处理</td><td>
+<ul>
+  <li>按 key / 范围 / 哈希分片。</li>
+  <li>分区路由。</li>
+  <li>重平衡。</li>
+</ul>
+</td><td>跨分片查询 / 事务、热点、迁移；见<a href="../storage-internal/fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a></td></tr>
         </tbody>
       </table>
     </div>
@@ -248,16 +325,79 @@
           <tr><th>方向</th><th>常见手段</th><th>收益</th><th>代价 / 注意</th></tr>
         </thead>
         <tbody>
-          <tr><td>SQL / 执行计划</td><td>看执行计划、索引命中、扫描行数；避免 SELECT *、N+1、全表扫描；优化 join / 排序 / 分页；减少请求往返</td><td>常是最直接、最低风险的收益</td><td>统计信息 / 数据分布变化会改变计划；索引有写放大和存储成本</td></tr>
-          <tr><td>索引</td><td>复合索引、覆盖索引、唯一约束；避免冗余索引；按查询模式设计</td><td>减少扫描 / 临时表 / 排序；提升点查 / 范围查</td><td>写入和存储成本；过多索引拖慢写入；低选择度索引收益有限</td></tr>
-          <tr><td>数据库配置</td><td>buffer pool / shared_buffers、连接数、work_mem / sort / hash 内存、WAL / checkpoint、fsync、autovacuum / compaction；参考 PostgreSQL、MySQL、所用引擎文档</td><td>减少 I/O、缓存更多热页、降低等待</td><td>参数依赖硬件 / 负载；盲目加大内存 / 连接数可能造成 swap、OOM、锁竞争；需要压测</td></tr>
-          <tr><td>数据模型</td><td>简化表 / 字段、当前与历史数据分开、合理类型 / 编码；必要时垂直拆分宽表</td><td>减少 I/O、索引大小、缓存压力</td><td>schema / 应用迁移；拆分后 join 变多或需要中间层；历史数据归档要考虑查询</td></tr>
+          <tr><td>SQL / 执行计划</td><td>
+<ul>
+  <li>看执行计划、索引命中、扫描行数。</li>
+  <li>避免 SELECT *、N+1、全表扫描。</li>
+  <li>优化 join / 排序 / 分页。</li>
+  <li>减少请求往返。</li>
+</ul>
+</td><td>常是最直接、最低风险的收益</td><td>统计信息 / 数据分布变化会改变计划；索引有写放大和存储成本</td></tr>
+          <tr><td>索引</td><td>
+<ul>
+  <li>复合索引、覆盖索引、唯一约束。</li>
+  <li>避免冗余索引。</li>
+  <li>按查询模式设计。</li>
+</ul>
+</td><td>减少扫描 / 临时表 / 排序；提升点查 / 范围查</td><td>
+<ul>
+  <li>写入和存储成本。</li>
+  <li>过多索引拖慢写入。</li>
+  <li>低选择度索引收益有限。</li>
+</ul>
+</td></tr>
+          <tr><td>数据库配置</td><td>buffer pool / shared_buffers、连接数、work_mem / sort / hash 内存、WAL / checkpoint、fsync、autovacuum / compaction；参考 PostgreSQL、MySQL、所用引擎文档</td><td>减少 I/O、缓存更多热页、降低等待</td><td>
+<ul>
+  <li>参数依赖硬件 / 负载。</li>
+  <li>盲目加大内存 / 连接数可能造成 swap、OOM、锁竞争。</li>
+  <li>需要压测。</li>
+</ul>
+</td></tr>
+          <tr><td>数据模型</td><td>简化表 / 字段、当前与历史数据分开、合理类型 / 编码；必要时垂直拆分宽表</td><td>减少 I/O、索引大小、缓存压力</td><td>
+<ul>
+  <li>schema / 应用迁移。</li>
+  <li>拆分后 join 变多或需要中间层。</li>
+  <li>历史数据归档要考虑查询。</li>
+</ul>
+</td></tr>
           <tr><td>反范式 / 冗余</td><td>在表里保存冗余字段、聚合结果</td><td>减少 join / 聚合计算</td><td>数据冗余、写放大、可能破坏一致性 / C 属性；原笔记建议没有性能问题通常不要做</td></tr>
           <tr><td>预计算 / 聚合表</td><td>把统计 / 报表结果写入新表或物化视图；定时 / 增量刷新</td><td>读快；适合读多写少 / 固定聚合</td><td>刷新成本、延迟 / 旧数据、写入 / 变更同步；物化视图 / 缓存的维护策略</td></tr>
-          <tr><td>事务 / 锁</td><td>缩短事务、避免长事务、减少锁粒度 / 锁持有时间、拆分大事务；检查死锁 / 写写冲突</td><td>降低阻塞、提升并发</td><td>原子性 / 业务边界；拆分后可能需要补偿；见<a href="../storage-internal/fundamentals/standalone/transactions.html">单机事务</a></td></tr>
-          <tr><td>缓存</td><td>结果缓存、对象缓存、查询缓存、Redis / 本地缓存、CDN</td><td>挡住重复读；降低数据库负载</td><td>不一致 / 失效 / 雪崩；缓存不是主存储；见<a href="caching-and-messaging.html">缓存</a></td></tr>
-          <tr><td>读写分离</td><td>只读副本承接读流量；路由读 / 写</td><td>扩展读；隔离分析 / 报表查询</td><td>副本延迟、旧读、read-your-writes；见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>；需要业务能容忍</td></tr>
-          <tr><td>分表 / 分片</td><td>历史 / 时间分表；垂直分表（宽表拆成多张）；水平分表 / sharding（按业务 key）；读写分离 + 缓存</td><td>降低单表 / 单库容量和写压力；隔离冷热 / 宽表</td><td>跨分片 join / 事务；应用 / 中间件改造；需要路由与重平衡；见<a href="../storage-internal/fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a></td></tr>
+          <tr><td>事务 / 锁</td><td>缩短事务、避免长事务、减少锁粒度 / 锁持有时间、拆分大事务；检查死锁 / 写写冲突</td><td>降低阻塞、提升并发</td><td>
+<ul>
+  <li>原子性 / 业务边界。</li>
+  <li>拆分后可能需要补偿。</li>
+  <li>见<a href="../storage-internal/fundamentals/standalone/transactions.html">单机事务</a>。</li>
+</ul>
+</td></tr>
+          <tr><td>缓存</td><td>结果缓存、对象缓存、查询缓存、Redis / 本地缓存、CDN</td><td>挡住重复读；降低数据库负载</td><td>
+<ul>
+  <li>不一致 / 失效 / 雪崩。</li>
+  <li>缓存不是主存储。</li>
+  <li>见<a href="caching-and-messaging.html">缓存</a>。</li>
+</ul>
+</td></tr>
+          <tr><td>读写分离</td><td>只读副本承接读流量；路由读 / 写</td><td>扩展读；隔离分析 / 报表查询</td><td>
+<ul>
+  <li>副本延迟、旧读、read-your-writes。</li>
+  <li>见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>。</li>
+  <li>需要业务能容忍。</li>
+</ul>
+</td></tr>
+          <tr><td>分表 / 分片</td><td>
+<ul>
+  <li>历史 / 时间分表。</li>
+  <li>垂直分表（宽表拆成多张）。</li>
+  <li>水平分表 / sharding（按业务 key）。</li>
+  <li>读写分离 + 缓存。</li>
+</ul>
+</td><td>降低单表 / 单库容量和写压力；隔离冷热 / 宽表</td><td>
+<ul>
+  <li>跨分片 join / 事务。</li>
+  <li>应用 / 中间件改造。</li>
+  <li>需要路由与重平衡。</li>
+  <li>见<a href="../storage-internal/fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>。</li>
+</ul>
+</td></tr>
         </tbody>
       </table>
     </div>
@@ -299,14 +439,126 @@
           <tr><th>来源</th><th>表现</th><th>缓解</th><th>代价 / 注意</th></tr>
         </thead>
         <tbody>
-          <tr><td>协调 / 共识</td><td>Raft / Paxos / quorum / 2PC 需要多数派 RTT、持久化和日志；锁 / 租约 / 成员变更也要协调</td><td>缩小共识组 / 事务范围；减少每请求的协调；批量 / group commit；缓存读；单分区 / 单 key 设计；用 lease / read replica（定义清楚一致性）</td><td>降低协调可能削弱线性一致 / 原子提交；缓存和副本带来旧读；不要把一致性偷偷换取速度</td></tr>
-          <tr><td>fan-out / scatter-gather</td><td>一个请求发到很多分片 / 服务，等待所有结果；尾延迟被最慢分支支配；分支失败要重试 / 合并</td><td>减少 fan-out；预聚合 / 物化视图；本地索引 / 分区键设计；异步并行 + 超时；hedged request（谨慎）</td><td>预聚合会有延迟 / 刷新；并行 fan-out 增加下游负载；hedged 请求浪费资源</td></tr>
-          <tr><td>尾延迟 / straggler</td><td>p99 由慢节点、GC、磁盘抖动、慢副本、网络重传、队列造成；平均值掩盖问题</td><td>请求 deadline / 超时；隔离 / 摘除慢节点；减少 fan-out；hedged requests；副本读；分位数监控；负载均衡避免热点</td><td>超时 / 重试会增加负载；hedged 请求增加请求量；摘除慢节点可能误判容灾</td></tr>
-          <tr><td>重试 / 超时</td><td>调用方超时后重试，多个层同时重试，放大流量；抖动 + 雷群；重复副作用</td><td>指数退避 + 抖动；重试预算 / 断路器；幂等；只在可安全重试的请求上重试；端到端 deadline</td><td>不重试可能影响可用性；幂等和去重需要额外存储 / 逻辑</td></tr>
-          <tr><td>网络 / 服务链</td><td>DNS、TLS、连接建立、RPC / 序列化、跨地域 RTT、过多跳数；服务网格中间代理</td><td>连接复用 / keep-alive / 连接池；DNS 缓存；压缩；减少跨网络调用；批量；就近 / 同机房读取；把同步链改异步</td><td>缓存 TTL / 旧地址；压缩增加 CPU；异步改变语义和错误处理</td></tr>
-          <tr><td>路由 / 元数据 / 控制面</td><td>每次请求查“key 在哪个节点 / 服务在哪”；中心路由 / 元数据服务成为热点或单点</td><td>客户端缓存路由；分区元数据；本地缓存服务发现；重定向 / 重试；控制面与数据面分离</td><td>旧映射、路由信息一致性、缓存失效；见<a href="../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a></td></tr>
-          <tr><td>队列 / 异步</td><td>端到端延迟 = 排队时间 + 处理时间；积压 / backlog、死信、重试</td><td>容量 / 并发控制；优先级队列；backpressure；监控队列深度；批量消费</td><td>异步结果一致性、顺序、重复；队列本身有吞吐上限</td></tr>
-          <tr><td>复制 / 一致性</td><td>写等待副本 / quorum；读副本延迟；multi-leader 冲突；跨区域复制</td><td>读本地副本 / 读主；只把需要强一致的读放 leader；合并 / CRDT；减少跨区域同步；批量 / pipeline 复制</td><td>最终一致、旧读、冲突、可用性；见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>、<a href="../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a></td></tr>
+          <tr><td>协调 / 共识</td><td>Raft / Paxos / quorum / 2PC 需要多数派 RTT、持久化和日志；锁 / 租约 / 成员变更也要协调</td><td>
+<ul>
+  <li>缩小共识组 / 事务范围。</li>
+  <li>减少每请求的协调。</li>
+  <li>批量 / group commit。</li>
+  <li>缓存读。</li>
+  <li>单分区 / 单 key 设计。</li>
+  <li>用 lease / read replica（定义清楚一致性）。</li>
+</ul>
+</td><td>
+<ul>
+  <li>降低协调可能削弱线性一致 / 原子提交。</li>
+  <li>缓存和副本带来旧读。</li>
+  <li>不要把一致性偷偷换取速度。</li>
+</ul>
+</td></tr>
+          <tr><td>fan-out / scatter-gather</td><td>
+<ul>
+  <li>一个请求发到很多分片 / 服务，等待所有结果。</li>
+  <li>尾延迟被最慢分支支配。</li>
+  <li>分支失败要重试 / 合并。</li>
+</ul>
+</td><td>
+<ul>
+  <li>减少 fan-out。</li>
+  <li>预聚合 / 物化视图。</li>
+  <li>本地索引 / 分区键设计。</li>
+  <li>异步并行 + 超时。</li>
+  <li>hedged request（谨慎）。</li>
+</ul>
+</td><td>
+<ul>
+  <li>预聚合会有延迟 / 刷新。</li>
+  <li>并行 fan-out 增加下游负载。</li>
+  <li>hedged 请求浪费资源。</li>
+</ul>
+</td></tr>
+          <tr><td>尾延迟 / straggler</td><td>p99 由慢节点、GC、磁盘抖动、慢副本、网络重传、队列造成；平均值掩盖问题</td><td>
+<ul>
+  <li>请求 deadline / 超时。</li>
+  <li>隔离 / 摘除慢节点。</li>
+  <li>减少 fan-out。</li>
+  <li>hedged requests。</li>
+  <li>副本读。</li>
+  <li>分位数监控。</li>
+  <li>负载均衡避免热点。</li>
+</ul>
+</td><td>
+<ul>
+  <li>超时 / 重试会增加负载。</li>
+  <li>hedged 请求增加请求量。</li>
+  <li>摘除慢节点可能误判容灾。</li>
+</ul>
+</td></tr>
+          <tr><td>重试 / 超时</td><td>
+<ul>
+  <li>调用方超时后重试，多个层同时重试，放大流量。</li>
+  <li>抖动 + 雷群。</li>
+  <li>重复副作用。</li>
+</ul>
+</td><td>
+<ul>
+  <li>指数退避 + 抖动。</li>
+  <li>重试预算 / 断路器。</li>
+  <li>幂等。</li>
+  <li>只在可安全重试的请求上重试。</li>
+  <li>端到端 deadline。</li>
+</ul>
+</td><td>不重试可能影响可用性；幂等和去重需要额外存储 / 逻辑</td></tr>
+          <tr><td>网络 / 服务链</td><td>DNS、TLS、连接建立、RPC / 序列化、跨地域 RTT、过多跳数；服务网格中间代理</td><td>
+<ul>
+  <li>连接复用 / keep-alive / 连接池。</li>
+  <li>DNS 缓存。</li>
+  <li>压缩。</li>
+  <li>减少跨网络调用。</li>
+  <li>批量。</li>
+  <li>就近 / 同机房读取。</li>
+  <li>把同步链改异步。</li>
+</ul>
+</td><td>
+<ul>
+  <li>缓存 TTL / 旧地址。</li>
+  <li>压缩增加 CPU。</li>
+  <li>异步改变语义和错误处理。</li>
+</ul>
+</td></tr>
+          <tr><td>路由 / 元数据 / 控制面</td><td>每次请求查“key 在哪个节点 / 服务在哪”；中心路由 / 元数据服务成为热点或单点</td><td>
+<ul>
+  <li>客户端缓存路由。</li>
+  <li>分区元数据。</li>
+  <li>本地缓存服务发现。</li>
+  <li>重定向 / 重试。</li>
+  <li>控制面与数据面分离。</li>
+</ul>
+</td><td>旧映射、路由信息一致性、缓存失效；见<a href="../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a></td></tr>
+          <tr><td>队列 / 异步</td><td>端到端延迟 = 排队时间 + 处理时间；积压 / backlog、死信、重试</td><td>
+<ul>
+  <li>容量 / 并发控制。</li>
+  <li>优先级队列。</li>
+  <li>backpressure。</li>
+  <li>监控队列深度。</li>
+  <li>批量消费。</li>
+</ul>
+</td><td>异步结果一致性、顺序、重复；队列本身有吞吐上限</td></tr>
+          <tr><td>复制 / 一致性</td><td>
+<ul>
+  <li>写等待副本 / quorum。</li>
+  <li>读副本延迟。</li>
+  <li>multi-leader 冲突。</li>
+  <li>跨区域复制。</li>
+</ul>
+</td><td>
+<ul>
+  <li>读本地副本 / 读主。</li>
+  <li>只把需要强一致的读放 leader。</li>
+  <li>合并 / CRDT。</li>
+  <li>减少跨区域同步。</li>
+  <li>批量 / pipeline 复制。</li>
+</ul>
+</td><td>最终一致、旧读、冲突、可用性；见<a href="../storage-internal/fundamentals/problems/replication.html">复制</a>、<a href="../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a></td></tr>
         </tbody>
       </table>
     </div>
@@ -502,5 +754,71 @@
 
 </main>
 <script src="../storage-internal/fundamentals/reader.js"></script>
+
+<!-- 回到顶部 -->
+<style>
+  #backToTop {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 9999;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid rgba(23, 37, 28, .18);
+    border-radius: 50%;
+    background: #17251C;
+    color: #F7FAF7;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(23, 37, 28, .22);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(8px);
+    transition: opacity .2s ease, transform .2s ease, visibility .2s ease, background .2s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #backToTop.is-visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+  }
+  #backToTop:hover {
+    background: #2F6B4F;
+  }
+  #backToTop:focus-visible {
+    outline: 2px solid #2F6B4F;
+    outline-offset: 2px;
+  }
+  @media (max-width: 600px) {
+    #backToTop { right: 16px; bottom: 16px; width: 40px; height: 40px; font-size: 18px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #backToTop { transition: none; }
+  }
+  @media print {
+    #backToTop { display: none; }
+  }
+</style>
+<button id="backToTop" type="button" aria-label="回到顶部" title="回到顶部">↑</button>
+<script>
+  (function () {
+    var topBtn = document.getElementById('backToTop');
+    if (!topBtn) return;
+    var toggle = function () {
+      topBtn.classList.toggle('is-visible', window.scrollY > 300);
+    };
+    window.addEventListener('scroll', toggle, { passive: true });
+    toggle();
+    topBtn.addEventListener('click', function () {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+  })();
+</script>
 </body>
 </html>

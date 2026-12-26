@@ -37,6 +37,8 @@ h3 { font-size: 1.02em; color: #2d7a4a; margin: 14px 0 6px; }
 h4 { font-size: 0.95em; color: #3a8b55; margin: 10px 0 4px; }
 p { margin: 6px 0; }
 li { margin: 2px 0; }
+td ul { margin: 4px 0 4px 1.2em; padding: 0 0 0 1em; }
+td li { margin: 2px 0; }
 a { color: #1e6b3b; text-decoration: none; }
 a:hover { text-decoration: underline; }
 .back-link {
@@ -197,7 +199,16 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
   <tr>
     <td>1</td>
     <td><strong>access pattern（读 + 写）</strong></td>
-    <td>通常起决定作用：应用的功能性访问方式是刚性的，反向决定 DB。读形态见下表；写形态看<strong>更新粒度</strong>（整行覆盖 → B+Tree，追加式 → LSM / 时序库）；读写比：读多写少 → 缓存，写多读少 → LSM；<strong>热点与数据倾斜</strong>直接决定分片键。不能只定性，还要给 QPS / 热点 / 读写比的量级</td>
+    <td>
+<p>通常起决定作用：应用的功能性访问方式是刚性的，反向决定 DB。</p>
+<ul>
+  <li>读形态见下表。</li>
+  <li>写形态看<strong>更新粒度</strong>（整行覆盖 → B+Tree，追加式 → LSM / 时序库）。</li>
+  <li>读写比：读多写少 → 缓存，写多读少 → LSM。</li>
+  <li><strong>热点与数据倾斜</strong>直接决定分片键。</li>
+</ul>
+<p>不能只定性，还要给 QPS / 热点 / 读写比的量级。</p>
+</td>
   </tr>
   <tr>
     <td>2</td>
@@ -604,5 +615,71 @@ $$L = \lambda \times W$$
   });
 </script>
 
+
+<!-- 回到顶部 -->
+<style>
+  #backToTop {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 9999;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid rgba(23, 37, 28, .18);
+    border-radius: 50%;
+    background: #17251C;
+    color: #F7FAF7;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(23, 37, 28, .22);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(8px);
+    transition: opacity .2s ease, transform .2s ease, visibility .2s ease, background .2s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #backToTop.is-visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+  }
+  #backToTop:hover {
+    background: #2F6B4F;
+  }
+  #backToTop:focus-visible {
+    outline: 2px solid #2F6B4F;
+    outline-offset: 2px;
+  }
+  @media (max-width: 600px) {
+    #backToTop { right: 16px; bottom: 16px; width: 40px; height: 40px; font-size: 18px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #backToTop { transition: none; }
+  }
+  @media print {
+    #backToTop { display: none; }
+  }
+</style>
+<button id="backToTop" type="button" aria-label="回到顶部" title="回到顶部">↑</button>
+<script>
+  (function () {
+    var topBtn = document.getElementById('backToTop');
+    if (!topBtn) return;
+    var toggle = function () {
+      topBtn.classList.toggle('is-visible', window.scrollY > 300);
+    };
+    window.addEventListener('scroll', toggle, { passive: true });
+    toggle();
+    topBtn.addEventListener('click', function () {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+  })();
+</script>
 </body>
 </html>

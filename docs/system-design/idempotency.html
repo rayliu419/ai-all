@@ -215,5 +215,71 @@ idempotency_key = f"pay-{order_id}"</code></pre>
 <p>相关：<a href="design-pattern.html">常用设计模式</a>（DynamoDB Conditional Write、Outbox）· <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a>（Debezium 的覆盖写幂等案例）· <a href="../index.html">返回索引</a></p>
 </footer>
 </div>
+
+<!-- 回到顶部 -->
+<style>
+  #backToTop {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 9999;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid rgba(23, 37, 28, .18);
+    border-radius: 50%;
+    background: #17251C;
+    color: #F7FAF7;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(23, 37, 28, .22);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(8px);
+    transition: opacity .2s ease, transform .2s ease, visibility .2s ease, background .2s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #backToTop.is-visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+  }
+  #backToTop:hover {
+    background: #2F6B4F;
+  }
+  #backToTop:focus-visible {
+    outline: 2px solid #2F6B4F;
+    outline-offset: 2px;
+  }
+  @media (max-width: 600px) {
+    #backToTop { right: 16px; bottom: 16px; width: 40px; height: 40px; font-size: 18px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #backToTop { transition: none; }
+  }
+  @media print {
+    #backToTop { display: none; }
+  }
+</style>
+<button id="backToTop" type="button" aria-label="回到顶部" title="回到顶部">↑</button>
+<script>
+  (function () {
+    var topBtn = document.getElementById('backToTop');
+    if (!topBtn) return;
+    var toggle = function () {
+      topBtn.classList.toggle('is-visible', window.scrollY > 300);
+    };
+    window.addEventListener('scroll', toggle, { passive: true });
+    toggle();
+    topBtn.addEventListener('click', function () {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+  })();
+</script>
 </body>
 </html>

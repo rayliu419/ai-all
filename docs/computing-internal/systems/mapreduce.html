@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MapReduce：批处理的数据流、Shuffle 与容错 — 计算内核</title>
+<link rel="stylesheet" href="../../storage-internal/fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.fig img { background: #fff; }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+@media (max-width: 480px){ .doc-head h1 { font-size: 2rem; letter-spacing: 0; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../overview.html">计算内核</a><span class="sep">/</span>
+      <a href="../overview.html#pages">系统</a><span class="sep">/</span>
+      <span>批处理</span>
+    </nav>
+    <h1>MapReduce：批处理的数据流、Shuffle 与容错</h1>
+    <p class="lede">MapReduce 把批处理作业交给两个用户函数：map 生成中间键值，reduce 按键聚合。真正值得看的不是这两个 API，而是它围绕“移动计算而不是移动数据”做出的一组固定取舍：任务尽量靠近输入数据，map 中间结果写本地盘，shuffle 负责按 key 分区和排序，失败时重跑任务。本页从 2023 年的原笔记出发，按 Google 2004 论文与当前 Hadoop 实现校正执行流程、术语和边界。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/36CA5C80DDF94471B009AC838983E9A7/" target="_blank" rel="noopener"><span class="ref-title">MapReduce</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="MapReduce" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-pipeline" role="tab" aria-controls="panel-pipeline" aria-selected="false" tabindex="-1">执行流程</button>
+    <button type="button" class="tab" id="tab-shuffle" role="tab" aria-controls="panel-shuffle" aria-selected="false" tabindex="-1">Shuffle 与本地优化</button>
+    <button type="button" class="tab" id="tab-fault" role="tab" aria-controls="panel-fault" aria-selected="false" tabindex="-1">容错与调度</button>
+    <button type="button" class="tab" id="tab-split" role="tab" aria-controls="panel-split" aria-selected="false" tabindex="-1">输入切分与边界</button>
+    <button type="button" class="tab" id="tab-modern" role="tab" aria-controls="panel-modern" aria-selected="false" tabindex="-1">与现代引擎</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>一个 master 协调一批 worker</h2>
+    <p>Google 在 2004 年的 MapReduce 论文里给出的模型很简洁：用户写 <code>map(k1, v1) → list(k2, v2)</code> 和 <code>reduce(k2, list(v2)) → list(v3)</code>。输入被切成很多 split，master 把 map 任务分给 worker；map 输出按 key 分区和排序后，由 reduce worker 通过网络拉取，最后写到分布式文件系统。</p>
+    <p>源笔记先从系统角度概括它：这是一个 leader-based 的协调结构，master 维护 worker 状态和“哪个 worker 正在做什么”的元数据，靠定期心跳发现故障；worker 挂了就把任务移到别的 worker。这个概括适合作为入口，但要补一句：这里的“leader”是一个作业内的调度者，不是复制状态机里的共识 leader。</p>
+
+    <figure class="fig narrow">
+      <img src="../assets/mapreduce/01.png" alt="Hadoop 作业的物理查询执行计划">
+      <figcaption>源笔记图 1：Hadoop 的物理查询执行计划。图中把读入、map、spill、fetch、sort、merge、reduce 串成了同一套作业流水线；可把它当作本页的路线图。</figcaption>
+    </figure>
+
+    <h2>它解决什么，不解决什么</h2>
+    <ul class="plain">
+      <li><strong>适合：</strong>大规模、一次性的批处理，输入是已经放在文件系统里的数据集，计算可以拆成 map 和 reduce 两个阶段。</li>
+      <li><strong>不适合直接做：</strong>低延迟查询、需要多次迭代的图计算或机器学习、跨阶段共享内存的流水线。每轮 job 都要把中间结果落盘，固定开销大。</li>
+      <li><strong>它不是数据库：</strong>没有索引、事务和任意查询语言；SQL 需要另加一层（例如 Hive）编译成 MapReduce 或其他执行计划。</li>
+      <li><strong>它不等于“所有分布式计算”：</strong>调度、迭代计算、流式计算和容错快照都有各自的模型，见本目录的 <a href="flink.html">Flink</a>、<a href="job-scheduling.html">任务调度</a> 与 <a href="../algorithms/distributed-snapshot.html">分布式快照</a>。</li>
+    </ul>
+
+    <h2>论文、实现与今天的边界</h2>
+    <p>Google 论文描述的是模型和自己内部实现；Hadoop MapReduce 是一个开源实现，运行在 HDFS 和 YARN 上。论文里的 master 故障处理、任务重跑和本地磁盘使用方式，到了 Hadoop 里有许多实现细节和配置项。阅读时要区分“论文里的设计决定”和“某个版本的默认配置”，例如源笔记引用的 64MB block 是旧 Hadoop 的默认值，当前 HDFS 的默认 block size 已经是 128MB。</p>
+
+    <div class="callout">
+      <p><strong>阅读主线：</strong>输入怎么切分 → map 输出怎么分区、排序和落到本地盘 → reducer 怎么拉取和合并 → 任务失败后从哪里重来。先把这条线走通，再看 combiner、数据倾斜和现代引擎的对比，就不容易把 MapReduce 当成“会跑 map 和 reduce 的 Spark”。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-pipeline" role="tabpanel" hidden aria-labelledby="tab-pipeline" tabindex="0">
+    <h2>从文件到输出的六个阶段</h2>
+    <p>一个 job 的执行可以拆成下面的阶段。源笔记的图 2 把这条链路画得很清楚：先把 HDFS 文件切成 split，再进入 map、spill、copy、sort、reduce，最后把每个 reducer 的结果写回 HDFS。</p>
+
+    <figure class="fig">
+      <img src="../assets/mapreduce/02.png" alt="HDFS split、map、spill、copy、sort、reduce 到 HDFS part 的流程">
+      <figcaption>源笔记图 2：HDFS split → map → spill → copy → sort → reduce → HDFS part。注意 map 的输出先写本地盘，reduce 的输出才写回 HDFS。</figcaption>
+    </figure>
+
+    <ul class="plain">
+      <li><strong>1. 输入切分：</strong>InputFormat 把输入文件切成 InputSplit；每个 split 通常对应一个 map task，split 里记录文件、偏移、长度和所在的 DataNode 位置。</li>
+      <li><strong>2. map：</strong>RecordReader 从 split 里读出一条条记录并交给 map 函数；map 输出 <code>(k2, v2)</code>，进入内存缓冲区。</li>
+      <li><strong>3. spill：</strong>缓冲区达到阈值后，按 key 分区、排序并写成一个 spill 文件；可以选择先在本地执行 combiner。</li>
+      <li><strong>4. shuffle：</strong>reduce worker 通过 HTTP 从各个 map 节点拉取自己负责的 partition；本地和远程的 spill 文件最后归并排序。</li>
+      <li><strong>5. reduce：</strong>reduce 函数对同一个 key 的 values 做聚合，结果写到 HDFS 的一个 part 文件。</li>
+      <li><strong>6. 提交：</strong>所有 reduce 成功后，输出目录出现成功标记；输出文件的写入通常借助临时文件或 committer，避免任务失败时留下看似成功的结果。</li>
+    </ul>
+
+    <h2>为什么中间结果要落到本地盘</h2>
+    <p>map 的输出不需要作为长期数据保存，也不会被 HDFS 复制。它只是本次 job 的中间数据，reduce 拉取后就可以丢弃。把它放在本地磁盘有两个直接效果：少一次 HDFS 写入和副本同步，也允许失败的 map 任务通过重跑重新生成中间结果。代价是：map 节点挂掉时，已经完成的 map 输出不可用，必须重新执行这些 map task。</p>
+
+    <h2>一个数据流视角</h2>
+    <p>可以把 MapReduce 看成“受限的两阶段数据流”：固定只有 map 和 reduce 两段，阶段之间必须经过 shuffle。Spark 把“两阶段”扩展成了可组合的 DAG，Flink 进一步把有界输入和持续输入都放进同一套数据流模型。它们都保留了 MapReduce 的两个重要概念：按 key 分区和 shuffle，但不再把“每次都必须落盘”当成唯一路径。</p>
+    <p>相关页面：<a href="../../storage-internal/systems/distributed/distributed-fs/hdfs.html">HDFS</a> 解释了 block 与副本，<a href="../../storage-internal/systems/distributed/distributed-fs/gfs.html">GFS</a> 解释了这类批处理文件系统的设计前提，<a href="../../system-design/data-processing-and-olap.html">数据处理与 OLAP</a> 把批处理放回更大的数据架构里。</p>
+  </section>
+
+  <section class="panel" id="panel-shuffle" role="tabpanel" hidden aria-labelledby="tab-shuffle" tabindex="0">
+    <h2>分区、排序与 combiner</h2>
+    <p>源笔记的细节问题 0 抓住了一个关键点：map 输出在进入 shuffle 前，会先决定去哪个 reducer，并按 key 排序。这个“先分区、再排序”的动作让 reducer 端只需要做归并，而不必在拿到全部数据后重新排序。</p>
+
+    <h2>Partitioner：同一个 key 去哪里</h2>
+    <ul class="plain">
+      <li><strong>默认：</strong>HashPartitioner 对 key 做哈希后对 reduce 数取模，同一个 key 总会进入同一个 partition。</li>
+      <li><strong>可定制：</strong>可以按业务字段做分区，以均衡负载或控制局部性；分区的数量等于 reducer 的数量。</li>
+      <li><strong>热点：</strong>如果某个 key 特别热，无论怎么哈希，它都只会进入一个 reducer。combiner 能减少传输量，但不能把一个 key 拆给多个 reducer。</li>
+      <li><strong>处理倾斜：</strong>可以加盐拆分热点 key、两阶段聚合、为热点 key 单独设置分区，或者把热点 join 改成广播 join。要同时看数据倾斜和 reducer 数量。</li>
+    </ul>
+
+    <h2>Combiner：本地先做一次小 reduce</h2>
+    <p>源笔记用“球年份最高气温”的例子说明 combiner：Map1 先得到 1950 年的局部最大值 20，Map2 得到 25，这样只需传输两条记录，而不是全部原始值。WordCount 也是同样的思路：在本地先对单词计数，再按 key 发往 reducer。</p>
+    <ul class="plain">
+      <li><strong>调用次数不保证：</strong>combiner 可能在 spill、merge 或 reduce 前被调用，也可能一次都不调用。不能用它保证某个副作用恰好发生一次。</li>
+      <li><strong>函数要求：</strong>合并操作要满足结合律和交换律，避免依赖输入顺序或全局状态。最大值、求和、计数适合；平均值不能直接套一个简单的 combiner 而不保存分子和分母。</li>
+      <li><strong>不是 reduce 的替代品：</strong>combiner 只减少网络与落盘数据量，最终仍由 reducer 按 key 做完整聚合。</li>
+    </ul>
+
+    <h2>Reduce 为什么收到 &lt;key, Iterable&gt;</h2>
+    <p>源笔记问：为什么 reduce 的参数不是“某个 key 对应的 list”，而是 <code>&lt;key, Iterable&lt;V&gt;&gt;</code>？因为框架要把同一个 key 的所有 value 交给一个函数处理，同时不能要求一次性把所有 value 物化到内存里。迭代器让 reduce 可以流式处理这些值，代价是用户在需要保留值时必须自己复制对象；Hadoop 的 values 迭代器还会复用对象实例。</p>
+    <p>这也解释了 WordCount 的结果：reduce 拿到的是某个单词对应的所有 <code>1</code>，把它们求和后输出 <code>(word, count)</code>。源笔记里“把 key 对应的 int 合成一个 list”只是对 combiner 输出形式的口语化描述，combiner 的实际输出仍是 <code>(key, value)</code> 对。</p>
+
+    <div class="callout">
+      <p><strong>源笔记的要点保留：</strong></p>
+      <ul>
+        <li>移动计算而不是移动数据。</li>
+        <li>map 输出写本地盘。</li>
+        <li>map 尽量在数据所在节点执行。</li>
+        <li>combiner 用来减少 map 到 reduce 的传输。</li>
+        <li>同一个 key 默认只进一个 reducer，因此会出现数据倾斜。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-fault" role="tabpanel" hidden aria-labelledby="tab-fault" tabindex="0">
+    <h2>Master 是协调者，故障靠重跑处理</h2>
+    <p>源笔记把容错写成几条规则：</p>
+    <ul class="plain">
+      <li>定期发送心跳。</li>
+      <li>worker 挂了，master 发现后把任务移到其他 worker。</li>
+      <li>worker 重复执行时，master 丢弃重复的完成消息。</li>
+      <li>master 挂了，最初的版本会让 worker 的工作都取消。</li>
+    </ul>
+    <p>这个框架是对的，但要注意 master 自身、任务级重试，以及“至少一次”的运行语义。</p>
+
+    <h2>Worker 失败</h2>
+    <ul class="plain">
+      <li><strong>已完成 map 的节点失败：</strong>该节点上的 map 中间输出已经不可用，这些 map task 需要在别的节点重跑。</li>
+      <li><strong>已完成 reduce 的节点失败：</strong>如果输出已经提交到 HDFS，通常不需要重跑；如果还处于任务未提交阶段，则重跑这个 reduce task。</li>
+      <li><strong>运行中任务：</strong>master 通过心跳超时发现失败，把任务重新分配给其他 worker。</li>
+      <li><strong>网络分区：</strong>worker 可能实际还在执行，但 master 认为它挂了；于是同一个 task 可能被两个 attempt 同时执行。</li>
+    </ul>
+
+    <h2>重复执行与提交</h2>
+    <p>对于确定性的 map / reduce 函数，多个 attempt 产生相同结果通常没有问题，但提交只能有一个胜出。Hadoop 用 task attempt 的尝试编号和输出 committer 避免多个 attempt 互相覆盖；源笔记所说的“master 丢掉重复的完成消息”是同一思想的简化描述。实际任务函数必须按确定性来写：有随机数、当前时间或外部副作用的任务，重跑后未必一致。</p>
+
+    <h2>Straggler 与 speculative execution</h2>
+    <p>源笔记没展开的一点是：MapReduce 不只处理失败，也处理慢任务。对于明显落后的 map task，Hadoop 可以启动一个 speculative copy，两个 attempt 谁先完成谁获胜，以减少尾部延迟。它增加集群负载，因此不是每个慢任务都值得复制；资源紧张时要权衡。</p>
+
+    <h2>Master 失败</h2>
+    <p>源笔记提出用 checkpoint + log 恢复 master，这是一个可能的工程方案，但它不等同于 Google 论文的描述，也不代表 MapReduce 自带一个高可用 master 集群。原始论文里 master 是单点协调者，master 失败时作业可能已经无法继续；Hadoop 的不同版本对此处理不同，YARN 之后作业协调由 ApplicationMaster 承担，而 ResourceManager / NodeManager 负责资源管理。不要把“master 有状态”误写成“master 自动 Raft 复制”。</p>
+    <p>这与存储系统的共识问题不同：MapReduce 追求的是“作业可以重试、结果可重新计算”，而不是“协调者状态强一致持续可用”。如果协调者是不可恢复的单点，整个 job 就只能重启；这也是后来调度框架和计算引擎要解决的控制面问题。</p>
+  </section>
+
+  <section class="panel" id="panel-split" role="tabpanel" hidden aria-labelledby="tab-split" tabindex="0">
+    <h2>Block 与 Split 不是同一个概念</h2>
+    <p>源笔记的第 1 点和第 5 点都指向同一个问题：HDFS 先把文件切成 block，MapReduce 再把输入切分成 split。block 是存储层单位，split 是逻辑输入单位；两者通常一一对应，但不必总是相同。split 可以跨越 block 的边界，一个 mapper 负责的是一个逻辑范围，而不是单纯的物理 block。</p>
+    <ul class="plain">
+      <li><strong>InputFormat：</strong>决定输入如何切成 split，并创建对应的 RecordReader。</li>
+      <li><strong>InputSplit：</strong>记录输入文件、起始偏移、长度和位置信息；Hadoop 中用 <code>getSplits</code> 生成 split，不是源笔记写的 <code>getSplit</code>。</li>
+      <li><strong>RecordReader：</strong>负责从 split 里切出完整记录，能处理记录跨 block 边界的情况；因此“一个 mapper 找到 record 的起止位置”说的是 reader 的职责。</li>
+      <li><strong>位置信息：</strong>split 携带 DataNode 位置，调度器据此尽量把 map 放在数据所在节点，这就是“移动计算而不是移动数据”的实现基础。</li>
+    </ul>
+
+    <h2>默认 block size 的历史变化</h2>
+    <p>源笔记写“默认块是 64MB”，这是旧 Hadoop 的默认值。按 Hadoop 3.3.6 的 HDFS 默认配置，<code>dfs.blocksize</code> 的默认值是 134217728 字节，也就是 128MB。这个默认值不是协议常量，而是性能和存储成本的工程选择；升级 Hadoop 版本时要看配置，不要把 64MB 当成 MapReduce 的定义。</p>
+
+    <h2>跨越 block 的记录</h2>
+    <p>RecordReader 解决的是“逻辑记录可以跨 block”的问题，不是把 block 当成记录边界。对于文本文件，换行符附近的一条记录可能横跨两个 block；对于压缩文件，是否可切分还取决于压缩格式是否能从中间开始解码，不可切分的文件只能由一个 mapper 读取。</p>
+
+    <h2>坏记录与跳过</h2>
+    <p>源笔记提到“跳过坏记录的设置”。Hadoop 确实有跳过坏记录的配置，但它会把数据损坏变成静默丢数据，线上系统要谨慎：优先让作业失败并留下可诊断的偏移与原始数据，只有在明确的离线清洗流程里才考虑跳过。把“可恢复”与“可忽略”分开，是这条笔记最值得保留的判断。</p>
+  </section>
+
+  <section class="panel" id="panel-modern" role="tabpanel" hidden aria-labelledby="tab-modern" tabindex="0">
+    <h2>MapReduce、Spark 与 Flink 的关系</h2>
+    <p>MapReduce 固定了两个阶段和一次 shuffle，Spark 用 DAG 把多个阶段串起来并把中间结果尽量留在内存或受控的缓存里，Flink 则从一开始就以持续数据流为模型，用窗口、事件时间和 checkpoint 处理无界输入。三者都面对分区、shuffle、失败重跑和倾斜，但边界不同。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+        <colgroup><col style="width:16%"><col style="width:28%"><col style="width:28%"><col style="width:28%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>MapReduce</th><th>Spark</th><th>Flink</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>计算模型</td>
+            <td>两阶段 map / reduce，固定 shuffle</td>
+            <td>DAG，多阶段可组合；Structured Streaming 默认是微批执行</td>
+            <td>持续数据流，批处理看作有界流</td>
+          </tr>
+          <tr>
+            <td>中间结果</td>
+            <td>map 输出落本地盘，reducer 拉取</td>
+            <td>shuffle 文件，配合内存缓存和存储级别</td>
+            <td>shuffle 与 state backend，checkpoint 保存状态</td>
+          </tr>
+          <tr>
+            <td>容错单位</td>
+            <td>任务重跑；map 输出丢了就重跑 map</td>
+            <td>Lineage / checkpoint 恢复分区，Task 重试</td>
+            <td>checkpoint 恢复全局状态并重放源数据</td>
+          </tr>
+          <tr>
+            <td>典型场景</td>
+            <td>离线批处理、教学与经典数据流模型</td>
+            <td>批处理、SQL、数据科学与微批流处理</td>
+            <td>实时流处理、事件时间窗口、状态计算</td>
+          </tr>
+          <tr>
+            <td>主要代价</td>
+            <td>磁盘 I/O 和固定阶段延迟较高</td>
+            <td>内存和 shuffle 调优、微批延迟</td>
+            <td>状态规模、checkpoint 成本与运维复杂度</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>今天的定位</h2>
+    <p>MapReduce 的新增使用场景已经相对有限，但它仍是理解分布式批处理的基准：输入切分、分区排序、shuffle、重跑和 speculative execution 都能在它身上看清楚。后来系统的改进也多是针对它的固定成本做扩展：减少落盘、合并阶段、复用中间结果、统一批流，以及把调度从作业内提升为独立的资源管理。</p>
+    <p>相关页面：<a href="flink.html">Flink：流式计算引擎</a>、<a href="../algorithms/distributed-snapshot.html">分布式快照</a>、<a href="../../system-design/data-processing-and-olap.html">数据处理与 OLAP</a>、<a href="../../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《MapReduce》（有道云笔记 · 开源系统内核分布式）。原笔记 2 张图按正文顺序放在 <code>assets/mapreduce/</code>：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li><code>01.png</code>：Hadoop 的物理查询执行计划，源笔记图 1。</li>
+      <li><code>02.png</code>：HDFS split → map → spill → copy → sort → reduce → HDFS part，源笔记图 2。</li>
+    </ul>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>Google：<a href="https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/" target="_blank" rel="noopener">MapReduce: Simplified Data Processing on Large Clusters</a>。</li>
+      <li>Hadoop：<a href="https://hadoop.apache.org/docs/stable/hadoop-mapreduce-client/hadoop-mapreduce-client-core/MapReduceTutorial.html" target="_blank" rel="noopener">MapReduce Tutorial</a>。</li>
+      <li>Hadoop：<a href="https://hadoop.apache.org/docs/r3.3.6/hadoop-project-dist/hadoop-hdfs/hdfs-default.xml" target="_blank" rel="noopener">HDFS default configuration</a>（<code>dfs.blocksize</code> 当前默认 134217728 字节）。</li>
+      <li>相关：<a href="../../storage-internal/systems/distributed/distributed-fs/hdfs.html">HDFS</a>、<a href="../../storage-internal/systems/distributed/distributed-fs/gfs.html">GFS</a>、<a href="../../storage-internal/fundamentals/problems/replication.html">复制</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../storage-internal/fundamentals/reader.js"></script>
+
+<!-- 回到顶部 -->
+<style>
+  #backToTop {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 9999;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid rgba(23, 37, 28, .18);
+    border-radius: 50%;
+    background: #17251C;
+    color: #F7FAF7;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(23, 37, 28, .22);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(8px);
+    transition: opacity .2s ease, transform .2s ease, visibility .2s ease, background .2s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #backToTop.is-visible { opacity: 1; visibility: visible; transform: translateY(0); }
+  #backToTop:hover { background: #2F6B4F; }
+  #backToTop:focus-visible { outline: 2px solid #2F6B4F; outline-offset: 2px; }
+  @media (max-width: 600px) {
+    #backToTop { right: 16px; bottom: 16px; width: 40px; height: 40px; font-size: 18px; }
+  }
+  @media (prefers-reduced-motion: reduce) { #backToTop { transition: none; } }
+  @media print { #backToTop { display: none; } }
+</style>
+<button id="backToTop" type="button" aria-label="回到顶部" title="回到顶部">↑</button>
+<script>
+  (function () {
+    var topBtn = document.getElementById('backToTop');
+    if (!topBtn) return;
+    var toggle = function () { topBtn.classList.toggle('is-visible', window.scrollY > 300); };
+    window.addEventListener('scroll', toggle, { passive: true });
+    toggle();
+    topBtn.addEventListener('click', function () {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+  })();
+</script>
+</body>
+</html>

@@ -243,8 +243,24 @@ def update_product(pid, data):
 <p>缓存和 RDS / 源服务之间没有天然实时一致。需要明确两件事：业务允许多大窗口的旧读，以及写路径上的删除 / 失效由谁负责。缓存不是靠「先写哪个」就能获得强一致，关键是并发时序和失效策略。</p>
 
 <h2>先删缓存、写 RDS、再写缓存？</h2>
-<p>原笔记考虑的顺序是：写时先删除缓存，再写 RDS，最后写缓存；读时先读缓存，miss 后回源 RDS 并回填；如果不能接受实时一致性，就给缓存项加 TTL timeout。</p>
-<p>这个顺序减少了一些崩溃窗口：删除缓存后崩溃，下一次读会回源加载；写 RDS 后崩溃，旧缓存已经被删除。但在并发下仍有「旧值回填」窗口：读请求在写请求删除缓存前 miss 并读到旧值；写请求随后更新 RDS 并删除缓存；读请求再把旧值写回缓存。缓存可能在 TTL 前一直返回旧值。常用缓解是版本号 / 条件写、延迟双删、提交后通过 outbox / CDC 失效、write-through，以及 TTL 兜底；如果每次读都需要线性一致，关键读路径不应走缓存。</p>
+<p>原笔记考虑的顺序是：</p>
+<ul>
+<li>写时先删除缓存，再写 RDS，最后写缓存。</li>
+<li>读时先读缓存，miss 后回源 RDS 并回填。</li>
+<li>如果不能接受实时一致性，就给缓存项加 TTL timeout。</li>
+</ul>
+<p>这个顺序减少了一些崩溃窗口：</p>
+<ul>
+<li>删除缓存后崩溃，下一次读会回源加载。</li>
+<li>写 RDS 后崩溃，旧缓存已经被删除。</li>
+</ul>
+<p>但在并发下仍有「旧值回填」窗口：</p>
+<ul>
+<li>读请求在写请求删除缓存前 miss 并读到旧值。</li>
+<li>写请求随后更新 RDS 并删除缓存。</li>
+<li>读请求再把旧值写回缓存。</li>
+</ul>
+<p>缓存可能在 TTL 前一直返回旧值。常用缓解是版本号 / 条件写、延迟双删、提交后通过 outbox / CDC 失效、write-through，以及 TTL 兜底；如果每次读都需要线性一致，关键读路径不应走缓存。</p>
 
 <h2>缓存失效：穿透、击穿、雪崩</h2>
 <div class="table-wrap">
@@ -254,19 +270,40 @@ def update_product(pid, data):
   <tr>
     <td>缓存穿透</td>
     <td>请求的 key 在源数据中也不存在，每次 miss 都回源；恶意请求可放大成 DB 压力</td>
-    <td>负缓存（空值 / 不存在标记，短 TTL）；Bloom filter；参数校验、权限校验、限流</td>
+    <td>
+<ul>
+  <li>负缓存（空值 / 不存在标记，短 TTL）。</li>
+  <li>Bloom filter。</li>
+  <li>参数校验、权限校验、限流。</li>
+</ul>
+</td>
     <td>负缓存占内存；Bloom filter 要处理删除 / 重建</td>
   </tr>
   <tr>
     <td>缓存击穿</td>
     <td>一个热点 key 正好过期，大量并发请求同时 miss，回源重建同一个值</td>
-    <td>互斥 / single-flight；逻辑过期 + 后台刷新；热点 key 不设过期 / 预热；短时熔断</td>
+    <td>
+<ul>
+  <li>互斥 / single-flight。</li>
+  <li>逻辑过期 + 后台刷新。</li>
+  <li>热点 key 不设过期 / 预热。</li>
+  <li>短时熔断。</li>
+</ul>
+</td>
     <td>加载失败要避免永久锁；逻辑过期可能读到旧值</td>
   </tr>
   <tr>
     <td>缓存雪崩</td>
     <td>大量 key 同时过期、缓存集群整体故障或冷启动</td>
-    <td>TTL 加随机抖动；多级缓存；缓存集群高可用；源端限流 / 熔断 / 降级；预热</td>
+    <td>
+<ul>
+  <li>TTL 加随机抖动。</li>
+  <li>多级缓存。</li>
+  <li>缓存集群高可用。</li>
+  <li>源端限流 / 熔断 / 降级。</li>
+  <li>预热。</li>
+</ul>
+</td>
     <td>多级缓存增加一致性复杂度；要避免缓存故障拖垮源端</td>
   </tr>
 </table>
@@ -435,6 +472,72 @@ $$D = R \times T_{retention} \times r$$
       ]
     });
   });
+</script>
+
+<!-- 回到顶部 -->
+<style>
+  #backToTop {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 9999;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid rgba(23, 37, 28, .18);
+    border-radius: 50%;
+    background: #17251C;
+    color: #F7FAF7;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(23, 37, 28, .22);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(8px);
+    transition: opacity .2s ease, transform .2s ease, visibility .2s ease, background .2s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #backToTop.is-visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+  }
+  #backToTop:hover {
+    background: #2F6B4F;
+  }
+  #backToTop:focus-visible {
+    outline: 2px solid #2F6B4F;
+    outline-offset: 2px;
+  }
+  @media (max-width: 600px) {
+    #backToTop { right: 16px; bottom: 16px; width: 40px; height: 40px; font-size: 18px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #backToTop { transition: none; }
+  }
+  @media print {
+    #backToTop { display: none; }
+  }
+</style>
+<button id="backToTop" type="button" aria-label="回到顶部" title="回到顶部">↑</button>
+<script>
+  (function () {
+    var topBtn = document.getElementById('backToTop');
+    if (!topBtn) return;
+    var toggle = function () {
+      topBtn.classList.toggle('is-visible', window.scrollY > 300);
+    };
+    window.addEventListener('scroll', toggle, { passive: true });
+    toggle();
+    topBtn.addEventListener('click', function () {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+  })();
 </script>
 </body>
 </html>

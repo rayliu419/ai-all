@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>任务调度：定时触发与 DAG 依赖 — 计算内核</title>
+<link rel="stylesheet" href="../../storage-internal/fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../storage-internal/vendor/prism/prism.css">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.fig img { background: #fff; }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+@media (max-width: 480px){ .doc-head h1 { font-size: 2rem; letter-spacing: 0; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../overview.html">计算内核</a><span class="sep">/</span>
+      <a href="../overview.html#pages">系统</a><span class="sep">/</span>
+      <span>任务调度</span>
+    </nav>
+    <h1>任务调度：定时触发与 DAG 依赖</h1>
+    <p class="lede">两篇源笔记都是系统设计题。DJS 面向“到点触发”的作业调度，没有复杂 DAG；分布式调度平台面向 Spark 式有依赖关系的 DAG，需要把一个 job 拆成子任务并按依赖推进。把两者放在一页，是为了对照控制面的共同问题：作业与历史怎么存、worker 怎么分片、队列怎么交付、失败怎么重试、master 怎么选主——以及哪些问题设计题里常常没有展开。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB592e72d5b21c3afc3d0131f5f6abcbea/note/WEB7c3666140bc4591a51805642ea7fddd3/" target="_blank" rel="noopener"><span class="ref-title">DJS</span><span class="ref-meta">有道云笔记 · 完整系统设计流程</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB592e72d5b21c3afc3d0131f5f6abcbea/note/WEBd2db018acd76075bf3d4dc0ccc3f89f0/" target="_blank" rel="noopener"><span class="ref-title">分布式调度平台</span><span class="ref-meta">有道云笔记 · 完整系统设计流程</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="任务调度" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-djs" role="tab" aria-controls="panel-djs" aria-selected="false" tabindex="-1">DJS：定时调度</button>
+    <button type="button" class="tab" id="tab-shard" role="tab" aria-controls="panel-shard" aria-selected="false" tabindex="-1">调度表与分片</button>
+    <button type="button" class="tab" id="tab-queue" role="tab" aria-controls="panel-queue" aria-selected="false" tabindex="-1">队列、重试与幂等</button>
+    <button type="button" class="tab" id="tab-dag" role="tab" aria-controls="panel-dag" aria-selected="false" tabindex="-1">DAG 调度平台</button>
+    <button type="button" class="tab" id="tab-compare" role="tab" aria-controls="panel-compare" aria-selected="false" tabindex="-1">与生产系统对照</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>两个问题，两个调度层次</h2>
+    <p>DJS 的目标是“在某个时间点或周期性地运行一个作业”。它不需要解析用户任务之间的依赖关系，重点是时间表、分片和大量 worker 的弹性执行。分布式调度平台的目标是“把一个有依赖关系的 job 拆成 DAG，按依赖顺序调度子任务”，重点是 DAG 的持久化、可运行判断和 master / worker 协调。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+        <colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>DJS</th><th>分布式调度平台</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>触发方式</td><td>一次性或周期性时间表；按分钟级时间戳找待执行作业</td><td>用户提交带依赖的 job；由 DAG 依赖和任务状态决定下一个可运行任务</td></tr>
+          <tr><td>作业形态</td><td>一个待执行任务，无复杂 DAG 依赖</td><td>多个 task 组成 DAG，有直接祖先和后代关系</td></tr>
+          <tr><td>核心数据</td><td>Job、History、Schedule 三张表</td><td>任务元数据、DAG 节点、边和任务状态</td></tr>
+          <tr><td>调度角色</td><td>Web 服务、调度服务、dispatch worker、执行服务</td><td>Master 调度器、Worker 执行器、队列、元数据存储</td></tr>
+          <tr><td>状态与选主</td><td>设计里主要靠分片、队列、本地 TTL 和健康检查</td><td>源笔记提出 Zookeeper 选主 / 成员管理，或把状态外置</td></tr>
+          <tr><td>典型类比</td><td>定时任务服务、Cron 的分布式执行</td><td>Spark DAGScheduler 式作业编排、工作流调度</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>先立一个判断：这是设计题，不是生产实现</h2>
+    <p>源笔记的定位是系统设计面试讨论：给出清晰的需求、数据模型、架构和 deep dive。它们没有覆盖生产系统必须具备的多租户、权限、审计、可观测性、DAG 版本管理、错过调度的补跑、时区 / 夏令时、资源隔离等。后面的「与生产系统对照」把这些缺口列出来，避免把一张面试架构图当成上线方案。</p>
+
+    <h2>控制面的共同问题</h2>
+    <ul class="plain">
+      <li><strong>持久化：</strong>作业定义、调度时间、执行历史、DAG 边都要能恢复；读多写少时还要考虑索引和分页。</li>
+      <li><strong>分配：</strong>待执行任务如何分给 worker，worker 加入和退出时如何重分配，避免热点与重复执行。</li>
+      <li><strong>失败处理：</strong>任务失败、worker 失联、master 失联时如何重试、接管和恢复状态。</li>
+      <li><strong>正确性边界：</strong>调度系统通常只能保证“至少调度一次”；任务本身是否幂等、输出是否可提交，是使用者要一起设计的事情。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-djs" role="tabpanel" aria-labelledby="tab-djs" tabindex="0" hidden>
+    <h2>需求与数据模型</h2>
+    <p>DJS 源笔记先列功能需求：创建和删除作业及其调度、查询用户拥有的作业、查询作业状态与执行历史、失败重试、按时触发。非功能需求包括执行历史快速增长、系统读多写少、需要一个能并发执行任务的分布式工作组，以及关键服务要有副本。</p>
+    <ul class="plain">
+      <li><strong>Job 表：</strong>保存作业元数据、所有者、执行间隔和重试策略；访问模式是“按用户找作业”，所以源笔记用 UserID 作分区键、JobID 作排序键。</li>
+      <li><strong>History 表：</strong>保存每次执行的细节；访问模式是“按作业看历史”，所以用 JobID 作分区键、ExecutionID（可用时间戳）作排序键。</li>
+      <li><strong>Schedule 表：</strong>保存“下一次执行时间”，访问模式是“找当前要运行的作业”；源笔记先给出一个初版，再通过换分区键和加 shard 改进，详见下一 tab。</li>
+      <li><strong>API：</strong>提交、列出、删除作业，以及查询执行历史；这些调用都经过 Web 服务中的 RPC gateway。</li>
+    </ul>
+
+    <div class="fig-pair">
+      <figure class="fig">
+        <img src="../assets/job-scheduling/01.png" alt="Schedule 表初版：JobID 作分区键、NextExecution 作排序键">
+        <figcaption>源笔记图 1：Schedule 表初版（分区键 JobID，排序键 NextExecution）。按时间查作业会落到全表扫描。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../assets/job-scheduling/02.png" alt="Schedule 表改进：NextExecution 作分区键、JobID 作排序键">
+        <figcaption>源笔记图 2：改进后的 Schedule 表（分区键 NextExecution，排序键 JobID）。同一分钟的作业共享分区键。</figcaption>
+      </figure>
+    </div>
+
+    <h2>高层架构</h2>
+    <figure class="fig">
+      <img src="../assets/job-scheduling/03.png" alt="DJS 高层架构：Web 服务、调度服务、队列和执行服务">
+      <figcaption>源笔记图 3：DJS 高层架构。Web 服务处理 RPC，调度服务读取 Schedule 表并把作业推到队列，执行服务消费队列并运行 worker pool。</figcaption>
+    </figure>
+    <p>源笔记提醒“有两个 worker”：上一层是负责分配工作的 dispatch worker，下一层才是真正执行任务的 worker。图中调度服务里的 Worker 和 Master 负责把 Schedule 表的分片分给各 worker，执行服务里的 orchestrator / worker pool 负责消费队列并执行。把这两层分开很重要，否则容易把“调度分片”和“执行任务”误当成同一个 worker。</p>
+
+    <h2>角色和流程</h2>
+    <ul class="plain">
+      <li><strong>Web 服务：</strong>接受客户端 RPC，按分区键读写 Job、History 和 Schedule 数据。</li>
+      <li><strong>调度服务：</strong>每分钟找当前时间片里待调度的作业，写入 History 中“已调度”的记录，再把作业推入队列。</li>
+      <li><strong>执行服务：</strong>orchestrator 从队列消费消息，把任务分给 worker pool；worker 负责执行并回报状态。</li>
+      <li><strong>健康检查器：</strong>配合执行服务扫描“已分配但长时间未更新”的记录，把疑似失败的任务重新放回队列。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-shard" role="tabpanel" aria-labelledby="tab-shard" tabindex="0" hidden>
+    <h2>从“按时间查”到“按分钟分桶”</h2>
+    <p>Schedule 表的核心问题是：怎么快速找到某一分钟要运行的作业。源笔记先给出按 JobID 分区、按 NextExecution 排序的初版，这样按时间过滤会退化成全表扫描。改进方案把 NextExecution 放到分区键，同一分钟的时间戳共享一个分区键，查询时可以定位到该分钟的分区。</p>
+
+    <pre><code class="language-sql">SELECT *
+FROM ScheduleTable
+WHERE NextExecution &gt; 1641082500
+  AND NextExecution &lt; 1641082580;</code></pre>
+
+    <p>这个查询本身是源笔记的示意 SQL。若 NextExecution 是宽列存储的分区键，范围条件会跨多个分区，实际实现应按当前分钟 bucket 做等值查询，或者额外维护按时间范围扫描的索引。不要把“对分区键做范围扫描”当成免费的。源笔记正文也说了“找到具有当前 UNIX 时间戳的正确分区”，以那句话为准更合理。</p>
+
+    <h2>加 shard：把一分钟的作业分给多个 dispatch worker</h2>
+    <p>如果有 10 万个作业都在同一分钟运行，一个 dispatch worker 来不及处理。源笔记在复合分区键里加入 shard，让每个 worker 只查自己负责的那部分。</p>
+
+    <figure class="fig">
+      <img src="../assets/job-scheduling/04.png" alt="Schedule 表加 shard 后的复合分区键">
+      <figcaption>源笔记图 4：Schedule 表加 shard。分区键是 NextExecution + shard，排序键是 JobID；同一分钟的作业再按 shard 切开。</figcaption>
+    </figure>
+
+    <pre><code class="language-sql">-- Worker 1 只查自己负责的分片
+SELECT *
+FROM ScheduleTable
+WHERE NextExecution = 1641082500
+  AND shard = 1;</code></pre>
+
+    <p>接下来的问题是：N 个 shard 怎么分给 M 个 worker，而且 M 会变化。源笔记提出一个 master 负责分配和监控 worker，不把某个 shard 的位置写死在 worker 里；worker 失败时，master 把分片交给其他 worker。它还在 worker 侧用一个带过期时间的数据库记录，避免某个作业在分片切换时被重复调度。</p>
+
+    <figure class="fig">
+      <img src="../assets/job-scheduling/05.png" alt="调度服务的一致哈希、worker 分配与本地 TTL 记录">
+      <figcaption>源笔记图 5：调度服务用一致的分配方式把分片交给 worker；worker 侧记录已处理作业和过期时间，避免分片切换造成重复调度。图中“TTL / record expires in 2 minutes”是去重策略的一部分。</figcaption>
+    </figure>
+
+    <h2>这层设计的正确性边界</h2>
+    <ul class="plain">
+      <li><strong>分片是负载切分，不是状态复制：</strong>分片表让多个 worker 并行处理，但 worker 本身的本地 TTL 数据库不是高可用真相来源。</li>
+      <li><strong>去重是尽力而为：</strong>TTL 过期、时钟偏差、网络分区或 worker 在 TTL 内失联，都可能让同一个作业被重新调度；任务仍然需要幂等。</li>
+      <li><strong>分片再分配需要所有权：</strong>master 分配分片时最好配合租约和 fencing，避免旧 worker 在失去分片后还继续处理；否则本地数据库的去重也挡不住重复。</li>
+      <li><strong>查询语义要明确：</strong>如果按分钟桶查，作业超过一分钟没被处理需要补查；如果查时间范围，就要考虑跨分区的扫描成本。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-queue" role="tabpanel" aria-labelledby="tab-queue" tabindex="0" hidden>
+    <h2>队列解耦与至少一次交付</h2>
+    <p>源笔记引入队列有两个原因：在高峰时缓冲待处理作业，并把调度服务和执行服务解耦，让执行服务可以独立扩缩容。它假设队列是 Kafka 一类的系统，但真正影响设计的是交付语义，不是产品名。</p>
+    <ul class="plain">
+      <li><strong>调度与执行解耦：</strong>调度服务只负责找到到点任务并放入队列，执行服务按自身容量消费。</li>
+      <li><strong>至少一次：</strong>队列保证任务不会因为 worker 挂掉而丢失，但可能重复投递；调度系统不能把“已入队”当成“已完成”。</li>
+      <li><strong>队列不是状态存储：</strong>执行状态、历史记录和重试次数要持久化在数据库中，队列只负责传递。</li>
+    </ul>
+
+    <h2>健康检查与重试</h2>
+    <figure class="fig">
+      <img src="../assets/job-scheduling/06.png" alt="执行服务、编排器、worker pool 与健康检查器">
+      <figcaption>源笔记图 6：执行服务中的 orchestrator、worker pool 与 health checker。worker 定期刷新 LastUpdate；检查器发现过期记录后重新投递任务。</figcaption>
+    </figure>
+    <p>源笔记的重试逻辑可以拆成四条：</p>
+    <ul class="plain">
+      <li>任务被分配时写入一条带更新时间的记录。</li>
+      <li>worker 大约每 10 秒刷新更新时间。</li>
+      <li>健康检查器扫描超过约 30 秒没更新的记录。</li>
+      <li>把疑似失败的任务重新放回队列。</li>
+    </ul>
+    <p>阈值只是示意，实际要结合任务类型、执行时间和检测延迟，否则短任务会被误判，长任务会被重复执行。</p>
+
+    <h2>重复执行是常态</h2>
+    <p>源笔记问：如果 worker 只是数据库更新有问题，但任务其实执行了，怎么办？它给出的答案是正确的方向：任务需要幂等，或者自己检查是否属于重复执行。更完整的做法是让调度系统传递唯一的执行 id，执行器用持久化的执行状态、去重表或事务性输出判重。调度器能保证的是“至少调度一次”，不能替业务保证“副作用恰好发生一次”。</p>
+    <p>这也是为什么 <a href="../../system-design/idempotency.html">幂等性</a> 页面应该和本页一起读：幂等不是调度器的重试开关，而是任务与输出端共同承担的协议。</p>
+  </section>
+
+  <section class="panel" id="panel-dag" role="tabpanel" aria-labelledby="tab-dag" tabindex="0" hidden>
+    <h2>DAG 调度平台：多一层依赖关系</h2>
+    <p>第二篇源笔记的需求类似 Spark 的调度系统：用户提交 job，job 读取文件处理数据，job 之间有 dependency。源笔记的 API 有提交、取消和查询状态；数据模型要能表示 DAG 的节点和边，并支持查询直接祖先、全部祖先、直接后代和全部后代。</p>
+
+    <h2>DAG 存在哪里</h2>
+    <ul class="plain">
+      <li><strong>关系数据库：</strong>用任务表加边表表达图；简单、事务和查询工具成熟，但祖先 / 后代查询需要递归 CTE 或物化的闭包 / 路径表。</li>
+      <li><strong>PostgreSQL ltree：</strong>源笔记提到的是一种树形路径类型，适合层级分类和树形祖先查询；它不是任意有向无环图的通用表示，不能直接当成 DAG 数据库。</li>
+      <li><strong>图数据库：</strong>遍历和直接祖先 / 后代查询更自然，但要考虑事务、运维、查询语言和节点规模；源笔记把它作为候选而不是结论。</li>
+      <li><strong>内存构图：</strong>读多写少、需要快速判断依赖时，可以把 DAG 从数据库加载到内存；写路径仍要持久化，重启后能重建。</li>
+    </ul>
+
+    <h2>Master / Worker 与选主</h2>
+    <figure class="fig">
+      <img src="../assets/job-scheduling/07.png" alt="DAG 调度平台架构：MasterServer、WorkerServer、ZooKeeper、多类型任务队列">
+      <figcaption>源笔记图 7：DAG 调度平台架构。MasterServer 负责调度和分发，WorkerServer 执行 Shell、SQL、Spark 等类型任务；ZooKeeper 负责集群成员和选主，数据库保存调度状态，告警和日志用于运维。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>Master：</strong>把 job 分解成 DAG，持久化依赖，决定哪些子任务可运行，并把子任务分给 worker。</li>
+      <li><strong>Worker：</strong>执行具体任务，负责取消和上报忙碌状态；worker 也会失败，master 需要在它们失联后重新调度。</li>
+      <li><strong>成员管理：</strong>master 和 worker 都要能动态加入、退出；源笔记建议用 ZooKeeper 做成员和选主，现代实现也常用 etcd、Kubernetes lease 等。</li>
+      <li><strong>Master 故障：</strong>如果 DAG 和任务状态都外置到数据库，备用 master 通过 leader 选举接管后可以从数据库重建内存；如果状态只在 master 内存，就需要额外的复制或状态恢复机制。</li>
+      <li><strong>队列：</strong>子任务通过队列分发，队列的失败重试简化了 worker 失联的处理；但队列的至少一次语义仍然要求任务幂等。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>不要把 ZooKeeper 当数据存储：</strong>ZooKeeper 适合放少量的协调元数据，例如 leader 身份、成员表和租约；任务 DAG、执行历史和运行状态应放在面向业务查询的数据库里。源笔记说“把数据外置到 ZK”，要区分这句话指的是协调元数据还是业务数据。</p>
+    </div>
+
+    <h2>分布式锁与租约</h2>
+    <p>源笔记把“worker 跑某个 task 时不要让其他 worker 跑了”理解成分布式锁，方向没错，但实际系统更常用带过期时间的租约，再配合 fencing token 或幂等写。仅靠一把会话锁不够：worker 可能在持锁时因 GC、网络问题被误判死亡，锁释放后又恢复执行，于是两个 worker 同时写同一个输出。租约解决“谁应该跑”，fencing 或幂等解决“旧执行者的写入如何被拒绝”。</p>
+  </section>
+
+  <section class="panel" id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" tabindex="0" hidden>
+    <h2>和成熟系统的映射</h2>
+    <p>源笔记的两套设计可以映射到很多现有系统的共同模式，但它们各自解决的问题边界不同。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+        <colgroup><col style="width:20%"><col style="width:40%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>系统 / 模式</th><th>它做什么</th><th>与源设计的对应关系</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Quartz</td><td>嵌入应用的定时任务库，支持 cron、持久化与集群锁</td><td>像 DJS 的“定时触发 + worker 执行”，但通常不提供高吞吐的调度分片和完整 DAG。</td></tr>
+          <tr><td>Kubernetes CronJob</td><td>按 cron 创建 Job，交给集群资源调度</td><td>定时触发交给 K8s；不负责复杂依赖或跨 Job 的 DAG 编排。</td></tr>
+          <tr><td>Apache Airflow</td><td>DAG 工作流编排，调度器、执行器、元数据库和 UI 分离</td><td>类似 DAG 调度平台；有时间表、依赖、重试、回填，但吞吐和任务模型有自己的取舍。</td></tr>
+          <tr><td>Argo Workflows</td><td>Kubernetes 原生工作流，支持步骤和 DAG 模板</td><td>DAG 编排 + 容器任务；把执行环境交给 K8s。</td></tr>
+          <tr><td>Spark DAGScheduler</td><td>在一个 Spark 应用内按 RDD 依赖划分 stage</td><td>不是多租户的作业调度服务；源设计的外部调度层不应和 Spark 内部调度层混为一谈。</td></tr>
+          <tr><td>YARN / K8s 资源调度</td><td>把容器 / 资源分配给应用</td><td>负责资源层，不负责“某用户的作业今天 13:00 是否该跑”的业务时间表。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>从设计题到生产要补什么</h2>
+    <ul class="plain">
+      <li><strong>多租户：</strong>权限、配额、资源隔离、审计和按用户限流。</li>
+      <li><strong>时间语义：</strong>时区、夏令时、错过调度的补跑、手动触发、并发策略和回填。</li>
+      <li><strong>DAG 生命周期：</strong>版本化、局部重跑、失败任务的跳过与边界、依赖变更后的状态迁移。</li>
+      <li><strong>队列可靠性：</strong>死信队列、毒消息、重试退避、消息幂等键和积压告警。</li>
+      <li><strong>交付与输出：</strong>任务提交协议、输出可见性、临时目录 / 原子重命名、外部副作用的幂等。</li>
+      <li><strong>运维可观测性：</strong>调度延迟、重复执行率、worker 饱和、队列深度、失败原因和审计日志。</li>
+    </ul>
+
+    <h2>源笔记最值得保留的两句话</h2>
+    <p>第一，调度器分片的是工作分配，不是业务状态；worker 会加入和退出，所以分配要能被重新计算。第二，至少一次交付不等于任务只执行一次，失败检测有误判，任务必须能在重复执行下保持正确。</p>
+    <p>相关页面：<a href="mapreduce.html">MapReduce</a>（master / worker 的批处理调度）、<a href="flink.html">Flink</a>（JobManager / TaskManager）、<a href="../../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../system-design/idempotency.html">微服务中的幂等性</a>、<a href="../../system-design/high-availability.html">高可用设计模式</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《DJS》（DJS.note）与《分布式调度平台》（有道云笔记 · 完整系统设计流程）。原笔记 7 张图按正文顺序放在 <code>assets/job-scheduling/</code>：DJS 6 张在前，DAG 调度平台 1 张在后。</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li><code>01.png</code>：Schedule 表初版（JobID 分区键，NextExecution 排序键）。</li>
+      <li><code>02.png</code>：Schedule 表改进（NextExecution 分区键，JobID 排序键）。</li>
+      <li><code>03.png</code>：DJS 高层架构。</li>
+      <li><code>04.png</code>：Schedule 表加 shard。</li>
+      <li><code>05.png</code>：一致哈希 / master 分配 / 本地 TTL 去重。</li>
+      <li><code>06.png</code>：执行服务、orchestrator、worker pool 与健康检查器。</li>
+      <li><code>07.png</code>：DAG 调度平台架构（MasterServer / WorkerServer / ZooKeeper / 多类型任务）。</li>
+    </ul>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>DJS 来源文章：<a href="https://towardsdatascience.com/ace-the-system-design-interview-job-scheduling-system-b25693817950" target="_blank" rel="noopener">Ace the System Design Interview: Job Scheduling System</a>。</li>
+      <li>PostgreSQL：<a href="https://www.postgresql.org/docs/current/ltree.html" target="_blank" rel="noopener">ltree</a>；递归查询见 <a href="https://www.postgresql.org/docs/current/queries-with.html" target="_blank" rel="noopener">WITH Queries</a>。</li>
+      <li>Airflow 的 <a href="https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dags.html" target="_blank" rel="noopener">DAGs</a>、Argo 的 <a href="https://argo-workflows.readthedocs.io/en/latest/" target="_blank" rel="noopener">Argo Workflows</a>，以及 Kubernetes 的 <a href="https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/" target="_blank" rel="noopener">CronJob</a>。</li>
+      <li>Spark：<a href="https://spark.apache.org/docs/latest/job-scheduling.html" target="_blank" rel="noopener">Job Scheduling</a>；Quartz：<a href="https://www.quartz-scheduler.org/documentation/" target="_blank" rel="noopener">Documentation</a>。</li>
+      <li>相关：<a href="../../system-design/idempotency.html">微服务中的幂等性</a>、<a href="../../system-design/high-availability.html">高可用设计模式</a>、<a href="../../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../storage-internal/vendor/prism/prism.js" data-manual></script>
+<script src="../../storage-internal/vendor/prism/prism-sql.min.js"></script>
+<script>Prism.highlightAll();</script>
+<script src="../../storage-internal/fundamentals/reader.js"></script>
+
+<!-- 回到顶部 -->
+<style>
+  #backToTop {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 9999;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 1px solid rgba(23, 37, 28, .18);
+    border-radius: 50%;
+    background: #17251C;
+    color: #F7FAF7;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(23, 37, 28, .22);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(8px);
+    transition: opacity .2s ease, transform .2s ease, visibility .2s ease, background .2s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #backToTop.is-visible { opacity: 1; visibility: visible; transform: translateY(0); }
+  #backToTop:hover { background: #2F6B4F; }
+  #backToTop:focus-visible { outline: 2px solid #2F6B4F; outline-offset: 2px; }
+  @media (max-width: 600px) {
+    #backToTop { right: 16px; bottom: 16px; width: 40px; height: 40px; font-size: 18px; }
+  }
+  @media (prefers-reduced-motion: reduce) { #backToTop { transition: none; } }
+  @media print { #backToTop { display: none; } }
+</style>
+<button id="backToTop" type="button" aria-label="回到顶部" title="回到顶部">↑</button>
+<script>
+  (function () {
+    var topBtn = document.getElementById('backToTop');
+    if (!topBtn) return;
+    var toggle = function () { topBtn.classList.toggle('is-visible', window.scrollY > 300); };
+    window.addEventListener('scroll', toggle, { passive: true });
+    toggle();
+    topBtn.addEventListener('click', function () {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+  })();
+</script>
+</body>
+</html>
