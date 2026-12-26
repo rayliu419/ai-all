@@ -294,8 +294,17 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
 </table>
 
 <h3 id="nosql">3.2 NoSQL：非关系数据库的统称</h3>
-<p><strong>共同优点</strong>：一般支持 automatic sharding，读写性能高得多。<br>
-<strong>共同缺点</strong>：支持的查询模式简单；复杂查询往往要自己实现；不支持或弱支持 schema。</p>
+<p><strong>共同优点</strong>：</p>
+<ul>
+  <li>一般支持 automatic sharding。</li>
+  <li>读写性能高得多。</li>
+</ul>
+<p><strong>共同缺点</strong>：</p>
+<ul>
+  <li>支持的查询模式简单。</li>
+  <li>复杂查询往往要自己实现。</li>
+  <li>不支持或弱支持 schema。</li>
+</ul>
 
 <table>
   <tr><th>类别</th><th>代表</th><th>定位与取舍</th></tr>
@@ -348,7 +357,15 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
 <p><strong>机制差异</strong>：B+Tree 是<strong>原地更新</strong>（改一条 100 字节记录要重写整页）；LSM 是<strong>追加写 + 后台 compaction</strong>，没有真正的 update，只有「写新版本 + 打 tombstone」。</p>
 <p><strong>业界采用</strong>：</p>
 <ul>
-  <li><strong>选 LSM（写多 / 追加 / 规模大）</strong>：Facebook LevelDB → RocksDB → MyRocks（把 LSM 装进 MySQL，报告相对 InnoDB 约 2 倍压缩、写放大显著下降）；Google LevelDB / Bigtable；Cassandra、HBase、InfluxDB 的 TSM；TiKV（关系库 TiDB 的存储层却是 LSM）；DynamoDB（点查便宜、scan 贵正源于此）。</li>
+  <li><strong>选 LSM（写多 / 追加 / 规模大）</strong>：
+    <ul>
+      <li>Facebook LevelDB → RocksDB → MyRocks（把 LSM 装进 MySQL，报告相对 InnoDB 约 2 倍压缩、写放大显著下降）。</li>
+      <li>Google LevelDB / Bigtable。</li>
+      <li>Cassandra、HBase、InfluxDB 的 TSM。</li>
+      <li>TiKV（关系库 TiDB 的存储层却是 LSM）。</li>
+      <li>DynamoDB（点查便宜、scan 贵正源于此）。</li>
+    </ul>
+  </li>
   <li><strong>选 B+Tree（读多 / 事务 / 二级索引多）</strong>：MySQL InnoDB、PostgreSQL、SQLite、Oracle、SQL Server。</li>
 </ul>
 <p><strong>除读写比外的决策维度</strong>：</p>
@@ -399,7 +416,13 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
 <p><strong>什么情况下会发生可预测性问题</strong>：</p>
 <ol>
   <li><strong>后台任务与前台争抢</strong>：LSM compaction、InnoDB checkpoint / 脏页刷盘、PostgreSQL autovacuum、备份 / 快照 / 索引重建——最常见的抖动源。</li>
-  <li><strong>运行时停顿</strong>：JVM 系（Cassandra / HBase / ES / Kafka）的 Full GC；热点行锁竞争；长事务 / 大查询占住 buffer pool 与 IO。</li>
+  <li><strong>运行时停顿</strong>：
+    <ul>
+      <li>JVM 系（Cassandra / HBase / ES / Kafka）的 Full GC。</li>
+      <li>热点行锁竞争。</li>
+      <li>长事务 / 大查询占住 buffer pool 与 IO。</li>
+    </ul>
+  </li>
   <li><strong>数据分布问题</strong>：热点 key（排行榜 / 大 V / 热门商品）、分片键选错导致少数分片过载。</li>
   <li><strong>容量逼近边界</strong>：工作集 &gt; RAM（随机读打盘）、连接数 / CPU / 磁盘接近饱和（排队延迟指数上升）、云盘 IOPS 限流 / noisy neighbor。</li>
   <li><strong>流量突变</strong>：缓存击穿 / 雪崩、冷启动（工作集未预热）、秒杀 / 热点事件突发流量。</li>
@@ -455,7 +478,7 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
 </table>
 
 <div class="warning-box">
-  <strong>代价：</strong>多一份数据就多一份一致性责任——同步延迟、补偿任务、双写失败的处理。旁路索引的一致性方案（Outbox / CDC）见 <a href="microservices-read-query.html">微服务 Read Query 处理</a> 与 <a href="geo-replication.html">Geo Replication</a>。
+  <strong>代价：</strong>多一份数据就多一份一致性责任——同步延迟、补偿任务、双写失败的处理。旁路索引的一致性方案（Outbox / CDC）见 <a href="microservices-read-query.html">微服务 Read Query 处理</a> 与 <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a>。
 </div>
 
 <!-- ============ 6 ============ -->
@@ -567,7 +590,7 @@ $$L = \lambda \times W$$
 
 <div class="footer">
   <p><strong>数据存储选型</strong> — 整理自内部笔记《业务系统 - 组件选型》，并依据 TiDB / AnalyticDB / pgvector / RocksDB 现行资料勘误。</p>
-  <p>延伸阅读：<a href="caching-and-messaging.html">缓存与消息队列选型</a> · <a href="data-processing-and-olap.html">数据处理与 OLAP</a> · <a href="microservices-read-query.html">微服务 Read Query 处理</a> · <a href="geo-replication.html">Geo Replication</a> · <a href="DB-switch.html">DB 切换</a></p>
+  <p>延伸阅读：<a href="caching-and-messaging.html">缓存与消息队列选型</a> · <a href="data-processing-and-olap.html">数据处理与 OLAP</a> · <a href="microservices-read-query.html">微服务 Read Query 处理</a> · <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a> · <a href="DB-switch.html">DB 切换</a></p>
 </div>
 
 <script>

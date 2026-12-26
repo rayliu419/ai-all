@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Infra vs. Biz System：基础架构与业务系统的设计异同 — 系统设计</title>
+<link rel="stylesheet" href="../storage-internal/fundamentals/style.css?v=20261223">
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../index.html">知识库</a><span class="sep">/</span>
+      <span>系统设计</span><span class="sep">/</span>
+      <span>架构与分层</span>
+    </nav>
+    <h1>Infra vs. Biz System：基础架构与业务系统的设计异同</h1>
+    <p class="lede">基础架构和业务系统不是高低之分，而是“提供保证”和“使用保证”的分工。基础架构把容量、持久性、顺序、复制、选主、调度等共性问题做成可复用能力，业务系统再把这些能力组合成领域流程。本文对照《系统设计的重点》与《关于系统设计的一些思考》，把共同点、差异、sharding + replication 主干，以及读一个基础设施时该问的问题整理成一份边界笔记。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB0800bba8323c3f8becfc70e5ee737898/" target="_blank" rel="noopener"><span class="ref-title">系统设计的重点</span><span class="ref-meta">有道云笔记 · 通用理论及思考</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEBc86f5166f3737b8673a9a35f5f9c819f/" target="_blank" rel="noopener"><span class="ref-title">关于系统设计的一些思考</span><span class="ref-meta">有道云笔记 · 通用理论及思考</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <nav class="note" aria-label="目录">
+    <p><strong>目录</strong></p>
+    <ol>
+      <li><a href="#boundary">先看边界：谁提供能力，谁使用能力</a></li>
+      <li><a href="#common">共同点：两类系统都需要系统设计基本功</a></li>
+      <li><a href="#differences">关键差异</a></li>
+      <li><a href="#guarantee">谁拥有最后的保证</a></li>
+      <li><a href="#sharding">Sharding 和 replication：有状态系统的主干</a></li>
+      <li><a href="#layers">分层、API 和组合能力</a></li>
+      <li><a href="#reading">怎么读一个基础架构或中间件</a></li>
+      <li><a href="#misreadings">常见误读</a></li>
+      <li><a href="#conclusion">结论</a></li>
+    </ol>
+  </nav>
+
+  <section class="panel panel-wide" id="boundary">
+    <h2>先看边界：谁提供能力，谁使用能力</h2>
+    <p>同一个系统放在不同层次看，身份会变化。数据库对业务服务是基础设施，数据库内部又会使用存储引擎、WAL、B+ 树或 LSM 树；Kafka 对业务是消息基础设施，Kafka 自己又要处理日志复制和 KRaft 元数据。因此，“基础设施”和“业务系统”不是两个固定的产品类别，而是两种工作内容。</p>
+    <ul class="plain">
+      <li><strong>基础架构：</strong>把共性问题和失败模型做成可复用的 primitive，提供相对通用的 API。它要在协议和实现上给出可验证的保证，例如顺序、持久性、复制、选主、资源隔离和调度。</li>
+      <li><strong>业务系统：</strong>把数据库、消息、缓存、搜索、对象存储和云服务组合成业务流程。它要表达领域规则、用户动作和异常路径，并对端到端结果负责。</li>
+      <li><strong>边界是相对的：</strong>一个团队自建数据库，是在做基础设施；另一个团队只使用托管数据库，数据库对它就是外部能力。判断标准不是“有没有自己写”，而是“哪一层拥有状态、协议和保证”。</li>
+    </ul>
+  </section>
+
+  <section class="panel panel-wide" id="common">
+    <h2>共同点：两类系统都需要系统设计基本功</h2>
+    <p>至少下面这些工作是共通的，不能因为偏向内核技术就忽略它们。</p>
+    <ul class="plain">
+      <li><strong>API 设计：</strong>接口的语义、错误、版本、幂等、限流和兼容性，决定上下游能否安全协作。</li>
+      <li><strong>数据建模：</strong>领域实体、表结构、访问模式、索引和数据形态，决定了存储与查询方式。</li>
+      <li><strong>组件拆分：</strong>服务或模块的职责边界，以及它们之间怎样交互。</li>
+      <li><strong>关键流程：</strong>正常路径、失败路径、重试、补偿和幂等，都需要在流程里明确。</li>
+      <li><strong>数据量与数据形态：</strong>一个具体例子很有代表性，CORS 中 MRS 的树数量少但节点多，ECS 的树数量多但节点少。数据形态会直接影响存储、话单计算、中间件选型，甚至在线转离线的架构。</li>
+      <li><strong>中间件与云组件选型：</strong>除了功能，还要看 API、SLA、备份、多 AZ、配额、可观测性和限制。</li>
+      <li><strong>非功能属性：</strong>性能、可用性、可扩展性、安全性、可维护性、成本和可运维性，不是做完功能后再补的附属项。</li>
+      <li><strong>容错与高可用：</strong>故障检测、故障转移、降级、重试、限流和演练，在两类系统里都不能省。</li>
+    </ul>
+  </section>
+
+  <section class="panel panel-wide" id="differences">
+    <h2>关键差异</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>基础架构</th><th>业务系统</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>问题域</td><td>通用能力、共性问题和协议保证</td><td>具体领域流程、用户动作和业务规则</td></tr>
+          <tr><td>抽象层次</td><td>较高，API 相对通用、稳定</td><td>较低，API 和模型更贴近业务</td></tr>
+          <tr><td>需求特征</td><td>需求少但难度高，边界需要严格定义</td><td>需求复杂、变化快，需要 DDD 和持续演进</td></tr>
+          <tr><td>核心能力</td><td>协议、算法、操作系统 / 网络 / 存储细节</td><td>领域建模、流程设计、组件组合和端到端结果</td></tr>
+          <tr><td>依赖方向</td><td>依赖 OS、网络、时钟、存储设备和分布式算法库</td><td>依赖数据库、消息、缓存、搜索和云服务</td></tr>
+          <tr><td>失败处理</td><td>把故障变成协议和系统层面的可验证边界</td><td>把故障变成重试、补偿、降级和用户可见的结果</td></tr>
+          <tr><td>评估标准</td><td>正确性、确定性、性能边界、可扩展性和可运维性</td><td>业务成功率、延迟、成本、开发效率和演化能力</td></tr>
+          <tr><td>典型技能</td><td>读源码、读论文、压测、性能分析、协议实现</td><td>DDD、接口设计、容量规划、依赖治理、故障演练</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>需求抽象层次不同</h3>
+    <p>基础架构的需求通常可以用几句话描述，难在“所有条件下都成立”。例如“在节点故障时仍保证已提交日志不丢”“一个 partition 内保持顺序”“多个副本选出唯一 leader”。这些需求不复杂，但实现要求对协议、时钟、网络分区、磁盘和进程崩溃有清晰假设。</p>
+    <p>业务系统的需求常常是“用户下单”“订单状态流转”“退款后库存恢复”。难点在于领域规则会交叉、状态会变化、异常路径很多，而且不同角色对同一流程的理解可能不同。DDD、用例、状态机和契约设计在这里更重要。</p>
+
+    <h3>对确定性的理解不同</h3>
+    <p>基础架构仍要面对不可靠的网络、时钟和设备，它追求的不是“没有故障”，而是在明确的假设下让安全性和活性属性成立。Raft 的日志顺序、quorum 的提交规则、MVCC 的快照可见性，都是把不确定性限制在可控边界内。</p>
+    <p>业务系统通常会接受一定窗口的不确定性，例如最终一致、异步通知、稍后的补偿。它需要把这种不确定性反映到业务流程里，例如读己之写、幂等处理、补偿任务和对账。接受最终一致不等于不需要正确性，只是把正确性拆成了多个可观察的状态和恢复路径。</p>
+
+    <h3>依赖方向不同</h3>
+    <p>基础架构直接使用底层系统能力和分布式协议。它可能自己实现 Raft，也可能用 Raft 库，或者用 ZooKeeper / etcd 等组件来处理成员、选主和元数据。“基础设施基本不集成中间件”这句话只适用于它不把业务组件当成核心依赖，不能理解成它拒绝使用任何库或协调服务。</p>
+    <p>业务系统通常不直接实现共识算法，而是先用中间件提供的能力。它仍要理解中间件的语义和边界，否则会把“至少一次”当成“只发生一次”，把“已提交”当成“业务副作用已经完成”。应用系统成熟地构建复杂系统的能力，很大一部分就体现在它能否正确选择、组合和验证这些能力。</p>
+
+    <h3>主要学习重点不同</h3>
+    <p>要设计基础架构，需要从内核角度学习进程、内存、文件系统、网络、持久化和分布式算法；要设计业务系统，需要从外部理解各种依赖的能力、限制、SLA 和故障模式，并把领域模型设计清楚。两者的共同基础是系统设计、API 和数据建模，但深入方向不同。长期只做业务拼装的团队，在复杂系统、协议和故障处理上往往缺少训练，转向基础设施时会遇到经验缺口，需要刻意补足。</p>
+  </section>
+
+  <section class="panel panel-wide" id="guarantee">
+    <h2>谁拥有最后的保证</h2>
+    <p>基础设施提供机制，不代表业务可以放弃端到端语义。下面这些交界处最容易出现责任错位。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:41%"><col style="width:45%"></colgroup>
+        <thead>
+          <tr><th>问题</th><th>基础架构能提供什么</th><th>业务系统还需要负责什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>顺序</td><td>单个分区或日志内的顺序、offset 或序列号</td><td>选对分区键，定义业务上需要的顺序范围，处理并发处理带来的乱序</td></tr>
+          <tr><td>持久性</td><td>fsync、副本确认、quorum、保留策略</td><td>选择 acks / 副本 / 备份策略，定义 RPO / RTO，验证恢复</td></tr>
+          <tr><td>重复</td><td>至少一次交付，或 Kafka 内部的幂等 Producer / 事务</td><td>消费侧幂等键、去重表、条件写；接受业务副作用可能重复</td></tr>
+          <tr><td>一致性</td><td>读写模型、会话保证、隔离级别</td><td>选择读路径，处理旧读、读己之写、跨存储派生延迟</td></tr>
+          <tr><td>故障转移</td><td>选主、心跳、租约、协调服务</td><td>处理切换窗口、脑裂风险、重试、降级和恢复后的对账</td></tr>
+          <tr><td>安全</td><td>身份、认证、加密、租户隔离等能力</td><td>权限模型、最小权限、密钥与数据生命周期的业务约束</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout">
+      <p><strong>边界可以概括为：</strong>基础架构把机制做对，业务系统为端到端结果负责。不能把“恰好一次”“读到自己刚写的值”“多存储一致”整体推给某一个中间件，因为它们通常只在某个系统边界内成立。</p>
+    </div>
+  </section>
+
+  <section class="panel panel-wide" id="sharding">
+    <h2>Sharding 和 replication：有状态系统的主干</h2>
+    <p>Sharding 和 replication 是分布式系统设计的两个核心，有状态系统尤其如此：数据不能简单“再加一台机器”，必须先决定数据怎么分布、副本怎么保持一致、请求怎么找到正确节点、节点变化后路由怎么更新。</p>
+    <ul class="plain">
+      <li><strong>Sharding：</strong>把数据按 range、hash、consistent hash 或业务维度分到多个 partition。要考虑数据倾斜、热点、二级索引、扩容和重平衡。</li>
+      <li><strong>Replication：</strong>把每个 partition 的变更复制到多个副本。常见形式有 leader / follower、multi-leader 和 leaderless；需要用 quorum、日志、故障检测和修复来处理副本落后与冲突。</li>
+      <li><strong>两者组合：</strong>每个 partition 有自己的 leader，节点可能同时是某些 partition 的 leader 和其他 partition 的 follower。路由信息本身也是一份分布式元数据，需要被复制，必要时也要分片。</li>
+    </ul>
+
+    <figure class="fig">
+      <a href="images/infra-vs-biz-sharding.png" target="_blank" rel="noopener"><img src="images/infra-vs-biz-sharding.png" alt="分区与复制组合：四个节点分别持有部分 partition 的 leader 和 follower 副本，节点间有复制流。" loading="lazy"></a>
+      <figcaption>图 6-1：分区与复制组合。每个节点同时是部分 partition 的 leader 和其他 partition 的 follower；客户端写某个 partition 时找它的 leader，leader 负责该 partition 的复制，节点之间不共享一个全局 leader。</figcaption>
+    </figure>
+
+    <figure class="fig">
+      <a href="images/infra-vs-biz-routing.png" target="_blank" rel="noopener"><img src="images/infra-vs-biz-routing.png" alt="三种请求路由方式：客户端随机选节点后转发、客户端经过 routing tier、客户端知道映射直接连接目标节点。" loading="lazy"></a>
+      <figcaption>图 6-7：请求路由的三种方式。斜线标记表示谁掌握 partition 到 node 的映射。第一种是客户端随便选一个节点，由节点转发；第二种是客户端先到路由层；第三种是客户端自己知道映射，直接连接目标节点。</figcaption>
+    </figure>
+
+    <p>再看图中的三种路由方式：</p>
+    <ul class="plain">
+      <li><strong>方式 1：客户端随便选节点，节点转发。</strong>客户端不需要知道映射，但节点必须掌握路由表，转发多一跳。</li>
+      <li><strong>方式 2：客户端先到 routing tier。</strong>映射集中管理，客户端简单；代价是 routing tier 成为新的依赖和可能瓶颈。</li>
+      <li><strong>方式 3：客户端已知映射，直接连接。</strong>少一跳，但节点变化时客户端必须更新缓存，否则会打到旧节点。</li>
+    </ul>
+    <p>方式 1 和 3 看起来更有扩展性，但方式 3 在节点动态变化时实现更难。三种方式都在处理同一件事：三种方式都在处理同一件事，即“路由元数据放在哪里、由谁更新”。真正关键的不是客户端有没有缓存，而是路由元数据本身能否被可靠地复制和更新。一个中心化的 routing tier 也能扩展，只要它自身不成为单点，并且有明确的故障处理。</p>
+
+    <h3>元数据本身也是分布式问题</h3>
+    <ul class="plain">
+      <li><strong>Pulsar：</strong>Topic 等元数据放在 metadata store，常见选择是 ZooKeeper，也支持 etcd；消息副本由 BookKeeper 负责。元数据层的故障会影响控制面和 Topic 的发现、创建与故障恢复，但不等于消息数据一定丢失。</li>
+      <li><strong>Kafka：</strong>旧版把元数据放在 ZooKeeper，Kafka 4.0 起完全改用 KRaft，元数据本身由 controller quorum 复制。这是“元数据自己也做复制”的直接例子。</li>
+      <li><strong>Kubernetes：</strong>控制面状态放在 etcd，etcd 用 Raft 保证控制面数据的复制和高可用。Kubernetes 本身不复制业务 Pod 的数据；有状态数据仍由数据库、对象存储等自己的复制机制负责。</li>
+    </ul>
+    <p>所谓“主从结构的 Raft 方式、P2P 的 gossip 方式、借助 ZooKeeper / etcd 等方式”，最好分开看。前两种是数据复制的组织方式，第三种是借助外部组件解决协调和元数据；它不代表“数据已经被复制了”。</p>
+
+    <h3>复制不要只看成写扩展</h3>
+    <p>复制主要带来可用性、持久性和读扩展。写吞吐仍受 leader、quorum 和复制延迟约束，不能把“多副本”当成“无限加机器就能提高写入”。跨 Region 复制还会引入延迟和冲突，具体取舍见分布式原理中的复制与一致性篇。</p>
+  </section>
+
+  <section class="panel panel-wide" id="layers">
+    <h2>分层、API 和组合能力</h2>
+    <p>好的分层不是“多写几个抽象类”，而是让下层拥有一个稳定的不变量，上层不必重复解决。三个很直观的例子：</p>
+    <ul class="plain">
+      <li>TiKV 提供带事务语义的 KV，TiDB 在上面提供带事务语义的关系数据库。</li>
+      <li>TCP/IP 把传输可靠性封装在协议层，上层不用重复实现网络细节。</li>
+      <li>Lucene 提供索引和检索内核，Elasticsearch 再把分布式索引、集群和 API 组合起来。</li>
+    </ul>
+    <p>分层的边界最好表现为 API：它定义了输入、输出、错误、状态和保证。API 可以是一组 HTTP 接口，也可以是库的函数、协议、配置项或控制器接口。只把模块拆开，却没有把契约说清楚，上层仍然要靠猜测使用下层。</p>
+    <p>“服务化 / API 化”的价值也在这里。内部 Ops 工具是一个具体例子：工具之间没有可编程 API，就无法自动串联；有 API 之后，创建、部署、流水线可以组合起来。类似地，基础设施不应把能力锁在某个控制台里，而应提供可被其他工具调用的接口。</p>
+    <p>组合现有框架和库也很重要，但前提是理解它们的失败语义。Terraform 能管理云资源，Raft 库能提供共识，Debezium 能做 CDC，CDC 和 Raft 却不替业务处理幂等、schema 演化和最终一致性。复用不是把责任外包，而是把已经验证过的机制接进自己的系统。</p>
+  </section>
+
+  <section class="panel panel-wide" id="reading">
+    <h2>怎么读一个基础架构或中间件</h2>
+    <p>读一个分布式系统时，可以按下面的顺序提问，前两项是骨架，后面的功能是骨架上的血肉。</p>
+    <ol>
+      <li><strong>Sharding / replication：</strong>数据按什么分片，副本放在哪里，leader 怎么选，成员和路由怎么维护，扩容怎么迁移。</li>
+      <li><strong>读写主流程：</strong>写入在哪个点确认，读取了哪个副本，缓存和索引在路径的什么位置，出故障后从哪里继续。</li>
+      <li><strong>一致性：</strong>系统对外承诺哪种读语义，顺序和并发冲突怎么处理，哪些保证只在单分区或单会话成立。</li>
+      <li><strong>特性实现：</strong>MVCC、事务、compaction、retention、索引、schema 演化等，分别影响了哪条路径、哪些副本和哪些延迟。</li>
+      <li><strong>HA 与故障切换：</strong>单节点、单分区、单 AZ、整个 Region 分别会发生什么；主备切换、脑裂、数据丢失窗口和恢复时间是多少。</li>
+      <li><strong>边界和性能：</strong>API、存储格式、配置、配额、尾延迟、写入放大、读放大和运维成本。</li>
+    </ol>
+    <p>前面两点最重要，因为理解了 sharding / replication 和读写主流程，后面的算法和特性就有了位置。这个读法很实用，但生产系统还需要把 HA 和故障恢复当成同等重要的主线，而不能只看正常路径。学习方法上，集中、反复地看同一类系统，比零散浏览产品更容易发现共性；先归纳路由、复制、读写、一致性和 HA 这些骨架，再区分各产品的特性，同时用 API 分层、复用库和故障演练把理解落到实践。</p>
+  </section>
+
+  <section class="panel panel-wide" id="misreadings">
+    <h2>常见误读</h2>
+    <ul class="plain">
+      <li><strong>“基础设施不用中间件。”</strong>基础架构也会用 ZooKeeper、etcd、Raft 库、Terraform、CDC 和云服务。区别在于它必须明确自己对外承诺什么，并验证这些依赖的失败行为。</li>
+      <li><strong>“业务系统不用懂分布式。”</strong>业务系统可以不实现 Raft，但必须理解至少一次、最终一致、读己之写、事务边界和复制延迟，否则端到端流程仍然会出错。</li>
+      <li><strong>“ZooKeeper / etcd 就是数据复制。”</strong>它们主要提供协调、元数据、成员、选主或配置；业务数据是否复制，要看数据库、消息系统、对象存储自己的机制。</li>
+      <li><strong>“Kubernetes 会帮我复制有状态数据。”</strong>Kubernetes 负责编排和调度，状态数据的持久化与复制由存储系统负责。控制面 etcd 的高可用不等于业务数据的高可用。</li>
+      <li><strong>“Pulsar 的元数据存储挂了，整个集群立刻挂。”</strong>影响程度取决于故障时间、客户端缓存、Broker 状态和操作类型。元数据层是关键依赖，但“数据面”和“控制面”的故障不是同一件事。</li>
+      <li><strong>“gossip 太复杂，所以永远不能用。”</strong>Gossip 适合无中心、成员变化频繁、能接受最终一致的场景；代价是冲突、修复和调试成本。它是取舍，不是绝对错误。</li>
+      <li><strong>“sharding 就是路由。”</strong>Sharding 是数据怎么分，路由是请求怎么找到分片。图 6-7 讨论的是路由，不是分片算法。</li>
+      <li><strong>“多副本主要提高写入能力。”</strong>副本主要提高可用性、持久性和读扩展；写入仍受 leader 和 quorum 约束，跨 Region 写入还要承担延迟。</li>
+    </ul>
+  </section>
+
+  <section class="panel panel-wide" id="conclusion">
+    <h2>结论</h2>
+    <ul class="plain">
+      <li><strong>基础架构的难点是“把共性问题的保证做对”：</strong>复用的 API、明确的失败模型、可验证的一致性和可恢复性。</li>
+      <li><strong>业务系统的难点是“把能力组合成正确的业务流程”：</strong>领域模型、接口契约、重试 / 幂等 / 补偿和端到端可观测性。</li>
+      <li><strong>分布式存储是理解有状态系统的主干：</strong>sharding 让数据分布到多节点，replication 让系统在故障和并发下继续工作，两者又共同产生路由、元数据、顺序、复制和一致性问题。它不是分布式系统的全部，但确实是理解分布式系统最有效的入口之一。</li>
+    </ul>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：<a href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB0800bba8323c3f8becfc70e5ee737898/" target="_blank" rel="noopener">系统设计的重点</a>（有道云笔记 · 通用理论及思考）与<a href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEBc86f5166f3737b8673a9a35f5f9c819f/" target="_blank" rel="noopener">关于系统设计的一些思考</a>（有道云笔记 · 通用理论及思考）。原图放在 <code>images/</code>，不压缩。</p>
+    <p>延伸阅读：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>（第 6 章 sharding / replication，图 6-1 与图 6-7 出自该书）、<a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener">Raft</a>、<a href="https://lamport.azurewebsites.net/pubs/paxos-simple.pdf" target="_blank" rel="noopener">Paxos Made Simple</a>、<a href="https://pulsar.apache.org/docs/4.0.x/concepts-architecture-overview/" target="_blank" rel="noopener">Pulsar Architecture</a>、<a href="https://kafka.apache.org/blog/2025/03/18/apache-kafka-4.0.0-release-announcement/" target="_blank" rel="noopener">Kafka 4.0 release</a>。</p>
+    <p>相关：<a href="../storage-internal/fundamentals/problems/routing-and-partitioning.html">sharding 与路由</a> · <a href="../storage-internal/fundamentals/problems/replication.html">复制</a> · <a href="../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a> · <a href="data-store-selection.html">数据存储选型</a> · <a href="caching-and-messaging.html">缓存与消息队列选型</a> · <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a> · <a href="DB-switch.html">DB 切换</a>。</p>
+  </footer>
+
+</main>
+</body>
+</html>

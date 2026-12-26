@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DynamoDB：无主复制、vector clock 与版本合并 — 存储内核</title>
-<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../../fundamentals/style.css?v=20261223">
 <style>
 .doc-head h1 { text-wrap: balance; }
 .doc-head h1 .nw { white-space: nowrap; }
@@ -18,8 +18,8 @@
 
   <header class="doc-head">
     <nav class="topnav">
-      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
-      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <a href="../../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
       <span>KV 与宽表</span>
     </nav>
     <h1>DynamoDB：<span class="nw">无主复制</span>、<span class="nw">vector clock</span>与<span class="nw">版本合并</span></h1>
@@ -78,7 +78,7 @@
 
     <h2>五类技术</h2>
     <figure class="fig portrait">
-      <a href="../../assets/dynamodb/01.png" target="_blank" rel="noopener"><img src="../../assets/dynamodb/01.png" alt="Dynamo 论文 Table 1：Partitioning 用 Consistent Hashing，High Availability for writes 用 Vector clocks，Handling temporary failures 用 Sloppy Quorum 和 hinted handoff，Recovering from permanent failures 用 Merkle trees，Membership and failure detection 用 Gossip-based protocol。" loading="lazy"></a>
+      <a href="../../../assets/dynamodb/01.png" target="_blank" rel="noopener"><img src="../../../assets/dynamodb/01.png" alt="Dynamo 论文 Table 1：Partitioning 用 Consistent Hashing，High Availability for writes 用 Vector clocks，Handling temporary failures 用 Sloppy Quorum 和 hinted handoff，Recovering from permanent failures 用 Merkle trees，Membership and failure detection 用 Gossip-based protocol。" loading="lazy"></a>
       <figcaption>Dynamo 论文的 Table 1（源笔记图）：五类问题分别对应 consistent hashing、vector clock、sloppy quorum / hinted handoff、Merkle tree 和 gossip。它也是本页后面几个 tab 的目录。</figcaption>
     </figure>
     <ul class="plain">
@@ -198,7 +198,7 @@
 
     <h2>一次版本演化</h2>
     <figure class="fig portrait">
-      <a href="../../assets/dynamodb/02.png" target="_blank" rel="noopener"><img src="../../assets/dynamodb/02.png" alt="Dynamo 论文 Figure 3：对象版本从 D1([Sx,1])、D2([Sx,2]) 分叉为 D3([Sx,2],[Sy,1]) 和 D4([Sx,2],[Sz,1])，最后由 Sx 写入合并后的 D5([Sx,3],[Sy,1],[Sz,1])。" loading="lazy"></a>
+      <a href="../../../assets/dynamodb/02.png" target="_blank" rel="noopener"><img src="../../../assets/dynamodb/02.png" alt="Dynamo 论文 Figure 3：对象版本从 D1([Sx,1])、D2([Sx,2]) 分叉为 D3([Sx,2],[Sy,1]) 和 D4([Sx,2],[Sz,1])，最后由 Sx 写入合并后的 D5([Sx,3],[Sy,1],[Sz,1])。" loading="lazy"></a>
       <figcaption>Dynamo 论文的 Figure 3（源笔记图）：Sx 连续写入 D1 / D2；Sy 和 Sz 分别从 D2 分叉出 D3 / D4；读取拿到两个并发版本后，客户端合并，再由 Sx 写入 D5。D5 的 vector clock 包含所有分支的因果信息。</figcaption>
     </figure>
     <ol>
@@ -507,11 +507,11 @@
       <li>论文：<a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf" target="_blank" rel="noopener">Dynamo: Amazon's Highly Available Key-value Store</a>（SOSP 2007，本页的 2007 设计来源）。</li>
       <li>论文：<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service</a>（USENIX ATC 2022；Multi-Paxos、leader lease、WAL、B-tree、log replica）。</li>
       <li>当前文档：<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html" target="_blank" rel="noopener">Read consistency</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/global-tables-mrec.html" target="_blank" rel="noopener">MREC</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/global-tables-mrsc.html" target="_blank" rel="noopener">MRSC</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transactions.html" target="_blank" rel="noopener">Transactions</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/disaster-recovery-resiliency.html" target="_blank" rel="noopener">Resilience and disaster recovery</a>（3 AZ）。</li>
-      <li>相关页面：<a href="../landscape.html#cassandra">分布式存储系统总览 · DDB / Cassandra</a>、<a href="../../fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
+      <li>相关页面：<a href="../../landscape.html#cassandra">分布式存储系统总览 · DDB / Cassandra</a>、<a href="../../../fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
     </ul>
   </footer>
 
 </main>
-<script src="../../fundamentals/reader.js"></script>
+<script src="../../../fundamentals/reader.js"></script>
 </body>
 </html>

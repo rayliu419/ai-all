@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>RocketMQ 与 Kafka：消息队列与分布式日志 — 存储内核</title>
-<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
-<link rel="stylesheet" href="../../vendor/prism/prism.css">
+<link rel="stylesheet" href="../../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../../vendor/prism/prism.css">
 <style>
 .doc-head h1 { text-wrap: balance; }
 .doc-head h1 .nw { white-space: nowrap; }
@@ -21,17 +21,18 @@ pre code { background: none; padding: 0; font-size: inherit; }
 
   <header class="doc-head">
     <nav class="topnav">
-      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
-      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <a href="../../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
       <span>日志与消息</span>
     </nav>
     <h1><span class="nw">RocketMQ 与 Kafka：</span> <span class="nw">消息队列与分布式日志</span></h1>
-    <p class="lede">两篇源笔记看起来都在讲“消息队列”，但落点不同：名为《分布式SQS》的笔记正文其实是 RocketMQ 的架构与存储，另一篇 Kafka 笔记则从可重放日志讲到 CDC、派生数据与 Database Unbundling。本页把两条主线放在一起。RocketMQ 侧看 NameServer、CommitLog、消费位点、主从复制与刷盘；Kafka 侧看 partition、ISR、consumer group、offset 与日志观。最后回答两篇源笔记中留下的问题，并说明它们和 AWS SQS 的区别。</p>
+    <p class="lede">三篇源笔记看起来都在讲“消息”，但落点不同：名为《分布式SQS》的笔记正文其实是 RocketMQ 的架构与存储，另一篇 Kafka 笔记从可重放日志讲到 CDC、派生数据与 Database Unbundling；《流式系统》则把 Kafka 放回“流式存储”的位置，对照的是 Flink 这样的流式计算。本页把三条主线放在一起。RocketMQ 侧看 NameServer、CommitLog、消费位点、主从复制与刷盘；Kafka 侧看 partition、ISR、consumer group、offset 与日志观；流式系统部分只保留与 Kafka / 日志相关的边界，说明存储负责什么、计算负责什么。</p>
     <div class="refs">
       <span class="refs-label">来源</span>
       <ul>
         <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEBb7e27f6fc931b6cc87bfd6aa327e5197/" target="_blank" rel="noopener"><span class="ref-title">分布式SQS</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
         <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEB3437556dcb688da358c62f1ef7799f05/" target="_blank" rel="noopener"><span class="ref-title">Kafka</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEBd69bd9b162625daecc91e8e041d23ddd/" target="_blank" rel="noopener"><span class="ref-title">流式系统</span><span class="ref-meta">有道云笔记 · 通用理论及思考</span></a></li>
       </ul>
     </div>
   </header>
@@ -44,6 +45,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
     <button type="button" class="tab" id="tab-replication" role="tab" aria-controls="panel-replication" aria-selected="false" tabindex="-1">RocketMQ 复制</button>
     <button type="button" class="tab" id="tab-kafka" role="tab" aria-controls="panel-kafka" aria-selected="false" tabindex="-1">Kafka 日志</button>
     <button type="button" class="tab" id="tab-log-view" role="tab" aria-controls="panel-log-view" aria-selected="false" tabindex="-1">日志观与 CDC</button>
+    <button type="button" class="tab" id="tab-streaming" role="tab" aria-controls="panel-streaming" aria-selected="false" tabindex="-1">流式存储与计算</button>
     <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">对照与边界</button>
   </div>
 
@@ -51,7 +53,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
     <h2>先校正来源：SQS 笔记讲的是 RocketMQ</h2>
     <p>《分布式SQS》这个标题容易让人以为它在讲 AWS SQS。正文讨论的是 RocketMQ：NameServer 集群、Broker 上的 CommitLog、MessageQueue、consumer group、消费 offset，以及 master / slave 的同步与刷盘。AWS SQS 是另一项托管队列服务，它的 visibility timeout、标准队列 / FIFO 队列和无 offset 重放模型都不在这篇笔记里；本页在最后的「对照与边界」中单独说明。</p>
     <div class="callout">
-      <p><strong>合并的边界：</strong>两篇可以放在一页，但不能把它们写成同一个系统。RocketMQ 更接近“消息队列”，Kafka 更接近“可重放日志”。真正值得比较的，就是这两种抽象在路由、存储、消费确认、保留和重放上的不同选择。</p>
+      <p><strong>合并的边界：</strong>三篇可以放在一页，但不能把它们写成同一个系统。RocketMQ 更接近“消息队列”，Kafka 更接近“可重放日志”；《流式系统》里的 Flink 代表流式计算，只用来解释 Kafka 的边界。真正值得比较的，是路由、存储、消费确认、保留和重放上的不同选择，以及“存事件”和“算窗口”这两种职责如何分开。</p>
     </div>
     <p>称它们都为消息中间件没有问题，但“消息中间件”只描述产品类别。队列把消息交给一个工作单元，工作单元确认后，消息可以消失；日志把消息按位置保存下来，消费者用 offset 标记自己读到哪里，消息是否删除由保留策略决定。这个区别会影响一个系统能否重放历史、能否支持多个独立消费者，也影响消费失败和扩容时的语义。</p>
 
@@ -92,6 +94,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
       <li><strong>RocketMQ 复制：</strong>master / slave、SYNC_MASTER、SYNC_FLUSH，以及 5.x 的 Controller 模式。</li>
       <li><strong>Kafka 日志：</strong>partition、replica、ISR、leader、consumer group 和 offset，并回答源笔记留下的副本读取与 offset 存储问题。</li>
       <li><strong>日志观与 CDC：</strong>《Kafka》笔记真正想说的 Database Unbundling：日志作为排序、重放和派生数据的载体，以及它的边界。</li>
+      <li><strong>流式存储与计算：</strong>《流式系统》里与 Kafka 相关的部分：1:1 / fan-out、队列与日志、背压与重复、事件时间和 watermark，以及 Kafka 与 Flink 的分工。</li>
       <li><strong>对照与边界：</strong>RocketMQ、Kafka 与 AWS SQS 的对照，版本演化和容易混用的前提。</li>
     </ol>
   </section>
@@ -99,7 +102,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
   <section class="panel" id="panel-routing" role="tabpanel" aria-labelledby="tab-routing" tabindex="0" hidden>
     <h2>NameServer 是路由表，不是消息系统的大脑</h2>
     <figure class="fig">
-      <a href="../../assets/rocketmq-kafka/01.png" target="_blank" rel="noopener"><img src="../../assets/rocketmq-kafka/01.png" alt="RocketMQ 网络架构图：上方是 NameServer 集群，中间是 Producer 集群和 Broker 集群，Broker 集群内有两组 Master / Slave，右侧是 Consumer 集群。" loading="lazy"></a>
+      <a href="../../../assets/rocketmq-kafka/01.png" target="_blank" rel="noopener"><img src="../../../assets/rocketmq-kafka/01.png" alt="RocketMQ 网络架构图：上方是 NameServer 集群，中间是 Producer 集群和 Broker 集群，Broker 集群内有两组 Master / Slave，右侧是 Consumer 集群。" loading="lazy"></a>
       <figcaption>源笔记图 2-9，RocketMQ 网络架构。读图的要点：Broker 周期向每个 NameServer 注册路由并发送心跳；Producer / Consumer 从 NameServer 查询 Topic 路由，之后直接和 Broker 收发或心跳。图中连接客户端与 NameServer 的线表示路由查询，客户端不向 NameServer 写入 Broker 路由。</figcaption>
     </figure>
 
@@ -340,7 +343,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
   <section class="panel" id="panel-kafka" role="tabpanel" aria-labelledby="tab-kafka" tabindex="0" hidden>
     <h2>Topic 是一组 partition，每个 partition 是一条日志</h2>
     <figure class="fig">
-      <a href="../../assets/rocketmq-kafka/02.png" target="_blank" rel="noopener"><img src="../../assets/rocketmq-kafka/02.png" alt="Kafka 日志结构图：上方是 Segment File 和 Index File，Producer 追加写，Consumer 按 offset 读；中间是三个 partition；下方是 Broker 上的 partition leader / copy；最底部是 ZooKeeper metadata。" loading="lazy"></a>
+      <a href="../../../assets/rocketmq-kafka/02.png" target="_blank" rel="noopener"><img src="../../../assets/rocketmq-kafka/02.png" alt="Kafka 日志结构图：上方是 Segment File 和 Index File，Producer 追加写，Consumer 按 offset 读；中间是三个 partition；下方是 Broker 上的 partition leader / copy；最底部是 ZooKeeper metadata。" loading="lazy"></a>
       <figcaption>源笔记配图：Topic 分成三个 partition，每个 partition 有 leader / follower 副本；Producer 追加写，Consumer 按 offset 读，Segment File 与 Index File 用于定位。图中的 ZooKeeper(metadata) 是旧版元数据方案；Kafka 4.x 已移除 ZooKeeper，改用 KRaft。图里的“一个数据文件 + 一个索引文件”也是概念简化，实际日志按 segment 切分。</figcaption>
     </figure>
 
@@ -429,6 +432,11 @@ pre code { background: none; padding: 0; font-size: inherit; }
     </ol>
     <p>在这个视角下，表是日志的物化状态，索引是由变更流生成的派生结构。数据库内部本来就在做类似的事：WAL / binlog 记录顺序变更，buffer pool 和二级索引保存物化状态，checkpoint / snapshot 缩短恢复路径。Kafka 把这个分工外化，使一个变更可以被多个独立系统分别物化。</p>
 
+    <figure class="fig">
+      <a href="../../../assets/rocketmq-kafka/03.png" target="_blank" rel="noopener"><img src="../../../assets/rocketmq-kafka/03.png" alt="Change Data Capture 示意图：客户端写入 system of record 数据库，变更被捕获并追加到日志，搜索索引和数据仓库等派生系统从日志消费变更。" loading="lazy"></a>
+      <figcaption>《流式系统》的 CDC 配图：System of Record 接收写，Change Data Capture 把变更追加到日志；Search Index、Data Warehouse 等派生系统由消费者按日志顺序物化。日志负责保存顺序和重放，派生状态能否一致仍取决于消费进度与消费端的幂等写入。</figcaption>
+    </figure>
+
     <h2>total order 的边界：先看 partition</h2>
     <p>源笔记把 Kafka 看作“逻辑时钟 + total order”。这句话需要加两个限定：Kafka 在<strong>单个 partition</strong>内提供顺序和 offset，跨 partition 不提供全局顺序；offset 是 partition 内的位置，不是 Lamport clock、HLC 或事务 ID。要获得全局顺序，要么使用单 partition，要么在所有写入前引入一个全序源，要么把跨分区顺序需求转换为按 key 的局部顺序。</p>
     <ul class="plain">
@@ -475,6 +483,119 @@ pre code { background: none; padding: 0; font-size: inherit; }
       <li><strong>边界：</strong>日志的保留策略决定可重放范围；compaction 后只保留部分 key 的最新记录，不是无限历史。</li>
       <li><strong>边界：</strong>更多消费者意味着更多进度、更多重复处理、更多 schema 兼容问题；系统只是把问题放到流网络里，并没有自动消除。</li>
     </ul>
+  </section>
+
+  <section class="panel" id="panel-streaming" role="tabpanel" aria-labelledby="tab-streaming" tabindex="0" hidden>
+    <h2>流式系统的两层：存储与计算</h2>
+    <p>《流式系统》开头把流式系统分成流式存储和流式计算，分别以 Kafka 和 Flink 为例。这个区分很重要：Kafka 保存事件、按 partition 排序、按 offset 交给消费者；窗口、watermark、join、状态和 checkpoint 则由计算引擎负责。把 Kafka 当“流式存储”可以让它的职责更清楚，也解释了为什么日志、CDC 和流处理经常一起出现却各有边界。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:41%"><col style="width:41%"></colgroup>
+        <thead>
+          <tr><th>职责</th><th>流式存储：Kafka</th><th>流式计算：Flink</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>处理对象</td><td>持久化的分区日志，以及每条事件在 partition 中的位置</td><td>无界事件流，以及事件在时间上的窗口和状态</td></tr>
+          <tr><td>核心机制</td><td>append、partition、副本、保留、消费者 offset</td><td>窗口、watermark、trigger、状态、checkpoint</td></tr>
+          <tr><td>失败恢复</td><td>从已提交 offset 重读；副本负责数据耐久性</td><td>从 checkpoint 恢复算子状态；输入可从 Kafka replay</td></tr>
+          <tr><td>对外承诺</td><td>事件不丢、按分区有序、可以重放</td><td>在给定时间和容错语义下产出计算结果</td></tr>
+          <tr><td>不负责</td><td>窗口聚合、watermark、跨流 join、算子状态</td><td>长期保存原始事件和提供跨消费者的日志</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <p><strong>不要把 Kafka 写成“流式处理系统”的完整实现。</strong>它是可重放的日志层。Kafka 里的 offset 只能说明消费者读到了哪里，不能代替 Flink 的 watermark 或 checkpoint。</p>
+    </div>
+
+    <h2>1:1 与 fan-out：同一份日志的两种消费方式</h2>
+    <p>源笔记把消息系统分成两种消费者模式。1:1 是每个消息只交给一个接收者，fan-out 是每个接收者都拿到一份。Kafka 用 consumer group 同时支持两种：同一个 group 内，一个 partition 同一时刻分给一个 Consumer；不同 group 各自保存 offset，因此每个 group 都能看到完整 Topic。日志不会被复制成 N 份，扩消费者组只是多了一组独立的消费进度。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:28%"><col style="width:54%"></colgroup>
+        <thead>
+          <tr><th>消费模式</th><th>语义</th><th>Kafka 中的对应关系</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>1:1 / 负载均衡</td><td>一条消息只被一个工作单元处理</td><td>同一个 consumer group 内按 partition 分配 Consumer；扩 Consumer 受 partition 数限制</td></tr>
+          <tr><td>fan-out</td><td>每个订阅者都收到每条消息</td><td>多个 consumer group 各自拥有 offset；同一份 partition 日志被分别读取</td></tr>
+          <tr><td>多副本</td><td>为了容错保存多个副本</td><td>partition 的 leader / follower 复制，和 consumer group 的 fan-out 不是一回事</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>传统消息系统也可以做 fan-out，比如发布到多个队列或订阅多个 Topic；Kafka 的差别在于，fan-out 直接建立在“同一份 partition 日志 + 每组独立 offset”上。消费组的数量没有固定上限，但每个新增的消费者组都会带来读取流量、消费进度和下游派生状态。</p>
+
+    <h2>队列、日志和 ACK：消息在哪一步消失</h2>
+    <p>源笔记比较了三种消息传递方式。直接消息传递时，producer 直接找 consumer，双方要同时在线，节点故障由客户端处理重试。传统队列由 broker 暂存消息，consumer 确认后消息可以删除。日志则保留消息，consumer 只推进自己的 offset，删除由保留策略决定。三种方式的“确认”和“删除”不是同一件事。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:18%"><col style="width:22%"><col style="width:20%"><col style="width:22%"></colgroup>
+        <thead>
+          <tr><th>模型</th><th>消息存在哪</th><th>什么时候删</th><th>失败后怎么继续</th><th>能否重放</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>直接消息传递</td><td>通常不持久保存</td><td>没有 broker 侧消息</td><td>客户端重试；需要自己处理节点故障</td><td>基本没有</td></tr>
+          <tr><td>传统消息队列</td><td>broker 内存或磁盘</td><td>消费完成并 ACK 后，或按队列策略</td><td>重投；visibility timeout 让消息重新可见</td><td>通常不支持按位置回放</td></tr>
+          <tr><td>分区日志</td><td>broker 日志段</td><td>retention 到期或 compaction 清理</td><td>消费者从已提交 offset 重读</td><td>支持按 offset / 时间 replay</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>visibility timeout 是队列语义。</strong>源笔记用 Amazon SQS 说明“ACK 丢失后消息可能被重复处理”。Kafka 没有逐条消息的 visibility timeout，它用 consumer group、offset 提交和 rebalance 管理进度；因此重复的触发点不同，但业务侧幂等仍然必要。</p>
+    </div>
+
+    <h2>生产快、消费慢，以及重复处理</h2>
+    <p>源笔记列了 producer 比 consumer 快时的几种选择：缓冲消息、丢弃消息、背压流控。Kafka 的缓冲就是日志保留，消费慢会表现为 consumer lag；如果 lag 超过 retention，旧事件会被清理，消费者就可能再也读不到。Kafka 不会因为 consumer 慢就自动让 producer 停下，所谓背压要靠配额、暂停消费、增加消费能力或调整保留策略一起完成。</p>
+    <ul class="plain">
+      <li><strong>缓冲：</strong>消息留在 partition 日志里，代价是磁盘、保留窗口和恢复时间。</li>
+      <li><strong>丢弃：</strong>要么业务主动丢，要么 lag 超过 retention 被动丢；两者都要监控 lag。</li>
+      <li><strong>背压：</strong>Kafka 有 quota、pause / resume 等机制，但“生产速率跟着消费速率走”仍是应用和集群配置的责任。</li>
+      <li><strong>重复：</strong>至少一次交付、rebalance、offset 提交丢失都会造成重读；消费者要用幂等键、去重表或条件写。</li>
+    </ul>
+    <p>顺序也受同一个约束：Kafka 只保证单 partition 内的顺序。源笔记说“有多个实例或多个线程就不能保证顺序”，更准确的说法是，同一个 partition 如果被多个线程并发处理，顺序就会被破坏。要保序，先把同一个业务 key 固定到同一个 partition，再在消费者内按序处理。业务版本号可以帮助识别旧事件，但不能反过来给不同 partition 建立全局顺序。</p>
+    <p>“数据库写入”和“发送消息”的原子性，源笔记提到 outbox 或 tailing CDC。Kafka 的事务和幂等 Producer 解决 Kafka 内部生产 / 重试 / offset / 输出的原子性，不覆盖外部数据库或搜索索引。用 outbox 或 CDC 把本地事务与事件发布接起来，仍然是跨系统可靠交付的常规办法。</p>
+
+    <h2>事件时间、窗口和 watermark：计算侧的问题</h2>
+    <p>源笔记区分 event time 和 processing time：event time 是事件发生的时间，processing time 是系统处理它的时间。网络延迟、排队和重启会让 processing time 落后于 event time，而且迟到的晚多少无法事先知道。对“过去五分钟的访问量”这类问题，如果按 processing time 开窗，结果取决于系统什么时候处理；按 event time 开窗，才能表达业务上的五分钟。</p>
+
+    <figure class="fig">
+      <a href="../../../assets/rocketmq-kafka/04.png" target="_blank" rel="noopener"><img src="../../../assets/rocketmq-kafka/04.png" alt="事件时间与处理时间示意图：事件按照 event time 被分入时间窗口，但实际到达和处理的 processing time 顺序可能不同。" loading="lazy"></a>
+      <figcaption>《流式系统》配图：同一批事件在 event time 轴上有自己的发生时间，在 processing time 轴上则按到达 / 处理的顺序出现，两条轴的对应关系会被延迟和乱序打乱。窗口按哪条时间轴定义，会改变结果的含义。</figcaption>
+    </figure>
+
+    <p>event time 窗口要回答“什么时候可以认为这个窗口的数据齐了”。watermark 就是对 event time 进展的单调估计，表示系统认为某个时间点之前的事件已经到齐；它推进到窗口末尾时，窗口可以触发输出。watermark 不能修复所有乱序，只能给出一个完备性边界；迟到事件之后是否丢弃、修正已有结果，需要 allowed lateness、trigger 和 accumulation 策略。</p>
+    <ul class="plain">
+      <li><strong>Trigger：</strong>决定窗口在什么条件下输出结果。</li>
+      <li><strong>Watermark：</strong>衡量 event time 的进展和完备性。</li>
+      <li><strong>Accumulation：</strong>决定同一窗口多次输出之间是覆盖、累加还是撤回旧结果。</li>
+      <li><strong>Window：</strong>源笔记提到的 tumbling、hopping、sliding、session 等，都是 event time 或 processing time 上的分组方式。</li>
+    </ul>
+
+    <h2>Kafka 和 Flink 的分工：一份事件从写入到窗口</h2>
+    <figure class="fig">
+      <a href="../../../assets/rocketmq-kafka/05.png" target="_blank" rel="noopener"><img src="../../../assets/rocketmq-kafka/05.png" alt="Kafka 到 Flink 的流处理路径：Event Producer 写入 Message Queue 的 partition，Flink Data Source 读取后交给 Window Operator；图中标出 Event Time、Ingestion Time 和 Window Processing Time。" loading="lazy"></a>
+      <figcaption>《流式系统》配图：Producer 把事件写进 Kafka partition，Flink Data Source 读取后再交给 Window Operator。Event Time 来自事件本身，Ingestion Time 是进入 Flink 数据源附近的时间，Window Processing Time 是窗口算子实际执行的时间。Kafka 负责前面的分区日志和保留，后面的时间语义由 Flink 的数据源和算子决定。</figcaption>
+    </figure>
+
+    <p>这张图把时间点拆开了：event time 属于事件，ingestion time 是进入计算引擎时观察到的到达时间，window processing time 是窗口实际计算的时间。它们可能彼此不同。Kafka 的 record timestamp 可以保存生产时间或 broker 追加时间，但 Kafka 本身不会根据它决定 watermark、触发窗口或维护算子状态。Flink 在 Data Source 里读取 Kafka 记录，再根据自己的时间策略分配时间戳和生成 watermark。</p>
+
+    <h2>状态、join 和容错为什么落在计算侧</h2>
+    <p>源笔记提到 stream / stream、stream / table、table / table 三类 join，它们的共同点是：一个流要维护状态，另一个流的事件来查询这个状态，而状态的顺序会影响结果。Kafka 保存的是输入事件，不去维护 join 的中间状态；Flink 负责 keyed state、窗口状态和 operator 的执行顺序。流计算节点重启后，需要从 checkpoint 恢复状态，Kafka 的 offset 只是输入位置。</p>
+    <ul class="plain">
+      <li><strong>微批或 checkpoint：</strong>流计算的容错通常依赖周期性快照、输入位置和算子状态的一致恢复。</li>
+      <li><strong>原子输出：</strong>输出失败时，要么用事务 / 2PC 把输出和进度一起提交，要么让下游按幂等键处理重复。</li>
+      <li><strong>重新处理：</strong>Kafka 的 replay 能重新提供输入，但不能自动恢复 Flink 中间状态；从空状态重放和从 checkpoint 恢复是两种不同的恢复路径。</li>
+      <li><strong>Kafka 事务：</strong>它约束 Kafka 内部写入和 offset，不把外部数据库、缓存或搜索索引自动纳入同一个事务。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>一句话：</strong>Kafka 是流式存储里的分区日志，Flink 是流式计算里的窗口与状态。Kafka 提供 event time 字段、保留和 replay，计算引擎提供 watermark、窗口、join 和 checkpoint。两者接在一起来做流式系统，职责边界不能反过来写。</p>
+    </div>
   </section>
 
   <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
@@ -543,21 +664,29 @@ pre code { background: none; padding: 0; font-size: inherit; }
   </section>
 
   <footer class="doc-foot">
-    <p>来源：《分布式SQS》与《Kafka》（有道云笔记 · 开源系统内核分布式）。《分布式SQS》正文实际讨论 RocketMQ。原笔记的 2 张图按来源顺序保存为 <code>assets/rocketmq-kafka/01.png</code>–<code>02.png</code>：01 是 RocketMQ 网络架构（原图 2-9），02 是 Kafka 的 Topic / partition / offset 结构图。</p>
+    <p>来源：《分布式SQS》与《Kafka》（有道云笔记 · 开源系统内核分布式）、《流式系统》（有道云笔记 · 通用理论及思考）。《分布式SQS》正文实际讨论 RocketMQ。原笔记的 5 张图按正文出现顺序放在 <code>assets/rocketmq-kafka/</code>：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li><code>01.png</code>：RocketMQ 网络架构，原图 2-9。</li>
+      <li><code>02.png</code>：Kafka 的 Topic / partition / offset 结构图。</li>
+      <li><code>03.png</code>：《流式系统》的 Change Data Capture 图。</li>
+      <li><code>04.png</code>：《流式系统》的 event time / processing time 对比图。</li>
+      <li><code>05.png</code>：《流式系统》的 Kafka partition → Flink Data Source → Window Operator 图。</li>
+    </ul>
     <p>参考：</p>
     <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
       <li>RocketMQ：<a href="https://rocketmq.apache.org/docs/domainModel/01main" target="_blank" rel="noopener">Domain Model</a>、<a href="https://github.com/apache/rocketmq/blob/develop/docs/en/Design_Store.md" target="_blank" rel="noopener">Message Storage</a>、<a href="https://rocketmq.apache.org/docs/deploymentOperations/03autofailover/" target="_blank" rel="noopener">Master-Slave Automatic Failover Mode</a>、<a href="https://rocketmq.apache.org/docs/featureBehavior/04transactionmessage/" target="_blank" rel="noopener">Transaction Message</a>。</li>
       <li>Kafka：<a href="https://kafka.apache.org/documentation/#design" target="_blank" rel="noopener">Design</a>、<a href="https://kafka.apache.org/documentation/#semantics" target="_blank" rel="noopener">Message Delivery Semantics</a>、<a href="https://kafka.apache.org/documentation/#kraft" target="_blank" rel="noopener">KRaft</a>、<a href="https://kafka.apache.org/blog/2025/03/18/apache-kafka-4.0.0-release-announcement/" target="_blank" rel="noopener">Kafka 4.0 release</a>、<a href="https://cwiki.apache.org/confluence/x/4hA0Dw" target="_blank" rel="noopener">KIP-932: Queues for Kafka</a>。</li>
+      <li>流式系统：<a href="https://www.oreilly.com/radar/the-world-beyond-batch-streaming-101/" target="_blank" rel="noopener">Streaming 101</a>、<a href="https://www.oreilly.com/radar/the-world-beyond-batch-streaming-102/" target="_blank" rel="noopener">Streaming 102</a>、<a href="https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/time/" target="_blank" rel="noopener">Flink: Timely Stream Processing</a>。</li>
       <li>日志观：<a href="https://martin.kleppmann.com/2015/03/04/turning-the-database-inside-out.html" target="_blank" rel="noopener">Turning the Database Inside-out</a>；<a href="https://debezium.io/documentation/" target="_blank" rel="noopener">Debezium 文档</a>。</li>
       <li>AWS SQS：<a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-standard-queues.html" target="_blank" rel="noopener">Standard queues</a>、<a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html" target="_blank" rel="noopener">FIFO queues</a>、<a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html" target="_blank" rel="noopener">Visibility timeout</a>。</li>
-      <li>相关页面：<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../../system-design/caching-and-messaging.html">缓存与消息队列选型</a>、<a href="../../../system-design/idempotency.html">幂等性</a>。</li>
+      <li>相关页面：<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../../../system-design/caching-and-messaging.html">缓存与消息队列选型</a>、<a href="../../../../system-design/idempotency.html">幂等性</a>。</li>
     </ul>
   </footer>
 
 </main>
-<script src="../../vendor/prism/prism.js" data-manual></script>
-<script src="../../vendor/prism/prism-json.min.js"></script>
+<script src="../../../vendor/prism/prism.js" data-manual></script>
+<script src="../../../vendor/prism/prism-json.min.js"></script>
 <script>Prism.highlightAll();</script>
-<script src="../../fundamentals/reader.js"></script>
+<script src="../../../fundamentals/reader.js"></script>
 </body>
 </html>

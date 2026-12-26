@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GFS：大文件、chunk 副本与宽松一致性 — 存储内核</title>
-<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../../fundamentals/style.css?v=20261223">
 <style>
 .doc-head h1 { text-wrap: balance; }
 .doc-head h1 .nw { white-space: nowrap; }
@@ -16,8 +16,8 @@
 
   <header class="doc-head">
     <nav class="topnav">
-      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
-      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <a href="../../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
       <span>分布式文件系统</span>
     </nav>
     <h1>GFS：<span class="nw">大文件</span>、<span class="nw">chunk 副本</span>与<span class="nw">宽松一致性</span></h1>
@@ -57,7 +57,7 @@
 
     <h2>架构：master 管元数据，chunkserver 管数据</h2>
     <figure class="fig arch">
-      <a href="../../assets/gfs/01.png" target="_blank" rel="noopener"><img src="../../assets/gfs/01.png" alt="GFS 架构：client 向 GFS master 查询文件与 chunk 位置，然后与 GFS chunkserver 直接读写 chunk 数据；chunkserver 下面接本地 Linux 文件系统。" loading="lazy"></a>
+      <a href="../../../assets/gfs/01.png" target="_blank" rel="noopener"><img src="../../../assets/gfs/01.png" alt="GFS 架构：client 向 GFS master 查询文件与 chunk 位置，然后与 GFS chunkserver 直接读写 chunk 数据；chunkserver 下面接本地 Linux 文件系统。" loading="lazy"></a>
       <figcaption>GFS 架构：细箭头是控制消息，粗箭头是数据消息。client 从 master 取得元数据后直接访问 chunkserver，chunk 数据不经过 master。原图来自来源笔记。</figcaption>
     </figure>
     <div class="table-wrap">
@@ -341,7 +341,7 @@
     <p>Google 后来用 Colossus 替代 GFS。Colossus 的元数据不再只由一个 master 集中管理，而是引入分布式的元数据服务，以满足更大的文件系统和元数据规模。HDFS 也受 GFS 影响，但 NameNode、DataNode、块大小、pipeline 和 HA 的实现并不相同；对照见 <a href="hdfs.html">HDFS 专页</a>。</p>
     <p>因此，这篇页面适合用来理解“单 master + chunk 副本 + 主副本排序”的经典 GFS 模型，不应把单 master 直接等同于今天所有 Google 文件系统的实现。</p>
 
-    <p>横向位置可回看 <a href="../landscape.html#gfs">分布式存储系统总览的 GFS tab</a>；复制和一致性的通用模型见 <a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</p>
+    <p>横向位置可回看 <a href="../../landscape.html#gfs">分布式存储系统总览的 GFS tab</a>；复制和一致性的通用模型见 <a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</p>
   </section>
 
   <footer class="doc-foot">
@@ -350,11 +350,11 @@
     <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
       <li>论文：<a href="https://research.google/pubs/the-google-file-system/" target="_blank" rel="noopener">The Google File System</a>（SOSP 2003）。</li>
       <li>后续系统：<a href="https://cloud.google.com/blog/products/storage-data-transfer/a-peek-behind-colossus-googles-file-system" target="_blank" rel="noopener">A peek behind Colossus, Google's file system</a>。</li>
-      <li>相关页面：<a href="../landscape.html#gfs">分布式存储系统总览 · GFS</a>、<a href="../standalone/mysql.html">MySQL / InnoDB</a>、<a href="../../fundamentals/standalone/storage.html">单机存储</a>、<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</li>
+      <li>相关页面：<a href="../../landscape.html#gfs">分布式存储系统总览 · GFS</a>、<a href="../../standalone/mysql.html">MySQL / InnoDB</a>、<a href="../../../fundamentals/standalone/storage.html">单机存储</a>、<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</li>
     </ul>
   </footer>
 
 </main>
-<script src="../../fundamentals/reader.js"></script>
+<script src="../../../fundamentals/reader.js"></script>
 </body>
 </html>

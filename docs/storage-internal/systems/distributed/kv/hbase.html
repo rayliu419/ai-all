@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HBase：列族存储、Region 与 WAL — 存储内核</title>
-<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../../fundamentals/style.css?v=20261223">
 <style>
 .doc-head h1 { text-wrap: balance; }
 .doc-head h1 .nw { white-space: nowrap; }
@@ -18,8 +18,8 @@
 
   <header class="doc-head">
     <nav class="topnav">
-      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
-      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <a href="../../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
       <span>KV 与宽表</span>
     </nav>
     <h1>HBase：<span class="nw">列族存储</span>、<span class="nw">Region</span> 与 <span class="nw">WAL</span></h1>
@@ -166,7 +166,7 @@
   <section class="panel" id="panel-architecture" role="tabpanel" aria-labelledby="tab-architecture" tabindex="0" hidden>
     <h2>客户端、ZooKeeper、HMaster、RegionServer</h2>
     <figure class="fig">
-      <a href="../../assets/hbase/01.png" target="_blank" rel="noopener"><img src="../../assets/hbase/01.png" alt="HBase 架构图：上方是 ZooKeeper 集群，左侧是 Client，右侧是 HMaster，下方是 RegionServer 集群。" loading="lazy"></a>
+      <a href="../../../assets/hbase/01.png" target="_blank" rel="noopener"><img src="../../../assets/hbase/01.png" alt="HBase 架构图：上方是 ZooKeeper 集群，左侧是 Client，右侧是 HMaster，下方是 RegionServer 集群。" loading="lazy"></a>
       <figcaption>源笔记架构图：ZooKeeper 集群、Client、HMaster 和 RegionServer 集群。主干仍然成立，但客户端从 ZooKeeper 查 <code>hbase:meta</code> 的位置是 HBase 2.x 的默认路径；HBase 3.0 默认改用 RPC 连接注册表。图中的 HMaster 不承载 Region 数据。</figcaption>
     </figure>
 
@@ -508,11 +508,11 @@
     <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
       <li>HBase 官方：<a href="https://hbase.apache.org/book.html" target="_blank" rel="noopener">Apache HBase Reference Guide</a>、<a href="https://hbase.apache.org/acid-semantics.html" target="_blank" rel="noopener">ACID Semantics</a>、<a href="https://hbase.apache.org/downloads.html" target="_blank" rel="noopener">Downloads / Releases</a>、<a href="https://hbase.apache.org/2.4/devapidocs/org/apache/hadoop/hbase/util/FSTableDescriptors.html" target="_blank" rel="noopener">FSTableDescriptors</a>（表描述符位于 HDFS 的 <code>.tabledesc</code>）。</li>
       <li>设计来源：<a href="https://www.usenix.org/legacy/event/osdi06/tech/chang/chang_html/index.html" target="_blank" rel="noopener">Bigtable: A Distributed Storage System for Structured Data</a>（OSDI 2006）。</li>
-      <li>相关页面：<a href="../distributed-fs/hdfs.html">HDFS</a>、<a href="../kv/dynamodb.html">DynamoDB</a>、<a href="../../fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../landscape.html">分布式存储系统总览</a>。</li>
+      <li>相关页面：<a href="../distributed-fs/hdfs.html">HDFS</a>、<a href="dynamodb.html">DynamoDB</a>、<a href="../../../fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../landscape.html">分布式存储系统总览</a>。</li>
     </ul>
   </footer>
 
 </main>
-<script src="../../fundamentals/reader.js"></script>
+<script src="../../../fundamentals/reader.js"></script>
 </body>
 </html>

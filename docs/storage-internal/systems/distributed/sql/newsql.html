@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NewSQL：分布式 SQL、ACID 与 TiDB 分层 — 存储内核</title>
-<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../../fundamentals/style.css?v=20261223">
 <style>
 .doc-head h1 { text-wrap: balance; }
 .doc-head h1 .nw { white-space: nowrap; }
@@ -18,8 +18,8 @@
 
   <header class="doc-head">
     <nav class="topnav">
-      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
-      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <a href="../../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
       <span>分布式 SQL</span>
     </nav>
     <h1>NewSQL：<span class="nw">分布式 SQL</span>、<span class="nw">ACID</span> 与 <span class="nw">TiDB 分层</span></h1>
@@ -143,11 +143,11 @@
   <section class="panel" id="panel-tidb" role="tabpanel" aria-labelledby="tab-tidb" tabindex="0" hidden>
     <h2>TiDB 的三层：SQL、控制、存储</h2>
     <figure class="fig">
-      <a href="../../assets/newsql/01.png" target="_blank" rel="noopener"><img src="../../assets/newsql/01.png" alt="TiDB 集群架构：Applications 经 Load Balancer 访问 TiDB Servers，TiDB 与 PD Cluster 和 TiKV Cluster 交互。" loading="lazy"></a>
+      <a href="../../../assets/newsql/01.png" target="_blank" rel="noopener"><img src="../../../assets/newsql/01.png" alt="TiDB 集群架构：Applications 经 Load Balancer 访问 TiDB Servers，TiDB 与 PD Cluster 和 TiKV Cluster 交互。" loading="lazy"></a>
       <figcaption>源笔记第一张 TiDB 架构图：应用经可选负载均衡访问 TiDB Servers；TiDB 与 PD、TiKV 交互。图中的负载均衡示例（LVS、HAProxy、F5）是当时的写法，当前文档还列出 TiProxy、ProxySQL 等。</figcaption>
     </figure>
     <figure class="fig">
-      <a href="../../assets/newsql/02.png" target="_blank" rel="noopener"><img src="../../assets/newsql/02.png" alt="TiDB 内部架构：MySQL Clients 经可选负载均衡访问多个 TiDB Server；每个 TiDB Server 有 MySQL Protocol、TiDB SQL Layer、KV API 和 DistSQL API；底部是可插拔存储引擎，例如 TiKV。" loading="lazy"></a>
+      <a href="../../../assets/newsql/02.png" target="_blank" rel="noopener"><img src="../../../assets/newsql/02.png" alt="TiDB 内部架构：MySQL Clients 经可选负载均衡访问多个 TiDB Server；每个 TiDB Server 有 MySQL Protocol、TiDB SQL Layer、KV API 和 DistSQL API；底部是可插拔存储引擎，例如 TiKV。" loading="lazy"></a>
       <figcaption>源笔记第二张 TiDB 架构图：TiDB Server 是 stateless SQL 层，包含 MySQL 协议、SQL 层和 KV / DistSQL API；真正的数据存放在可插拔存储引擎（例如 TiKV）。这张图也解释了为什么 TiDB 既需要 SQL 层，也需要分布式 KV。</figcaption>
     </figure>
     <p>TiDB 的职责不是“把所有东西塞进一个进程”。它把计算、元数据与调度、事务 KV 分成独立进程，可以分别扩缩容。TiDB Server 是无状态 SQL 入口，PD 是控制面和事务时间戳服务，TiKV 是分布式事务 KV，TiFlash 则是可选的列存副本，用来加速分析查询。</p>
@@ -435,11 +435,11 @@
       <li>TiDB：<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture/" target="_blank" rel="noopener">TiDB Architecture</a>、<a href="https://docs.pingcap.com/tidb/stable/transaction-isolation-levels/" target="_blank" rel="noopener">Transaction Isolation Levels</a>、<a href="https://docs.pingcap.com/tidb/stable/optimistic-transaction/" target="_blank" rel="noopener">Optimistic Transaction / 2PC</a>、<a href="https://docs.pingcap.com/tidb/stable/release-timeline/" target="_blank" rel="noopener">Release Timeline</a>。</li>
       <li>系统：<a href="https://www.usenix.org/system/files/conference/osdi12/osdi12-final-16.pdf" target="_blank" rel="noopener">Spanner: Google's Globally-Distributed Database</a>、<a href="https://www.cockroachlabs.com/docs/stable/architecture/overview.html" target="_blank" rel="noopener">CockroachDB Architecture</a>、<a href="https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html" target="_blank" rel="noopener">Amazon Aurora DSQL</a>、<a href="https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_AuroraOverview.html" target="_blank" rel="noopener">Amazon Aurora classic</a>、<a href="https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster.html" target="_blank" rel="noopener">MySQL NDB Cluster</a>。</li>
       <li>中间件：<a href="https://vitess.io/docs/" target="_blank" rel="noopener">Vitess</a>、<a href="https://shardingsphere.apache.org/document/current/en/overview/" target="_blank" rel="noopener">ShardingSphere</a>。</li>
-      <li>相关页面：<a href="../kv/dynamodb.html">DynamoDB</a>、<a href="../kv/cassandra.html">Cassandra</a>、<a href="../kv/hbase.html">HBase</a>、<a href="../../fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>。</li>
+      <li>相关页面：<a href="../kv/dynamodb.html">DynamoDB</a>、<a href="../kv/cassandra.html">Cassandra</a>、<a href="../kv/hbase.html">HBase</a>、<a href="../../../fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>。</li>
     </ul>
   </footer>
 
 </main>
-<script src="../../fundamentals/reader.js"></script>
+<script src="../../../fundamentals/reader.js"></script>
 </body>
 </html>

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HDFS：NameNode、DataNode 与 pipeline 复制 — 存储内核</title>
-<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../../fundamentals/style.css?v=20261223">
 <style>
 .doc-head h1 { text-wrap: balance; }
 .doc-head h1 .nw { white-space: nowrap; }
@@ -16,8 +16,8 @@
 
   <header class="doc-head">
     <nav class="topnav">
-      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
-      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <a href="../../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
       <span>分布式文件系统</span>
     </nav>
     <h1>HDFS：<span class="nw">NameNode</span>、<span class="nw">DataNode</span> 与 <span class="nw">pipeline 复制</span></h1>
@@ -108,7 +108,7 @@
     <h2>组件和接口</h2>
     <p>HDFS 的实体包括 client、NameNode、DataNode、SecondaryNameNode。它们之间的接口可以按“元数据控制”和“数据块传输”分开看。</p>
     <figure class="fig">
-      <a href="../../assets/hdfs/01.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/01.png" alt="HDFS 各个实体间的接口：ClientProtocol、ClientDatanodeProtocol、DatanodeProtocol、InterDatanodeProtocol、NamenodeProtocol，以及 client、NameNode、DataNode、SecondaryNameNode 之间的控制与流接口。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/01.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/01.png" alt="HDFS 各个实体间的接口：ClientProtocol、ClientDatanodeProtocol、DatanodeProtocol、InterDatanodeProtocol、NamenodeProtocol，以及 client、NameNode、DataNode、SecondaryNameNode 之间的控制与流接口。" loading="lazy"></a>
       <figcaption>原笔记的 HDFS 实体接口图。图中的 SecondaryNameNode 是 HDFS 1.x 的检查点节点；HDFS 2.x HA 的 Standby NameNode 是另一个角色。</figcaption>
     </figure>
     <ul class="plain">
@@ -125,15 +125,15 @@
 
     <h2>客户端 API 层次</h2>
     <figure class="fig">
-      <a href="../../assets/hdfs/02.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/02.png" alt="Hadoop 文件系统 API 层次：hadoopFileSystem API 向下连接 hdfsFilesystem API 和 S3Filesystem API，再经过 Java Filesystem API、Linux Filesystem API、VFS API，最后到 ext2/nfs。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/02.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/02.png" alt="Hadoop 文件系统 API 层次：hadoopFileSystem API 向下连接 hdfsFilesystem API 和 S3Filesystem API，再经过 Java Filesystem API、Linux Filesystem API、VFS API，最后到 ext2/nfs。" loading="lazy"></a>
       <figcaption>原笔记的 API 适配层次图。它说明 Hadoop 通用 FileSystem API 可以从 HDFS、S3 等实现中选择；这不是远端 HDFS 读写的实际网络调用栈。</figcaption>
     </figure>
     <p>从客户端实现看，HDFS 读路径通常是 <code>FSDataInputStream</code> → <code>DFSInputStream</code> → <code>DFSClient</code> → NameNode 的 block 位置查询；真正取数据时直接建立到 DataNode 的连接。源码笔记里的 `FSDataInputStream.read → InputStream.read → Linux read → VFS → ext2` 是本地文件 API 的解释链，不是远端 block 的传输链。DataNode 在本地写 block 文件时才经过 Linux 文件系统、VFS 和磁盘。</p>
-    <p>DataNode 本地读盘的实际调用链见 <a href="../../linux/io-stack.html#hdfs">Linux I/O 栈的 HDFS 读路径</a>。</p>
+    <p>DataNode 本地读盘的实际调用链见 <a href="../../../linux/io-stack.html#hdfs">Linux I/O 栈的 HDFS 读路径</a>。</p>
 
     <h2>block、chunk 与 packet</h2>
     <figure class="fig">
-      <a href="../../assets/hdfs/03.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/03.png" alt="HDFS packet 结构：packet header 中有 packet 长度、块内 offset、序号、是否最后包、数据长度、sync block 等字段，body 中多个 chunk 带 checksum 和 data。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/03.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/03.png" alt="HDFS packet 结构：packet header 中有 packet 长度、块内 offset、序号、是否最后包、数据长度、sync block 等字段，body 中多个 chunk 带 checksum 和 data。" loading="lazy"></a>
       <figcaption>原笔记的 HDFS packet 结构。一个 packet 由 header 和 body 构成，body 里多个 chunk 各带 checksum 和 data；图来自 Hadoop 1.x/2.x 时代的协议说明，字段细节随后续版本演化。</figcaption>
     </figure>
     <div class="table-wrap">
@@ -166,7 +166,7 @@
 
     <h2>启动过程</h2>
     <figure class="fig">
-      <a href="../../assets/hdfs/04.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/04.png" alt="NameNode 启动流程：加载 fsimage 和 edit log，启动 RPC/HTTP 服务、leaseManager、blockManager、datanodeManager、pendingReplications、heartbeatManager，检查资源并进入或退出安全模式。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/04.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/04.png" alt="NameNode 启动流程：加载 fsimage 和 edit log，启动 RPC/HTTP 服务、leaseManager、blockManager、datanodeManager、pendingReplications、heartbeatManager，检查资源并进入或退出安全模式。" loading="lazy"></a>
       <figcaption>原笔记的 NameNode 启动流程。图中还包含 NameNodeResourceChecker、HA / StandbyNN 等后续版本的组件；这里按 NameNode 启动与安全模式来解释。</figcaption>
     </figure>
     <ol>
@@ -180,7 +180,7 @@
     <h2>fsimage、edit log 和 SecondaryNameNode</h2>
     <p>HDFS 的元数据用 fsimage 加 edit log 保存：fsimage 是某一时刻命名空间状态的快照，edit log 记录之后的元数据变更。随着 edit log 增长，需要把它合并进新的 fsimage，否则重启时回放会越来越慢。</p>
     <figure class="fig tall">
-      <a href="../../assets/hdfs/05.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/05.png" alt="SecondaryNameNode 的 checkpoint 时序：读取 edit log 大小、滚动 edit log、下载 fsimage 和 edits、合并为 fsimage.ckpt、上传给 NameNode。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/05.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/05.png" alt="SecondaryNameNode 的 checkpoint 时序：读取 edit log 大小、滚动 edit log、下载 fsimage 和 edits、合并为 fsimage.ckpt、上传给 NameNode。" loading="lazy"></a>
       <figcaption>原笔记的命名空间 checkpoints 时序：SecondaryNameNode 把 fsimage 和 edits 合并成新的 fsimage.ckpt，再让 NameNode 使用。SecondaryNameNode 只做 checkpoints，不是热备。</figcaption>
     </figure>
     <ol>
@@ -216,7 +216,7 @@
 
     <h2>DataNode 的启动与注册</h2>
     <figure class="fig">
-      <a href="../../assets/hdfs/06.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/06.png" alt="DataNode 启动流程：创建 DataStorage、DataXceiverServer、HTTPServer、RPCServer，创建 blockPoolManager 和 BPOfferService，向两个 NameNode 注册并发送心跳。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/06.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/06.png" alt="DataNode 启动流程：创建 DataStorage、DataXceiverServer、HTTPServer、RPCServer，创建 blockPoolManager 和 BPOfferService，向两个 NameNode 注册并发送心跳。" loading="lazy"></a>
       <figcaption>原笔记的 DataNode 启动流程。图中 blockPoolManager / BPOfferService 连到两个 NameNode，是 HDFS HA 的部署形态；SecondaryNameNode 并不承担这个角色。</figcaption>
     </figure>
     <p>DataNode 启动时会初始化本地存储，启动 DataXceiver Server、HTTP Server、RPC Server 等组件，然后通过 block pool 向对应的 NameNode 注册。注册完成后，它周期性地发送心跳和 block report；NameNode 回包中可以携带复制、删除等命令。</p>
@@ -247,7 +247,7 @@
   <section class="panel" id="panel-read" role="tabpanel" aria-labelledby="tab-read" tabindex="0" hidden>
     <h2>删除：先删元数据，后删 DataNode 上的 block</h2>
     <figure class="fig">
-      <a href="../../assets/hdfs/07.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/07.png" alt="HDFS 删除流程：Client 向 NameNode 发删除请求，NameNode 修改元数据并返回；DataNode 通过 block report 或后续心跳收到 invalidate，随后删除 block 副本。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/07.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/07.png" alt="HDFS 删除流程：Client 向 NameNode 发删除请求，NameNode 修改元数据并返回；DataNode 通过 block report 或后续心跳收到 invalidate，随后删除 block 副本。" loading="lazy"></a>
       <figcaption>原笔记的删除流程。NameNode 先完成命名空间中的删除并回复 client；DataNode 上的物理 block 随后通过心跳/block 报告流程异步删除。</figcaption>
     </figure>
     <ol>
@@ -261,7 +261,7 @@
 
     <h2>读取：NameNode 给位置，client 直接读 DataNode</h2>
     <figure class="fig">
-      <a href="../../assets/hdfs/08.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/08.png" alt="HDFS 客户端读文件流程：向 NameNode 查询 test.txt 的 block 位置，client 依次连接 DataNode 读取 block，校验 checksum，读到本地磁盘，最后关闭输入流。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/08.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/08.png" alt="HDFS 客户端读文件流程：向 NameNode 查询 test.txt 的 block 位置，client 依次连接 DataNode 读取 block，校验 checksum，读到本地磁盘，最后关闭输入流。" loading="lazy"></a>
       <figcaption>原笔记的客户端读文件流程。NameNode 只返回 block 位置；块数据在 client 与 DataNode 之间传输。图中文件按 block 切分，client 顺序读取各块。</figcaption>
     </figure>
     <ol>
@@ -275,7 +275,7 @@
 
     <h2>读 API 的位置查询链</h2>
     <figure class="fig">
-      <a href="../../assets/hdfs/09.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/09.png" alt="HDFS 客户端读 API 调用链：DistributedFileSystem.open 返回 DFSInputStream，DFSInputStream 调 DFSClient，再通过 ClientNamenodeProtocol 向 NameNode 请求 block locations。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/09.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/09.png" alt="HDFS 客户端读 API 调用链：DistributedFileSystem.open 返回 DFSInputStream，DFSInputStream 调 DFSClient，再通过 ClientNamenodeProtocol 向 NameNode 请求 block locations。" loading="lazy"></a>
       <figcaption>原笔记的客户端读 API 调用链：DistributedFileSystem → DFSInputStream → DFSClient → NameNode 的位置查询。block 位置来自 NameNode；实际数据读取仍走 client 到 DataNode 的数据面。</figcaption>
     </figure>
     <p>这条链说明 client 主要向 NameNode 要“block 在哪里”，拿到位置后由 DataNode 返回数据；NameNode 不参与每个 block 的字节传输。client 会缓存 block 位置、处理过期位置，并在 DataNode 失败时重试。</p>
@@ -287,13 +287,13 @@
       <li><strong>重试和坏块处理：</strong>DataNode 连接失败、校验失败或读到坏块时，client 会换副本，并向 NameNode 报告。</li>
       <li><strong>流式数据转换：</strong>packet 的拆分、checksum 校验、DataNode 连接和本地文件写入由客户端实现处理，调用通用文件 API 的程序看不到这些细节。</li>
     </ul>
-    <p>具体到客户端与 DataNode 的协议：控制类操作使用 <code>ClientDatanodeProtocol</code>，数据块传输走流式的 <code>DataTransferProtocol</code>。源码笔记里把二者都归到“client 与 Datanode 的接口”之下，阅读时要区分 RPC 和流。DataNode 本地读盘经过 Linux VFS 的链路见 <a href="../../linux/io-stack.html#hdfs">Linux I/O 栈的 HDFS 读路径</a>。</p>
+    <p>具体到客户端与 DataNode 的协议：控制类操作使用 <code>ClientDatanodeProtocol</code>，数据块传输走流式的 <code>DataTransferProtocol</code>。源码笔记里把二者都归到“client 与 Datanode 的接口”之下，阅读时要区分 RPC 和流。DataNode 本地读盘经过 Linux VFS 的链路见 <a href="../../../linux/io-stack.html#hdfs">Linux I/O 栈的 HDFS 读路径</a>。</p>
   </section>
 
   <section class="panel" id="panel-write" role="tabpanel" aria-labelledby="tab-write" tabindex="0" hidden>
     <h2>写文件：create、lease、addBlock、pipeline、complete</h2>
     <figure class="fig">
-      <a href="../../assets/hdfs/10.png" target="_blank" rel="noopener"><img src="../../assets/hdfs/10.png" alt="HDFS 写文件流程：Client 向 NameNode create，NameNode 返回 lease；client 申请 addBlock 得到 DataNode pipeline；数据以 packet 写入 DataNode1、转发到 DataNode2/3，ACK 反向返回，最后 complete。" loading="lazy"></a>
+      <a href="../../../assets/hdfs/10.png" target="_blank" rel="noopener"><img src="../../../assets/hdfs/10.png" alt="HDFS 写文件流程：Client 向 NameNode create，NameNode 返回 lease；client 申请 addBlock 得到 DataNode pipeline；数据以 packet 写入 DataNode1、转发到 DataNode2/3，ACK 反向返回，最后 complete。" loading="lazy"></a>
       <figcaption>原笔记的 HDFS 写文件流程。client 先写 DataNode1，DataNode1 再转发给 DataNode2、DataNode3；ack 沿 pipeline 反向回来。NameNode 只参与 create / addBlock / complete 等元数据步骤。</figcaption>
     </figure>
     <ol>
@@ -435,11 +435,11 @@
       <li>官方文档：<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html" target="_blank" rel="noopener">HDFS Architecture</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/HDFSHighAvailabilityWithQJM.html" target="_blank" rel="noopener">HDFS HA with QJM</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/Federation.html" target="_blank" rel="noopener">HDFS Federation</a>、<a href="https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/HDFSErasureCoding.html" target="_blank" rel="noopener">HDFS Erasure Coding</a>。</li>
       <li>默认值：<a href="https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-hdfs/hdfs-default.xml" target="_blank" rel="noopener">hdfs-default.xml</a>（block、checksum、packet 等）。</li>
       <li>版本：<a href="https://archive.apache.org/dist/hadoop/core/hadoop-1.0.0/" target="_blank" rel="noopener">Hadoop 1.0.0</a>；append 的版本差异见 <a href="https://issues.apache.org/jira/browse/HADOOP-8230" target="_blank" rel="noopener">HADOOP-8230</a>。</li>
-      <li>相关页面：<a href="gfs.html">GFS：大文件、chunk 副本与宽松一致性</a>、<a href="../landscape.html#gfs">分布式存储系统总览 · GFS</a>、<a href="../../linux/io-stack.html#hdfs">Linux I/O 栈 · HDFS 读路径</a>、<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
+      <li>相关页面：<a href="gfs.html">GFS：大文件、chunk 副本与宽松一致性</a>、<a href="../../landscape.html#gfs">分布式存储系统总览 · GFS</a>、<a href="../../../linux/io-stack.html#hdfs">Linux I/O 栈 · HDFS 读路径</a>、<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
     </ul>
   </footer>
 
 </main>
-<script src="../../fundamentals/reader.js"></script>
+<script src="../../../fundamentals/reader.js"></script>
 </body>
 </html>

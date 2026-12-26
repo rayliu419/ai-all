@@ -15,6 +15,6 @@ Code highlighting for the layer 3 system pages that contain code blocks.
   - `prism-json.min.js` — JSON grammar for RocketMQ / Kafka consumer offset example.
   - `prism.css` — token colors adapted to the `storage-internal` palette.
   - `LICENSE` — Prism's MIT license.
-- Used by: `../../systems/standalone/simpledb.html` (Java), `../../systems/standalone/mysql.html` (SQL), `../../systems/standalone/leveldb.html` (C++), `../../systems/standalone/nginx.html` (C, Nginx config, Bash), and `../../systems/log-stream/rocketmq-kafka.html` (JSON).
+- Used by: `../../systems/standalone/simpledb.html` (Java), `../../systems/standalone/mysql.html` (SQL), `../../systems/standalone/leveldb.html` (C++), `../../systems/standalone/nginx.html` (C, Nginx config, Bash), and `../../systems/distributed/log-stream/rocketmq-kafka.html` (JSON).
 
 Pages load the scripts locally and call `Prism.highlightAll()` after the needed grammar is registered. This avoids a CDN dependency for the static reading pages.

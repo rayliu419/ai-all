@@ -486,13 +486,25 @@
 <ul>
   <li>一个数据中心承担所有读写流量，另一个数据中心只做数据同步，平时不接流量</li>
   <li><strong>优点：</strong>简单，没有数据冲突问题</li>
-  <li><strong>缺点：</strong>备站资源闲置浪费；切换时有停服窗口；备站长期不接流量，真切换时可能有各种意想不到的问题</li>
+  <li><strong>缺点：</strong>
+    <ul>
+      <li>备站资源闲置浪费。</li>
+      <li>切换时有停服窗口。</li>
+      <li>备站长期不接流量，真切换时可能有各种意想不到的问题。</li>
+    </ul>
+  </li>
 </ul>
 
 <h3>Active-Active（多活模式）</h3>
 <ul>
   <li>多个数据中心同时接受读写流量</li>
-  <li><strong>优点：</strong>用户就近访问延迟低；没有资源浪费；一个挂了其他无缝接管</li>
+  <li><strong>优点：</strong>
+    <ul>
+      <li>用户就近访问延迟低。</li>
+      <li>没有资源浪费。</li>
+      <li>一个挂了其他无缝接管。</li>
+    </ul>
+  </li>
   <li><strong>缺点：</strong>必须处理数据冲突（同一条数据被两个 DC 同时修改）；架构复杂度大幅增加</li>
 </ul>
 
@@ -512,11 +524,11 @@
   </tr>
   <tr>
     <td><strong>CRDT</strong></td>
-    <td>数据结构层面保证自动合并，不冲突。详见 <a href="geo-replication.html">geo-replication.md</a></td>
+    <td>数据结构层面保证自动收敛，不保证唯一性 / 余额非负等业务不变量。详见 <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a></td>
   </tr>
 </table>
 
-<p><strong>业界实践：</strong>DynamoDB Global Tables（LWW）、Cassandra 多 DC（无主天然多活）、CockroachDB（Region 内 Raft 强一致，详见 <a href="geo-replication.html">geo-replication.md</a>）</p>
+<p><strong>业界实践：</strong>DynamoDB Global Tables（MREC item 级 LWW；MRSC 强一致）、Cassandra 多 DC（无主天然多活）、CockroachDB（Raft 组可跨 Region，详见 <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a>）</p>
 
 <div class="summary-box">
 <strong>核心：</strong>Active-Active 延迟更低、利用率更高，但必须解决数据冲突问题。按用户分片是最简单的冲突规避手段。

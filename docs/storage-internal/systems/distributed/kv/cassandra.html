@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Cassandra：无主副本、Token 环与可调一致性 — 存储内核</title>
-<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../../fundamentals/style.css?v=20261223">
 <style>
 .doc-head h1 { text-wrap: balance; }
 .doc-head h1 .nw { white-space: nowrap; }
@@ -18,8 +18,8 @@
 
   <header class="doc-head">
     <nav class="topnav">
-      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
-      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <a href="../../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
       <span>KV 与宽表</span>
     </nav>
     <h1>Cassandra：<span class="nw">无主副本</span>、<span class="nw">Token 环</span>与<span class="nw">可调一致性</span></h1>
@@ -127,7 +127,7 @@
 
     <h2>LSM：commit log → memtable → SSTable</h2>
     <figure class="fig">
-      <a href="../../assets/cassandra/01.png" target="_blank" rel="noopener"><img src="../../assets/cassandra/01.png" alt="LSM 写入路径：写数据同时进入内存中的 memtable 和磁盘上的 commit log，memtable flush 成 SSTable。" loading="lazy"></a>
+      <a href="../../../assets/cassandra/01.png" target="_blank" rel="noopener"><img src="../../../assets/cassandra/01.png" alt="LSM 写入路径：写数据同时进入内存中的 memtable 和磁盘上的 commit log，memtable flush 成 SSTable。" loading="lazy"></a>
       <figcaption>复用自 landscape 的 Cassandra / LSM 配图：写入先进入 memtable 和 commit log；memtable 刷成 SSTable，之后由 compaction 合并。这是 Cassandra 的 LSM 存储模型，不是 LevelDB 的 SSTable 格式。</figcaption>
     </figure>
     <p>Cassandra 的节点用本地磁盘保存数据，存储引擎是 LSM 风格。写入先追加到 commit log，再更新内存中的 memtable；memtable 达到阈值后 flush 成不可变的 SSTable。读取要合并 memtable 和可能存在的多个 SSTable，因此写快、读可能更贵；Bloom filter、partition index 和 compaction 用来控制读放大与写入放大。</p>
@@ -162,7 +162,7 @@
     <h2>Token 环：从 partition key 到副本集合</h2>
     <p>Cassandra 默认使用 Murmur3Partitioner，把 partition key 哈希成 Token。集群节点各自拥有一个或多个 Token；Token 环上的连续区间归某个节点负责。对一个 key，先算 Token，再从该位置沿环顺时针走，找到第一个负责该区间的副本；继续走，直到在不同 DC / rack 上收集到复制策略要求的 RF 个副本。</p>
     <figure class="fig">
-      <a href="../../assets/cassandra/02.png" target="_blank" rel="noopener"><img src="../../assets/cassandra/02.png" alt="Cassandra Token 环写请求：客户端连接节点 10，节点 10 作为 coordinator 将写转发给副本 1、2、7。" loading="lazy"></a>
+      <a href="../../../assets/cassandra/02.png" target="_blank" rel="noopener"><img src="../../../assets/cassandra/02.png" alt="Cassandra Token 环写请求：客户端连接节点 10，节点 10 作为 coordinator 将写转发给副本 1、2、7。" loading="lazy"></a>
       <figcaption>复用自 landscape 的 Cassandra 图：客户端连接节点 10，节点 10 作为 coordinator 将请求转发给副本 1、2、7。coordinator 不一定是数据副本；它负责按 Token 环计算副本并汇总应答。</figcaption>
     </figure>
     <ul class="plain">
@@ -241,7 +241,7 @@
     <h2>读路径：coordinator 合并副本，再做读修复</h2>
     <p>读请求同样进入一个 coordinator。Coordinator 按读 CL 向足够的副本请求，比较各副本返回的单元格时间戳，返回更新的值；在常规路径上，它不会返回 2007 Dynamo 那种多个并发版本让应用合并，而是按每个 cell 的 timestamp 选赢家。</p>
     <figure class="fig">
-      <a href="../../assets/cassandra/03.png" target="_blank" rel="noopener"><img src="../../assets/cassandra/03.png" alt="Cassandra 读请求与读修复：coordinator 读取副本 1 和 7，并从副本 2 读到旧值，回写修复副本 2。" loading="lazy"></a>
+      <a href="../../../assets/cassandra/03.png" target="_blank" rel="noopener"><img src="../../../assets/cassandra/03.png" alt="Cassandra 读请求与读修复：coordinator 读取副本 1 和 7，并从副本 2 读到旧值，回写修复副本 2。" loading="lazy"></a>
       <figcaption>复用自 landscape 的 Cassandra 读修复图：coordinator 读取多个副本，比较版本；副本 2 较旧时用较新的值回写。读修复是机会性的，不是“读一次就保证所有副本已修好”。</figcaption>
     </figure>
     <ul class="plain">
@@ -294,7 +294,7 @@
     <h2>多数据中心：副本因子按 DC 声明</h2>
     <p>Cassandra 从设计上支持多 DC。Keyspace 的 replication strategy 决定每个 DC 放几份副本；生产集群通常使用 NetworkTopologyStrategy，并给每个 DC 指定 RF。Snitch 告诉节点自己在哪个 DC / rack，使副本能跨 rack 选择，DC 内尽量容错整个机架。</p>
     <figure class="fig">
-      <a href="../../assets/cassandra/04.png" target="_blank" rel="noopener"><img src="../../assets/cassandra/04.png" alt="Cassandra 多数据中心架构：两个数据中心各由多个 Cassandra rack 组成，客户端连接本地数据中心，数据中心之间复制数据。" loading="lazy"></a>
+      <a href="../../../assets/cassandra/04.png" target="_blank" rel="noopener"><img src="../../../assets/cassandra/04.png" alt="Cassandra 多数据中心架构：两个数据中心各由多个 Cassandra rack 组成，客户端连接本地数据中心，数据中心之间复制数据。" loading="lazy"></a>
       <figcaption>复用自 landscape 的 Cassandra 多数据中心图：每个 DC 内有多个 rack，客户端通常连接本地 DC，数据按 replication strategy 在 DC 间复制。LOCAL_QUORUM 只等本地 DC，不能把“本地成功”理解成跨 DC 强一致。</figcaption>
     </figure>
     <div class="table-wrap">
@@ -436,7 +436,7 @@
     <div class="callout">
       <p><strong>一句话：</strong>Cassandra 的分布式复制更接近 2007 Dynamo。它的数据模型更像 Bigtable。它的 LWW / LWT / 多 DC 配置又是自己的演化。当前 DynamoDB 则是 leader-based、托管的服务。比较时必须写明“和哪一个 DynamoDB”比，否则会把两套复制模型混在一起。</p>
     </div>
-    <p>更细的 2007 Dynamo 论文、当前 DynamoDB 的 Multi-Paxos / Global Tables 和本页 Cassandra 的对照，见 <a href="dynamodb.html">DynamoDB</a> 页与 <a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。HBase 是另一种宽列模型：它用 HMaster / ZooKeeper / HDFS 和 Region，参见 <a href="hbase.html">HBase</a>。</p>
+    <p>更细的 2007 Dynamo 论文、当前 DynamoDB 的 Multi-Paxos / Global Tables 和本页 Cassandra 的对照，见 <a href="dynamodb.html">DynamoDB</a> 页与 <a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。HBase 是另一种宽列模型：它用 HMaster / ZooKeeper / HDFS 和 Region，参见 <a href="hbase.html">HBase</a>。</p>
   </section>
 
   <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
@@ -500,12 +500,12 @@
     <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
       <li>Cassandra 官方：<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/overview.html" target="_blank" rel="noopener">Architecture Overview</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html" target="_blank" rel="noopener">Dynamo / Token Ring / Gossip</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/storage-engine.html" target="_blank" rel="noopener">Storage Engine</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Guarantees</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html" target="_blank" rel="noopener">CQL DML / BATCH</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/hints.html" target="_blank" rel="noopener">Hinted Handoff</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/read_repair.html" target="_blank" rel="noopener">Read Repair</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/repair.html" target="_blank" rel="noopener">Repair</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/tombstones.html" target="_blank" rel="noopener">Tombstones</a>、<a href="https://cassandra.apache.org/_/download.html" target="_blank" rel="noopener">Downloads</a>。</li>
       <li>原始论文：<a href="https://www.cs.cornell.edu/projects/ladis2009/papers/lakshman-ladis2009.pdf" target="_blank" rel="noopener">Cassandra: A Decentralized Structured Storage System</a>（LADIS 2009）。</li>
-      <li>对照：<a href="dynamodb.html">DynamoDB（2007 Dynamo 与当前 DynamoDB）</a>、<a href="../landscape.html#cassandra">分布式存储系统总览 · DDB / Cassandra</a>、<a href="hbase.html">HBase</a>。</li>
-      <li>背景：<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
+      <li>对照：<a href="dynamodb.html">DynamoDB（2007 Dynamo 与当前 DynamoDB）</a>、<a href="../../landscape.html#cassandra">分布式存储系统总览 · DDB / Cassandra</a>、<a href="hbase.html">HBase</a>。</li>
+      <li>背景：<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
     </ul>
   </footer>
 
 </main>
-<script src="../../fundamentals/reader.js"></script>
+<script src="../../../fundamentals/reader.js"></script>
 </body>
 </html>

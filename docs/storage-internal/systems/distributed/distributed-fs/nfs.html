@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NFS：文件句柄、崩溃重试与 close-to-open — 存储内核</title>
-<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../../fundamentals/style.css?v=20261223">
 <style>
 .doc-head h1 { text-wrap: balance; }
 .doc-head h1 .nw { white-space: nowrap; }
@@ -17,8 +17,8 @@
 
   <header class="doc-head">
     <nav class="topnav">
-      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
-      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <a href="../../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
       <span>分布式文件系统</span>
     </nav>
     <h1>NFS：<span class="nw">文件句柄</span>、<span class="nw">崩溃重试</span>与 <span class="nw">close-to-open</span></h1>
@@ -155,7 +155,7 @@
 
     <h2>LOOKUP 与一次 read</h2>
     <figure class="fig">
-      <a href="../../assets/nfs/01.png" target="_blank" rel="noopener"><img src="../../assets/nfs/01.png" alt="NFS 客户端与服务器交互：OPEN 后发送 LOOKUP(dirfh, f)，服务器返回 file handle 和文件属性；READ 使用 file handle、offset 和 count，返回数据和属性。" loading="lazy"></a>
+      <a href="../../../assets/nfs/01.png" target="_blank" rel="noopener"><img src="../../../assets/nfs/01.png" alt="NFS 客户端与服务器交互：OPEN 后发送 LOOKUP(dirfh, f)，服务器返回 file handle 和文件属性；READ 使用 file handle、offset 和 count，返回数据和属性。" loading="lazy"></a>
       <figcaption>源笔记的 NFS 客户端/服务器交互图：名字解析用 LOOKUP 得到 file handle，后续 READ 直接使用句柄。这是 NFSv2/v3 风格；NFSv4 还可以使用 OPEN / CLOSE，并把多个操作组合成 COMPOUND。</figcaption>
     </figure>
     <ol>
@@ -316,7 +316,7 @@
 
     <h2>一次写、另一次读的两个 case</h2>
     <figure class="fig">
-      <a href="../../assets/nfs/03.png" target="_blank" rel="noopener"><img src="../../assets/nfs/03.png" alt="close-to-open 一致性的两个时间线：case 1 中 Client 1 关闭文件后 Client 2 才打开并读取，能看到最后写入；case 2 中 Client 2 在 Client 1 关闭前已经打开文件，读取可能看到旧值，也可能看到新值。" loading="lazy"></a>
+      <a href="../../../assets/nfs/03.png" target="_blank" rel="noopener"><img src="../../../assets/nfs/03.png" alt="close-to-open 一致性的两个时间线：case 1 中 Client 1 关闭文件后 Client 2 才打开并读取，能看到最后写入；case 2 中 Client 2 在 Client 1 关闭前已经打开文件，读取可能看到旧值，也可能看到新值。" loading="lazy"></a>
       <figcaption>源笔记的 close-to-open 两个案例。case 1 是顺序共享：write / close 发生在另一个客户端的 open 之前，后续 READ 能看到最后一次写。case 2 是并发打开：两个客户端同时持有打开的文件，READ 可能返回旧值，也可能返回新值。</figcaption>
     </figure>
     <ol>
@@ -394,7 +394,7 @@
   <section class="panel" id="panel-unix" role="tabpanel" aria-labelledby="tab-unix" tabindex="0" hidden>
     <h2>把 NFS 接进 VFS</h2>
     <figure class="fig">
-      <a href="../../assets/nfs/02.png" target="_blank" rel="noopener"><img src="../../assets/nfs/02.png" alt="NFS 作为 Unix 文件系统扩展：用户程序经过文件系统调用层，NFS 客户端通过 LOOKUP 和 RPC stubs 连接服务器，服务器再调用本地文件系统；客户端也可以同时有本地文件系统。" loading="lazy"></a>
+      <a href="../../../assets/nfs/02.png" target="_blank" rel="noopener"><img src="../../../assets/nfs/02.png" alt="NFS 作为 Unix 文件系统扩展：用户程序经过文件系统调用层，NFS 客户端通过 LOOKUP 和 RPC stubs 连接服务器，服务器再调用本地文件系统；客户端也可以同时有本地文件系统。" loading="lazy"></a>
       <figcaption>源笔记的“扩展 UNIX file 支持 NFS”图。NFS client 和 local file system 都是文件系统调用层下面的一个实现；RPC stubs 把 LOOKUP 等操作送到服务器，服务器通过 NFS server 再调用 local file system。</figcaption>
     </figure>
     <p>Sun 在实现 NFS 时把文件系统调用层和具体文件系统分开，抽象出 vnode / VFS 接口。本地文件系统和 NFS 客户端都可以挂在这个接口下面：应用调用 open、read、write、lookup 时，VFS 根据路径所在的挂载点选择实现。NFS 客户端再把这些 vnode 操作翻译成 NFS RPC；服务器端的 nfsd 收到请求后，通过自己的本地 VFS 访问导出的文件系统。</p>
@@ -493,11 +493,11 @@
       <li>协议：<a href="https://www.rfc-editor.org/rfc/rfc1094.html" target="_blank" rel="noopener">RFC 1094 · NFSv2</a>、<a href="https://www.rfc-editor.org/rfc/rfc1813.html" target="_blank" rel="noopener">RFC 1813 · NFSv3</a>、<a href="https://www.rfc-editor.org/rfc/rfc7530.html" target="_blank" rel="noopener">RFC 7530 · NFSv4.0</a>、<a href="https://www.rfc-editor.org/rfc/rfc8881.html" target="_blank" rel="noopener">RFC 8881 · NFSv4.1</a>、<a href="https://www.rfc-editor.org/rfc/rfc7862.html" target="_blank" rel="noopener">RFC 7862 · NFSv4.2</a>。</li>
       <li>缓存与挂载：<a href="https://man7.org/linux/man-pages/man5/nfs.5.html" target="_blank" rel="noopener">Linux nfs(5)</a>（close-to-open、nocto、noac、属性 / 目录项缓存、版本协商）。</li>
       <li>背景：<a href="https://pdos.csail.mit.edu/archive/6.824-2006/papers/nfs033.pdf" target="_blank" rel="noopener">MIT 6.033 · Case study of NFS</a>（file handle、对 UNIX 语义的缺口、reply cache）、<a href="https://rc.learn.mit.edu/courses/o/6-824-distributed-computer-systems-engineering-spring-2006/resources/lec5_rpc/" target="_blank" rel="noopener">MIT 6.824 2006 · RPC Transparency</a>（45ms / 180KB/s 的历史算例）、<a href="https://pages.cs.wisc.edu/~remzi/OSTEP/dist-nfs.pdf" target="_blank" rel="noopener">OSTEP · Network File System</a>。</li>
-      <li>相关页面：<a href="gfs.html">GFS：大文件、chunk 副本与宽松一致性</a>、<a href="hdfs.html">HDFS：NameNode、DataNode 与 pipeline 复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../linux/io-stack.html">Linux I/O 栈</a>。</li>
+      <li>相关页面：<a href="gfs.html">GFS：大文件、chunk 副本与宽松一致性</a>、<a href="hdfs.html">HDFS：NameNode、DataNode 与 pipeline 复制</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../linux/io-stack.html">Linux I/O 栈</a>。</li>
     </ul>
   </footer>
 
 </main>
-<script src="../../fundamentals/reader.js"></script>
+<script src="../../../fundamentals/reader.js"></script>
 </body>
 </html>
