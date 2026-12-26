@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NewSQL：分布式 SQL、ACID 与 TiDB 分层 — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.tabs { gap: 0 1.15rem; }
+.fig img { max-width: 780px; }
+@media (max-width: 480px) { .doc-head h1 { font-size: 2rem; letter-spacing: 0; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>分布式 SQL</span>
+    </nav>
+    <h1>NewSQL：<span class="nw">分布式 SQL</span>、<span class="nw">ACID</span> 与 <span class="nw">TiDB 分层</span></h1>
+    <p class="lede">NewSQL 不是一个严格标准，而是一类面向 OLTP 的关系数据库：既保留 SQL、关系模型和 ACID，又像 NoSQL 一样通过分片横向扩展。源笔记把它归纳为分布式事务、跨节点查询和 sharding 三项要求，并以 TiDB / TiKV / PD 作为落地例子。本页把这三项要求展开，区分原生分布式架构、换存储引擎和中间件三种路线，修正 Aurora、ScaleBase 等例子的归类，并沿着 TiDB 的两张架构图讲清 SQL 层、分布式 KV 和调度层各自做什么。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEBc402b479b72dc42d8163ea1c5c06fa27/" target="_blank" rel="noopener"><span class="ref-title">NewSQL</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="NewSQL" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-routes" role="tab" aria-controls="panel-routes" aria-selected="false" tabindex="-1">三类路线</button>
+    <button type="button" class="tab" id="tab-tidb" role="tab" aria-controls="panel-tidb" aria-selected="false" tabindex="-1">TiDB 分层</button>
+    <button type="button" class="tab" id="tab-kv" role="tab" aria-controls="panel-kv" aria-selected="false" tabindex="-1">SQL 到 KV</button>
+    <button type="button" class="tab" id="tab-txn" role="tab" aria-controls="panel-txn" aria-selected="false" tabindex="-1">分布式事务</button>
+    <button type="button" class="tab" id="tab-query" role="tab" aria-controls="panel-query" aria-selected="false" tabindex="-1">分布式查询</button>
+    <button type="button" class="tab" id="tab-compare" role="tab" aria-controls="panel-compare" aria-selected="false" tabindex="-1">系统对照</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">版本与现状</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>NewSQL 想同时保住 SQL 和水平扩展</h2>
+    <p>传统单机关系库有事务、SQL 和关系模型，但写容量主要靠更强的机器纵向扩展。NoSQL 把数据分到多个节点，换来水平扩展，却经常放弃 join、强事务或固定 schema。NewSQL 的目标是让 OLTP 关系数据库也具备横向扩展能力：数据按 shard 分布，事务跨节点提交，查询仍然使用 SQL，ACID 不被整体放弃。</p>
+    <p>这类系统通常被称为 relational NewSQL 或 distributed SQL。前者强调“现代关系数据库仍保留 ACID 和 SQL”，后者强调“从存储到计算都是分布式的”。两者的边界并不严格，有些产品同时使用两个标签，也有些“NewSQL”产品只做分片中间件，并不是从存储层重写的分布式数据库。</p>
+
+    <h2>为什么需要它</h2>
+    <ul class="plain">
+      <li><strong>财务、订单、库存等 OLTP 业务：</strong>更新的多行 / 多表关系不能被简单降级成最终一致的 KV。</li>
+      <li><strong>数据量和写入量超出单机：</strong>单节点纵向扩展有上限，分库分表又会把事务、join 和运维复杂度交给应用。</li>
+      <li><strong>不能整体放弃 SQL：</strong>已有应用、报表、连接器和业务人员依赖关系模型与 SQL。</li>
+      <li><strong>需要在线扩展：</strong>分片要能自动迁移，节点故障要能通过副本和一致性协议恢复。</li>
+      <li><strong>ACID 不能被简单当成“有事务函数”：</strong>跨节点写入要有原子提交，隔离级别、时钟、复制和故障恢复也要一起设计。</li>
+    </ul>
+
+    <h2>源笔记提到的三项基础要求</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:37%"><col style="width:43%"></colgroup>
+        <thead>
+          <tr><th>要求</th><th>要解决的问题</th><th>在系统里的落点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>分布式事务</td><td>一次事务修改多个节点，必须原子提交，并给并发事务一个一致的隔离语义</td><td>transaction coordinator、2PC / Paxos、MVCC、时间戳、事务日志</td></tr>
+          <tr><td>Distributed query</td><td>跨节点 join、聚合、排序和子查询；不能把所有数据拉到单机再算</td><td>SQL parser / optimizer、分布式执行计划、coprocessor / pushdown、数据交换</td></tr>
+          <tr><td>Sharding</td><td>数据按什么键切分，如何随节点增加动态拆分、迁移和恢复</td><td>range / hash 分区、Region 或 shard、副本组、调度器、自动 rebalance</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这三项是 NewSQL 的常见门槛，但不是全部。一个真正可用于生产的分布式 SQL 系统还要处理副本一致性、在线 DDL、全局二级索引、统计信息、备份恢复、时钟服务和跨地域延迟。反过来，只做 sharding 或只支持单分区事务的 “SQL 兼容中间件”，也不能仅凭产品名就视为完整的分布式事务数据库。</p>
+
+    <h2>ACID 不是一致性等级的同义词</h2>
+    <p>“支持 ACID”描述的是事务语义，不自动说明隔离级别。Snapshot Isolation、Read Committed、Serializable 和外部一致性是不同的承诺，Spanner、CockroachDB、TiDB、Aurora DSQL 也各自选择了不同的默认值。读 NewSQL 产品时，至少要同时看两层：事务是否跨 shard，以及默认隔离级别和出错后的行为是什么。</p>
+    <div class="callout">
+      <p><strong>源笔记最有价值的判断是“分层”：</strong>TiDB 负责 SQL 计算，TiKV 负责分布式事务 KV，PD 负责元数据与调度。这个分层比“NewSQL 就是把 SQL 放到 KV 上”精确得多；但要补上 PD 的 TSO / 事务 ID、TiKV 的 Region / Raft 和 TiDB 的 2PC，才能解释分布式事务如何落地。</p>
+    </div>
+
+    <h2>本页怎么读</h2>
+    <ol>
+      <li><strong>三类路线：</strong>原生新架构、同一 SQL 换存储引擎、分片中间件；以及 Aurora 和 ScaleBase 的问题。</li>
+      <li><strong>TiDB 分层：</strong>两张源图，TiDB Server、PD、TiKV、TiFlash 各负责什么。</li>
+      <li><strong>SQL 到 KV：</strong>关系表如何编码成 KV，Region / Raft 如何组织，2PC / MVCC 如何协调。</li>
+      <li><strong>分布式事务：</strong>2PC、共识复制、时钟和隔离级别，Spanner / CockroachDB / TiDB / Aurora DSQL 的差别。</li>
+      <li><strong>分布式查询：</strong>优化器、pushdown、跨节点 join / aggregation 和扩展性的真实成本。</li>
+      <li><strong>系统对照：</strong>Spanner / CockroachDB / TiDB / Aurora DSQL / Aurora classic / MySQL NDB / 中间件的边界。</li>
+      <li><strong>版本与现状：</strong>当前 TiDB、Aurora DSQL、ScaleBase 和源笔记例子的校正。</li>
+    </ol>
+  </section>
+
+  <section class="panel" id="panel-routes" role="tabpanel" aria-labelledby="tab-routes" tabindex="0" hidden>
+    <h2>三类路线，也是三种不同的改造深度</h2>
+    <p>源笔记把 NewSQL 分成“新架构、换 SQL 引擎、中间件”三类，这个分类在方向上是对的。更准确的看法是：它们分别在分布式存储、SQL 执行层和代理层做改造，能提供的分布式事务和跨节点查询能力不同，不能只看是否支持 MySQL 协议。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:19%"><col style="width:32%"><col style="width:26%"><col style="width:23%"></colgroup>
+        <thead>
+          <tr><th>路线</th><th>做法</th><th>代表</th><th>代价 / 边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>原生新架构</td><td>从头组织分布式存储、复制、事务和 SQL 层；通常按 range / hash 分片，每个分片由共识协议复制</td><td>Spanner / F1、CockroachDB、TiDB / TiKV、Aurora DSQL</td><td>架构复杂，跨节点事务要承担共识和网络延迟；运维和版本管理成本高</td></tr>
+          <tr><td>换存储引擎</td><td>保留 MySQL 等 SQL 前端，把存储引擎换成共享存储或共享无存分布式引擎</td><td>MySQL NDB Cluster</td><td>SQL 兼容性和存储引擎特性有边界；不是所有 MySQL 功能都能等价使用</td></tr>
+          <tr><td>中间件 / 代理</td><td>在现有 MySQL 前加分片路由、连接池或 SQL 重写层，物理库仍是单机 MySQL</td><td>Vitess、ShardingSphere、ScaleBase（历史）</td><td>需要应用配合或定义 shard key；跨 shard 事务和 join 能力取决于具体实现</td></tr>
+          <tr><td>云原生共享存储</td><td>计算和存储分离，多个计算节点共享分布式存储，通常由单个 writer 接受写</td><td>Amazon Aurora classic</td><td>存储有跨 AZ 复制，但写仍由单 writer 扩展；不等于自动按表分片</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>新架构路线</h2>
+    <p>Spanner / F1 是经典的起点。Spanner 用 Paxos 复制数据分片，用 TrueTime 及事务协议提供外部一致性；F1 则是在 Spanner 上构建 SQL 层。CockroachDB 和 TiDB 都把 SQL 与分布式 KV 分开，用 Raft 复制各个范围或 Region，再在事务层解决跨分片提交。它们的共同点是：分片、复制、事务和查询优化都由系统自己做，而不是交给单机 MySQL 和一个外部代理。</p>
+    <div class="note">
+      <p><strong>“从头设计”不等于重新发明一切。</strong>这些系统大量复用单机存储、WAL、Raft、MVCC 和 SQL 优化器的研究成果。NewSQL 的新意在于它们的整体分层和跨节点协议，不是每个组件都不是现有技术。</p>
+    </div>
+
+    <h2>同一 SQL，换引擎</h2>
+    <p>MySQL NDB Cluster 是这类最典型的例子。它对外提供 MySQL SQL 接口，底层用 NDB 分布式存储引擎，数据在多个数据节点之间分布，写入由 NDB 的同步复制和事务协议处理。这种路线保留了 MySQL 生态，但 SQL 兼容不等于 MySQL 全部特性都等价；如果应用依赖某些存储引擎、锁语义、DDL 或执行器细节，仍然需要核对。</p>
+    <ul class="plain">
+      <li><strong>优点：</strong>现有 MySQL 客户端和部分 SQL 可以直接迁移。</li>
+      <li><strong>限制：</strong>NDB 的内存和事务模型、join 能力、SQL 功能边界与 InnoDB 不同。</li>
+      <li><strong>定位：</strong>更适合对可用性和分布式事务敏感、可以接受特定引擎约束的 OLTP 场景。</li>
+    </ul>
+
+    <h2>中间件路线：ScaleBase 是旧时代的例子</h2>
+    <p>ScaleBase 是源笔记列出的中间件代表。它属于“在 MySQL 前面加一层代理和分片路由”的路线：物理数据库仍然是 MySQL，中间件负责路由、连接控制或分片管理。它不是一个从存储层重写的新数据库，是否能做到跨分片事务、跨分片 join 和一致的 schema 演进，取决于具体能力，而不是“支持 SQL”这一件事。</p>
+    <ul class="plain">
+      <li><strong>ScaleBase：</strong>源笔记时代的中间件产品，后来被收购，已不是当前主流的独立路线，保留为历史例子。</li>
+      <li><strong>Vitess：</strong>为 MySQL 提供连接池、路由和分片能力，支持大规模 MySQL 集群；跨 shard 事务和查询要按它的限制来用。</li>
+      <li><strong>ShardingSphere：</strong>提供数据分片、读写分离、连接和 SQL 改写等中间件能力；具体到分布式事务，要区分 XA、柔性事务和单库事务。</li>
+      <li><strong>核心区别：</strong>中间件通常不拥有数据副本协议和存储引擎，原生 NewSQL 则把复制、分片和事务放进系统内部。</li>
+    </ul>
+
+    <h2>Amazon Aurora：要拆成两个产品</h2>
+    <p>源笔记把 Amazon Aurora 归入“新架构”，这个说法太宽。Aurora classic 是云原生关系数据库：计算与存储分离，存储跨 AZ 复制，通常一个 writer 加多个 read replica。它扩大了存储和读能力，但不以透明地按表 / 行自动分片、跨 shard 分布式事务为目标，因此不能仅凭“Aurora”就把它当作与 Spanner / TiDB 同类的自动分片 NewSQL。</p>
+    <p>Amazon Aurora DSQL 是另一个产品。它是 serverless 的分布式关系数据库，支持 active-active 高可用、跨 AZ / Region 的一致性和 snapshot isolation，2025 年已 GA。把 Aurora DSQL 和 Aurora classic 都简称为“Aurora”会丢失关键差异：前者是分布式 SQL，后者是云原生共享存储关系库。</p>
+    <div class="callout">
+      <p><strong>分类时应问三个问题：</strong>是否有自动分片和再平衡？事务是否跨 shard？SQL 是原生实现还是代理 / 兼容层？只回答“支持 MySQL / PostgreSQL”不足以判断它属于哪条 NewSQL 路线。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-tidb" role="tabpanel" aria-labelledby="tab-tidb" tabindex="0" hidden>
+    <h2>TiDB 的三层：SQL、控制、存储</h2>
+    <figure class="fig">
+      <a href="../../assets/newsql/01.png" target="_blank" rel="noopener"><img src="../../assets/newsql/01.png" alt="TiDB 集群架构：Applications 经 Load Balancer 访问 TiDB Servers，TiDB 与 PD Cluster 和 TiKV Cluster 交互。" loading="lazy"></a>
+      <figcaption>源笔记第一张 TiDB 架构图：应用经可选负载均衡访问 TiDB Servers；TiDB 与 PD、TiKV 交互。图中的负载均衡示例（LVS、HAProxy、F5）是当时的写法，当前文档还列出 TiProxy、ProxySQL 等。</figcaption>
+    </figure>
+    <figure class="fig">
+      <a href="../../assets/newsql/02.png" target="_blank" rel="noopener"><img src="../../assets/newsql/02.png" alt="TiDB 内部架构：MySQL Clients 经可选负载均衡访问多个 TiDB Server；每个 TiDB Server 有 MySQL Protocol、TiDB SQL Layer、KV API 和 DistSQL API；底部是可插拔存储引擎，例如 TiKV。" loading="lazy"></a>
+      <figcaption>源笔记第二张 TiDB 架构图：TiDB Server 是 stateless SQL 层，包含 MySQL 协议、SQL 层和 KV / DistSQL API；真正的数据存放在可插拔存储引擎（例如 TiKV）。这张图也解释了为什么 TiDB 既需要 SQL 层，也需要分布式 KV。</figcaption>
+    </figure>
+    <p>TiDB 的职责不是“把所有东西塞进一个进程”。它把计算、元数据与调度、事务 KV 分成独立进程，可以分别扩缩容。TiDB Server 是无状态 SQL 入口，PD 是控制面和事务时间戳服务，TiKV 是分布式事务 KV，TiFlash 则是可选的列存副本，用来加速分析查询。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:44%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>组件</th><th>做什么</th><th>不做什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>TiDB Server</td><td>MySQL 协议入口；解析、优化 SQL，生成分布式执行计划；把请求转成对 TiKV / TiFlash 的调用；无状态，可水平扩展</td><td>不保存用户数据；不是单点；本身不决定 Region 的副本归属</td></tr>
+          <tr><td>PD</td><td>保存集群拓扑和数据分布元数据；调度 Region / 副本；为分布式事务分配全局时间戳 / 事务 ID；提供 Dashboard</td><td>不存用户行数据；不是普通读写路径的数据代理；通常至少部署 3 个节点</td></tr>
+          <tr><td>TiKV</td><td>分布式事务 KV 存储；Region 是 Key Range 的存储单位；Region 多副本复制，默认 3 副本；支持 Snapshot Isolation</td><td>不解析 SQL；不决定 SQL 执行计划；不是整个集群只有一组 Raft</td></tr>
+          <tr><td>TiFlash</td><td>列存副本，主要加速分析查询</td><td>不是 TiDB 的必选组件；不等同于 TiKV 的行存事务节点</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>PD 不只是“查数据位置”</h2>
+    <p>源笔记把 PD 说成“负责数据的 location 查询”，这只是一部分。当前 TiDB 文档中的 PD 还负责集群元数据、TiKV 节点和数据分布拓扑、调度命令、TiDB Dashboard，以及分布式事务的全局时间戳分配。PD 通常以至少 3 个节点部署，并建议奇数个节点，以保证自身高可用。</p>
+    <ul class="plain">
+      <li><strong>元数据：</strong>Store、Region、leader、副本与拓扑。</li>
+      <li><strong>调度：</strong>根据容量和负载决定 Region 的迁移、分裂、合并和副本放置。</li>
+      <li><strong>事务时间：</strong>为分布式事务提供不断增长的时间戳 / 事务标识，使跨节点的提交顺序可比较。</li>
+      <li><strong>边界：</strong>PD 是控制面，不是用户数据的存储节点；它参与事务时间分配，但不保存业务表。</li>
+    </ul>
+
+    <h2>TiDB Server 的 KV API 与 DistSQL API</h2>
+    <p>源笔记的正文说 TiDB 对 TiKV “只是 KV API”，但它引用的架构图里同时画了 KV API 和 DistSQL API。更准确的说法是：TiDB 的 SQL 层最终通过 KV / 事务接口访问 TiKV，并把可以下推的部分查询计划交给 TiKV 的 coprocessor 或 DistSQL 执行。SQL 解析、优化、事务协调由 TiDB 负责，数据访问和部分计算下推到存储层。</p>
+    <ul class="plain">
+      <li><strong>KV API：</strong>点查、写入、范围读、锁和事务接口。</li>
+      <li><strong>DistSQL API：</strong>把部分计算结果下推到 TiKV，通常用于过滤、聚合等可以分布执行的操作。</li>
+      <li><strong>不做全下推：</strong>join、复杂表达式和部分聚合仍可能需要 TiDB 汇总；下推程度由优化器和算子能力决定。</li>
+      <li><strong>TiFlash：</strong>TiDB 也可以把分析型查询路由到列存副本，形成 HTAP 路径。</li>
+    </ul>
+
+    <h2>无状态 SQL 层意味着什么</h2>
+    <p>TiDB Server 不存数据，所以可以挂多个负载均衡器、增加多个 SQL 实例。一个 TiDB 实例失败，不会直接丢失它负责的数据，因为数据在 TiKV；但正在它上面运行的事务会失败，客户端和事务恢复机制需要处理。计算无状态，不等于事务无状态。</p>
+    <div class="note">
+      <p><strong>四层概念：</strong>协议层接收 MySQL 连接，SQL 层解析 / 优化 / 执行，事务层协调跨 Region 提交，存储层用 Region + Raft + MVCC 保存数据。源笔记的“TiDB 计算、TiKV 存储、PD location”是骨架；完整实现还要有事务层和时间戳层。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-kv" role="tabpanel" aria-labelledby="tab-kv" tabindex="0" hidden>
+    <h2>关系表如何落到 KV</h2>
+    <p>TiDB 不把 SQL 直接存成关系文件。它把表、行、索引和事务元数据编码成有顺序的 KV key，交给 TiKV 保存。TiDB 负责生成编码、维护 schema 和查询计划；TiKV 只理解 key、value、版本、锁和范围。这正是“SQL 层 + 分布式 KV 层”的分层。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:24%"><col style="width:38%"><col style="width:38%"></colgroup>
+        <thead>
+          <tr><th>关系概念</th><th>KV 层的表示</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>表 / 行</td><td>table ID + row handle，作为主 key 的一部分</td><td>同表数据在 key 空间聚集；聚簇表可以把主键作为 handle，否则使用内部行 ID</td></tr>
+          <tr><td>二级索引</td><td>index ID + 索引列值 + row handle</td><td>索引是独立的 KV 项，查询可能要回表；跨节点的索引维护是分布式问题</td></tr>
+          <tr><td>MVCC 版本</td><td>同一 key 的多个带时间戳版本</td><td>读事务按时间戳读取可见版本；旧版本由 GC 清理</td></tr>
+          <tr><td>事务锁</td><td>key 上的 lock / write 记录</td><td>2PC 的 prewrite / commit 需要检查和处理锁</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这不意味着 key 直接暴露给 SQL 用户。表结构、排序、类型、索引和事务语义都经过 TiDB 的 SQL 层解释；TiKV 只在一个有顺序的 key 空间里保存数据。TiDB 可以把一个表的上千个 Region 分布到多台 TiKV 上，PD 负责 Region 的分布与调度，TiKV 负责每个 Region 的 Raft 复制。</p>
+
+    <h2>Region、Raft 与本地存储</h2>
+    <ul class="plain">
+      <li><strong>Region：</strong>TiKV 的存储单位，是一段左闭右开的 key range；Region 不是 SQL 表，而是 KV 空间的连续范围。</li>
+      <li><strong>Raft group：</strong>每个 Region 有一组副本，默认 3 副本；Region leader 负责读写，follower 复制日志，少数派故障时自动切换。</li>
+      <li><strong>本地引擎：</strong>TiKV 在节点本地使用 RocksDB 等存储引擎；数据不在 HDFS 上，复制由 Raft 完成。</li>
+      <li><strong>多 Region：</strong>一个 TiKV 节点承载多个 Region；没有一个“全集群的 Raft group”来复制所有用户数据。</li>
+      <li><strong>自动拆分：</strong>PD 根据负载和容量调度 Region 的 split / merge / move，客户端不需要手工分库分表。</li>
+    </ul>
+    <div class="callout">
+      <p><strong>“全局有序的 KV”不等于“所有事务全局串行”。</strong>TiKV 的 key 按范围有序，Region 可以并行处理不同 key 范围；跨 Region 的事务要靠 TiDB 的 2PC 和时间戳协调。Region / Raft 解决每个范围内的复制，2PC 解决事务的跨范围原子性，两者不是同一层机制。</p>
+    </div>
+
+    <h2>事务从哪里来</h2>
+    <p>TiDB 的 SQL 层维护事务生命周期，TiKV 在 key 上保存 MVCC 版本和锁记录。事务开始时 TiDB 向 PD 取一个全局递增的 <code>start_ts</code>；写入通过 Percolator 风格的 2PC 提交，提交时再取 <code>commit_ts</code>，并按主键（primary key）优先提交。PD 的时间戳让不同 TiDB 实例上的事务能够比较先后，Region 的 Raft 则让每个 key 范围的修改在副本间持久化。</p>
+    <ul class="plain">
+      <li><strong>PD 给时间戳：</strong>事务 ID / 时间戳由 PD 分配；TiDB 不在本地用墙钟随意决定提交顺序。</li>
+      <li><strong>2PC 提交：</strong>prewrite 写锁与数据。commit 提交 primary，再提交 secondary。失败后通过锁和事务记录恢复。</li>
+      <li><strong>MVCC：</strong>普通读按 start_ts 选择可见版本；更新与删除产生新版本或 tombstone。</li>
+      <li><strong>快照隔离：</strong>TiKV 默认支持 Snapshot Isolation；TiDB 对外以 MySQL 兼容的 REPEATABLE-READ 暴露，但实现是 SI，不是 ANSI 定义的 Repeatable Read。</li>
+    </ul>
+
+    <h2>HTAP 是可选副本，不是事务捷径</h2>
+    <p>TiFlash 是列存副本，用来加速分析查询；它不取代 TiKV 的行存事务路径。TiDB 可以把同一张表的 OLTP 查询交给 TiKV，把分析型查询交给 TiFlash。带列存副本并不自动把分布式事务变成免费操作，也不自动解决跨 Region join 的成本；它只是扩大了同一个 SQL 层可用的执行路径。</p>
+  </section>
+
+  <section class="panel" id="panel-txn" role="tabpanel" aria-labelledby="tab-txn" tabindex="0" hidden>
+    <h2>跨 shard 事务：复制与原子提交是两件事</h2>
+    <p>一个 shard 有 Raft 副本，并不代表一个跨 shard 事务会自动原子。Raft 解决“这个 shard 的日志复制到多数派”；跨 shard 还要把多个 shard 的修改纳入同一个提交决定。常见做法是 2PC：协调者先让各 shard 锁定并记录准备状态，再提交一个事务主键 / 决定点，最后提交其余参与者。共识复制负责每个 shard 内部的一致性，2PC 负责跨 shard 的原子性。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:28%"><col style="width:28%"><col style="width:28%"></colgroup>
+        <thead>
+          <tr><th>系统</th><th>副本 / 顺序机制</th><th>事务与默认隔离</th><th>说明</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Google Spanner / F1</td><td>Paxos 复制；TrueTime 给全球时间边界</td><td>分布式事务 + 外部一致性</td><td>F1 是在 Spanner 之上构建的 SQL 层；外部一致性比单独的“可串行化”更强</td></tr>
+          <tr><td>CockroachDB</td><td>Raft 复制范围；混合逻辑时钟 HLC 与不确定区间</td><td>默认 Serializable</td><td>用 PostgreSQL 协议；不依赖 TrueTime</td></tr>
+          <tr><td>TiDB / TiKV</td><td>TiKV Region 的 Raft 复制；PD 分配全局时间戳</td><td>2PC / Percolator；默认 SI（对外称 REPEATABLE-READ）</td><td>支持悲观 / 乐观事务；Pessimistic 是当前默认模式，支持 Read Committed</td></tr>
+          <tr><td>Amazon Aurora DSQL</td><td>serverless 分布式 SQL；active-active</td><td>强一致 + Snapshot Isolation</td><td>2025 GA；与 Aurora classic 的单 writer 架构不同</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>为什么 TiDB 需要 PD 的时间戳</h2>
+    <p>TiDB 的多个 SQL 实例各自处理事务，不能依赖本地机器时钟来给全局事务排序。PD 分配单调递增的时间戳，事务开始和提交都从这条全局序列取号；TiKV 的 MVCC 版本和锁记录都以时间戳做判断。这不等同于 TrueTime：TiDB 不是靠一个带误差界的物理时钟来证明外部顺序，而是靠 PD 提供的全局时间戳服务。</p>
+    <ul class="plain">
+      <li><strong>start_ts：</strong>事务读取时的快照时间；决定哪些已提交版本可见。</li>
+      <li><strong>prewrite：</strong>把修改和锁写入 TiKV，准备提交。</li>
+      <li><strong>commit_ts：</strong>提交阶段从 PD 取得；主键提交成功后，事务结果确定。</li>
+      <li><strong>恢复：</strong>协调者或事务参与者在故障后根据锁、事务记录和 primary 的状态判断提交或回滚。</li>
+    </ul>
+
+    <h2>隔离级别不能只看“ACID”四个字</h2>
+    <p>ACID 的 I 是隔离性，但隔离性有不同强度。Snapshot Isolation 允许写偏斜和某些宽泛幻读；Serializable 不允许；Spanner 的外部一致性还要保证事务顺序与真实时间一致。TiDB 的 REPEATABLE-READ 在 MySQL 兼容名义下实际是 Snapshot Isolation；CockroachDB 的默认声明是 Serializable；Aurora DSQL 则明确提供 Snapshot Isolation。业务需要哪一种，取决于是否存在跨行约束、幂等要求和并发写入模式。</p>
+    <div class="note">
+      <p><strong>TiDB 的默认模式：</strong>从 v3.0.8 起默认是悲观事务模式；从 v3.0 起乐观事务的自动重试默认关闭，因为重试可能改变应用看到的隔离语义。把“支持事务”与“默认隔离级别、重试语义”一起看，才能判断应用是否安全。</p>
+    </div>
+
+    <h2>分布式事务的真实成本</h2>
+    <ul class="plain">
+      <li><strong>复制延迟：</strong>每个 shard 的提交要经过 Raft 多数派；跨 Region 事务的延迟会受到网络 RTT 影响。</li>
+      <li><strong>锁和冲突：</strong>悲观事务会等行锁；乐观事务在提交时可能遇到写冲突或重试。</li>
+      <li><strong>2PC 阻塞：</strong>协调者失败、网络分区或锁过期都会让事务恢复变慢；锁和事务状态需要清理。</li>
+      <li><strong>跨地域：</strong>跨 Region 事务要承担共识和 2PC 的额外往返；不能用“NewSQL”三个字换来零成本强一致。</li>
+      <li><strong>隔离级别：</strong>SI 能减少一部分阻塞，但并非 Serializable；需要更严格的保证时要确认产品的隔离与冲突检测。</li>
+    </ul>
+    <div class="callout">
+      <p><strong>Spanner 的 TrueTime 不是“绝对准确的时钟”。</strong>它给出带误差界的物理时间，让系统能等待不确定性窗口，再确定事务的全局顺序。TiDB 的 PD TSO、CockroachDB 的 HLC、Spanner 的 TrueTime 是三种不同的时间基础设施；它们都试图解决分布式事务的顺序问题，但不是同一种实现。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-query" role="tabpanel" aria-labelledby="tab-query" tabindex="0" hidden>
+    <h2>分布式查询比“把 SQL 发给多个节点”更难</h2>
+    <p>SQL 进入 TiDB 后，优化器要先决定在哪个 Region 取数据、哪些过滤和聚合可以下推、哪些 join 需要跨节点搬运数据。一个 join 可能需要把一侧或两侧的数据重分区，一个全局聚合可能要收集多个节点的部分结果，一个排序可能需要多路归并。没有分布式查询层，分片后仍然只能由应用手动拼接结果。</p>
+    <ol>
+      <li><strong>解析与绑定：</strong>把 SQL 变成关系代数表达式，检查表、列、类型和权限。</li>
+      <li><strong>逻辑优化：</strong>谓词下推、列裁剪、聚合下推、子查询改写等。</li>
+      <li><strong>物理计划：</strong>选择索引、join 算法、分区 / Region 访问方式和数据交换方式。</li>
+      <li><strong>分布式执行：</strong>TiDB 执行顶层的协调与汇总；TiKV / TiFlash 通过 KV / DistSQL / coprocessor 执行可下推的部分。</li>
+      <li><strong>结果合并：</strong>处理分布式扫描、聚合、排序、limit 和事务读视图。</li>
+    </ol>
+
+    <h2>下推与数据移动</h2>
+    <p>TiDB 的 KV API 和 DistSQL API 不只是“取一行”；它可以把过滤、聚合和其他算子推到 TiKV 的 coprocessor 上。能下推多少取决于表达式、索引、函数、统计信息和算子实现。下推可以节省网络和 TiDB 内存，但不能把所有 join 都推到存储器上；必要时仍要把数据搬到 TiDB 或跨节点交换。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:24%"><col style="width:38%"><col style="width:38%"></colgroup>
+        <thead>
+          <tr><th>操作</th><th>可能的执行位置</th><th>成本来源</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>点查 / 范围扫描</td><td>TiKV 的 Region leader / 副本；TiFlash 不参与普通 OLTP 点查</td><td>Region 位置、网络 RTT、锁和版本检查</td></tr>
+          <tr><td>过滤 / 部分聚合</td><td>TiKV coprocessor / DistSQL，或 TiDB 执行器</td><td>下推比例、表达式复杂度、统计信息准确性</td></tr>
+          <tr><td>跨 Region join</td><td>TiDB 协调，可能需要 shuffle / 广播</td><td>数据量、shuffle、内存和网络</td></tr>
+          <tr><td>分析型查询</td><td>TiFlash 列存副本；TiDB 汇总</td><td>副本同步延迟、列存扫描、内存和并发</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Sharding 自动化，不等于查询自动变快</h2>
+    <ul class="plain">
+      <li><strong>Region 自动分裂：</strong>TiKV 按 key range 和数据量拆分；PD 负责迁移和副本放置。</li>
+      <li><strong>热点仍会存在：</strong>如果 key 分布不均、单个 Region 太热或 leader 集中在少数节点，自动分片也不能让性能线性扩展。</li>
+      <li><strong>Region leader 与 SQL 层：</strong>TiDB 无状态，可以扩 SQL 实例；TiKV 的 Region leader 负责实际读写，需要同时看存储节点的负载。</li>
+      <li><strong>二级索引：</strong>索引写入也是分布式 key 写入；跨节点的索引维护会影响事务和 DDL 成本。</li>
+      <li><strong>中间件路线：</strong>很多 sharding 产品只负责路由，跨 shard join / 聚合 / 事务仍要靠应用或上层组件，不能只看“SQL 兼容”。</li>
+    </ul>
+
+    <h2>SQL 兼容性与 HTAP</h2>
+    <p>TiDB 采用 MySQL 协议与常见语法，目的是降低迁移成本，但“兼容 MySQL 协议”不表示每一个 MySQL 特性、锁行为和错误码都完全一致。反过来，TiFlash 的列存扩展让 TiDB 能在同一套 SQL 层上做部分分析查询，但这属于 HTAP 路线，不是 NewSQL 的必备条件。</p>
+    <ul class="plain">
+      <li><strong>兼容性：</strong>应用要核对事务隔离、DDL、隐式提交、锁、函数和外键等差异。</li>
+      <li><strong>查询计划：</strong>同一个 SQL 在不同数据分布下可能生成不同计划；统计信息过期会导致下推或 join 选择变差。</li>
+      <li><strong>容量：</strong>单行 / 单事务有大小限制；超大事务、超大 join 和跨 Region 更新需要拆分或批处理。</li>
+      <li><strong>HTAP：</strong>TiFlash 提供列存副本，但不改变 TiKV 的事务主路径；不要把列存加速当成事务加速。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" tabindex="0" hidden>
+    <h2>代表性系统的对照</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:19%"><col style="width:28%"><col style="width:28%"><col style="width:25%"></colgroup>
+        <thead>
+          <tr><th>系统 / 路线</th><th>复制与分片</th><th>事务 / 一致性</th><th>边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Google Spanner / F1</td><td>Paxos 复制、按范围分片；TrueTime 提供时间边界</td><td>外部一致性；F1 是 SQL 层</td><td>Google 托管；不是开源单机产品</td></tr>
+          <tr><td>CockroachDB</td><td>Raft 复制范围；按范围 sharding；HLC</td><td>默认 Serializable</td><td>PostgreSQL 协议；与 TiDB 的隔离默认值不同</td></tr>
+          <tr><td>TiDB / TiKV</td><td>TiKV Region 的 Raft 复制；PD 调度；多 Region</td><td>2PC + MVCC；默认 SI，支持 RC；悲观模式默认</td><td>MySQL 协议；SQL 层无状态；TiFlash 可选</td></tr>
+          <tr><td>Amazon Aurora DSQL</td><td>serverless 分布式 SQL；active-active</td><td>强一致 + Snapshot Isolation</td><td>2025 GA；与 Aurora classic 不是同一个架构</td></tr>
+          <tr><td>Amazon Aurora classic</td><td>计算 / 存储分离，跨 AZ 存储复制，单 writer</td><td>关系事务；不是自动分片</td><td>扩大存储与读副本，不是透明写 sharding</td></tr>
+          <tr><td>MySQL NDB Cluster</td><td>NDB 共享无存分布式存储；SQL 前端在 MySQL</td><td>支持事务；同步复制</td><td>NDB 引擎特性和 SQL 兼容边界需核对</td></tr>
+          <tr><td>Vitess / ShardingSphere</td><td>MySQL 前的路由 / 分片 / 连接层；物理库仍是 MySQL</td><td>能力取决于产品与模式</td><td>中间件不是新存储引擎；跨 shard 事务有边界</td></tr>
+          <tr><td>ScaleBase</td><td>历史中间件路线；被收购后退出主线</td><td>依赖原 MySQL 和中间件配置</td><td>源笔记示例；不能代表当前 NewSQL 产品</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这张表说明“NewSQL”不是一个可以互相替换的产品名。Spanner、CockroachDB、TiDB、Aurora DSQL 都解决分布式 SQL，但复制协议、默认隔离、时间基础设施和运维形态不同；Aurora classic、Vitess、ScaleBase 则分别代表共享存储、中间件和历史方案。</p>
+
+    <h2>NewSQL 与 NoSQL 的区别</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:40%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>NewSQL</th><th>NoSQL</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>数据模型</td><td>关系模型、SQL、schema</td><td>KV、文档、宽列、图等；部分支持 schema</td></tr>
+          <tr><td>扩展</td><td>分片 + 复制 + 分布式事务</td><td>通常更轻量的分片 / 复制；事务能力因系统而异</td></tr>
+          <tr><td>查询</td><td>SQL join、聚合、二级索引和优化器</td><td>API 查询、有限 join / 索引，复杂分析需外部系统</td></tr>
+          <tr><td>事务</td><td>跨节点事务是核心目标，隔离级别各产品不同</td><td>部分系统只保证单 key / 单分区，部分已提供事务</td></tr>
+          <tr><td>代价</td><td>跨节点协调、共识、SQL 规划，延迟和运维复杂度更高</td><td>通常更容易水平扩展，但关系语义和复杂查询较弱</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这不是“NewSQL 一定比 NoSQL 好”的排序。NoSQL 的简单模型可以避免很多分布式事务成本；NewSQL 适合那些确实需要关系语义、跨行事务和 SQL 查询，同时又要横向扩展的应用。DynamoDB、Cassandra、HBase 这类系统也不是 NewSQL：它们提供 KV / 宽列 API，事务模型和 SQL 支持与 NewSQL 不同。</p>
+
+    <h2>几条容易混用的边界</h2>
+    <ul class="plain">
+      <li><strong>F1 不是独立存储引擎：</strong>它是 Spanner 之上的 SQL / 服务层。</li>
+      <li><strong>Aurora classic 不是 Aurora DSQL：</strong>前者是单 writer 的云原生共享存储关系库，后者才是 serverless、active-active 的分布式 SQL。</li>
+      <li><strong>ScaleBase 不是当前主线：</strong>它代表中间件时代的分片产品，后来被收购；不能拿它代表今天所有 NewSQL。</li>
+      <li><strong>MySQL NDB 不是 TiDB：</strong>一个是在 MySQL 里换 NDB 存储引擎，一个是 SQL 层 + 分布式 KV；分片和事务的组织方式不同。</li>
+      <li><strong>HTAP 不是 NewSQL 的同义词：</strong>TiFlash 是一部分产品提供的可选分析路径，不是所有 NewSQL 都具备。</li>
+      <li><strong>SQL 兼容不是语义兼容：</strong>MySQL 协议和 PostgreSQL 协议只覆盖连接和语法的一部分；隔离、DDL、错误码和锁行为要单测。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>当前版本与现状</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:34%"><col style="width:46%"></colgroup>
+        <thead>
+          <tr><th>项目</th><th>时间 / 版本</th><th>与本文的关系</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>TiDB</td><td>8.5.8（2026-08-27）；7.5.8（2026-09-17）</td><td>TiDB Server / PD / TiKV / TiFlash 分层与当前文档一致</td></tr>
+          <tr><td>Amazon Aurora DSQL</td><td>2025-05-27 GA</td><td>serverless 分布式 SQL，与 Aurora classic 区分</td></tr>
+          <tr><td>ScaleBase</td><td>2015 年被 ScaleArc 收购</td><td>源笔记时代的中间件例子，已退出独立主线</td></tr>
+          <tr><td>NewSQL 路线</td><td>没有严格标准</td><td>原生架构、共享存储、换引擎、中间件仍在并存</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>源笔记写于更早的阶段：当时 Aurora DSQL 还不存在，ScaleBase 仍被当作中间件代表，TiDB / TiKV 的架构也需要用当前文档补齐。本文保留源笔记的“三类路线 + 三项要求 + TiDB 分层”主干，但把“NewSQL”当成一个跨实现家族，而不是单一架构。</p>
+
+    <h2>源笔记逐项校正</h2>
+    <ul class="plain">
+      <li><strong>“Google Spanner / F1 是新架构”：</strong>成立；Spanner 是分布式存储 / 事务系统，F1 是建在其上的 SQL 层。</li>
+      <li><strong>“Amazon Aurora 是新架构”：</strong>需要拆开。Aurora classic 是云原生共享存储、单 writer 关系库，不自动按表 / 行做写分片；Aurora DSQL 才是新的 serverless 分布式 SQL。</li>
+      <li><strong>“MySQL Cluster 是换 SQL 引擎”：</strong>方向成立；NDB 是共享无存存储引擎，SQL 仍由 MySQL 前端提供，兼容性和能力有边界。</li>
+      <li><strong>“ScaleBase 是中间件代表”：</strong>历史上成立，但现在应作为旧例子；当前中间件路线更多看 Vitess / ShardingSphere 等。</li>
+      <li><strong>“NewSQL 从底层重新设计”：</strong>原生路线成立，中间件路线不成立；因此不能把“NewSQL”统一描述成从存储层重写。</li>
+      <li><strong>“PD 只负责 location 查询”：</strong>不完整。PD 还负责元数据、调度、TiDB Dashboard 和分布式事务时间戳。</li>
+      <li><strong>“TiDB 对 TiKV 只是 KV API”：</strong>架构图已经给出 KV API 和 DistSQL API；TiDB 会把部分查询下推到 TiKV coprocessor。</li>
+      <li><strong>“NewSQL 要求 ACID”：</strong>需要补上隔离级别。Snapshot Isolation、Serializable、外部一致性是不同语义；TiDB 的 REPEATABLE-READ 对外称 RR、实现是 SI。</li>
+      <li><strong>“自动 sharding 就等于分布式查询”：</strong>不成立；跨节点 join、聚合、下推和数据移动仍需要优化器与执行框架。</li>
+      <li><strong>“NoSQL 不能支持事务”：</strong>过于绝对。NoSQL 是一个宽泛家族，部分系统后来加入了事务；NewSQL 的区别主要是关系模型、SQL 和分布式 ACID 目标的组合。</li>
+    </ul>
+
+    <h2>仍然成立的工程问题</h2>
+    <ul class="plain">
+      <li><strong>分片键决定上限：</strong>热点、分区倾斜、跨 Region 事务和 join 成本，最终都会反映在 shard / key 设计上。</li>
+      <li><strong>共识与隔离是两道成本：</strong>复制要等多数派，跨 Region 事务还要 2PC 或等价的原子提交协议。</li>
+      <li><strong>查询下推有边界：</strong>不是所有表达式、函数和 join 都能推到存储层；分布式查询不是“免费的并行”。</li>
+      <li><strong>默认隔离不能被忽略：</strong>同一个“支持 ACID”的产品，在不同隔离级别下会有不同的并发异常。</li>
+      <li><strong>兼容性需要测试：</strong>MySQL / PostgreSQL 协议兼容不等于行为完全兼容；已有应用要验证锁、DDL、错误码、隐式提交和事务语义。</li>
+      <li><strong>HTAP 是附加能力：</strong>列存副本可以加速分析，但它不消除 OLTP 事务的共识与 2PC 成本。</li>
+    </ul>
+
+    <h2>结论</h2>
+    <div class="callout">
+      <p><strong>源笔记的主干成立：</strong>NewSQL 要在 SQL / 事务和水平扩展之间同时满足要求，分布式事务、跨节点查询、sharding 是三项核心能力，TiDB 的 SQL 层、PD 和 TiKV 是清晰的分层示例。需要补齐的是：NewSQL 不是严格标准，也不是单一架构；各产品在复制协议、时钟、隔离级别、是否能自动分片和 SQL 兼容性上差别很大。</p>
+    </div>
+    <p>如果只要一个判断坐标：先看它是否真的跨 shard 提交事务，再看它的默认隔离和查询下推方式，最后看它属于原生分布式、单 writer 共享存储还是中间件。产品名、SQL 协议和“支持 ACID”都只是入口，不是结论。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《NewSQL》（有道云笔记 · 开源系统内核分布式）。源笔记的 2 张 TiDB 架构图按正文顺序保存为 <code>assets/newsql/01.png</code>–<code>02.png</code>：01 是 TiDB / PD / TiKV 的集群总览，02 是 TiDB Server 内部 SQL 层与 KV / DistSQL API 的展开。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>TiDB：<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture/" target="_blank" rel="noopener">TiDB Architecture</a>、<a href="https://docs.pingcap.com/tidb/stable/transaction-isolation-levels/" target="_blank" rel="noopener">Transaction Isolation Levels</a>、<a href="https://docs.pingcap.com/tidb/stable/optimistic-transaction/" target="_blank" rel="noopener">Optimistic Transaction / 2PC</a>、<a href="https://docs.pingcap.com/tidb/stable/release-timeline/" target="_blank" rel="noopener">Release Timeline</a>。</li>
+      <li>系统：<a href="https://www.usenix.org/system/files/conference/osdi12/osdi12-final-16.pdf" target="_blank" rel="noopener">Spanner: Google's Globally-Distributed Database</a>、<a href="https://www.cockroachlabs.com/docs/stable/architecture/overview.html" target="_blank" rel="noopener">CockroachDB Architecture</a>、<a href="https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html" target="_blank" rel="noopener">Amazon Aurora DSQL</a>、<a href="https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_AuroraOverview.html" target="_blank" rel="noopener">Amazon Aurora classic</a>、<a href="https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster.html" target="_blank" rel="noopener">MySQL NDB Cluster</a>。</li>
+      <li>中间件：<a href="https://vitess.io/docs/" target="_blank" rel="noopener">Vitess</a>、<a href="https://shardingsphere.apache.org/document/current/en/overview/" target="_blank" rel="noopener">ShardingSphere</a>。</li>
+      <li>相关页面：<a href="../kv/dynamodb.html">DynamoDB</a>、<a href="../kv/cassandra.html">Cassandra</a>、<a href="../kv/hbase.html">HBase</a>、<a href="../../fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

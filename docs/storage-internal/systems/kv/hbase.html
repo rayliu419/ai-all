@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HBase：列族存储、Region 与 WAL — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.tabs { gap: 0 1.35rem; }
+.fig img { max-width: 641px; }
+@media (max-width: 480px) { .doc-head h1 { font-size: 2rem; letter-spacing: 0; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>KV 与宽表</span>
+    </nav>
+    <h1>HBase：<span class="nw">列族存储</span>、<span class="nw">Region</span> 与 <span class="nw">WAL</span></h1>
+    <p class="lede">HBase 是 Bigtable 风格的宽列存储，数据最终以 HFile 落在 HDFS 上。它用 row key 的字典序把表切成 Region，用 RegionServer 直接服务随机读写，用 WAL 和 MemStore 把随机变更缓冲成不可变文件。源笔记的组件分工和 <code>HLog</code> 思路仍然成立，但 <code>-ROOT-</code> 三级寻址、ZooKeeper 存 schema、客户端只依赖 ZooKeeper 等描述属于早期版本；本页按 HBase 2.x 与当前 3.x 重讲这条链路。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/294EC21D85E54D899D13CBF34024AB5C/" target="_blank" rel="noopener"><span class="ref-title">HBase</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="HBase" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-model" role="tab" aria-controls="panel-model" aria-selected="false" tabindex="-1">数据模型</button>
+    <button type="button" class="tab" id="tab-architecture" role="tab" aria-controls="panel-architecture" aria-selected="false" tabindex="-1">架构与 ZK</button>
+    <button type="button" class="tab" id="tab-locate" role="tab" aria-controls="panel-locate" aria-selected="false" tabindex="-1">Region 定位</button>
+    <button type="button" class="tab" id="tab-io" role="tab" aria-controls="panel-io" aria-selected="false" tabindex="-1">读写与恢复</button>
+    <button type="button" class="tab" id="tab-split" role="tab" aria-controls="panel-split" aria-selected="false" tabindex="-1">分裂与分配</button>
+    <button type="button" class="tab" id="tab-master" role="tab" aria-controls="panel-master" aria-selected="false" tabindex="-1">Master 与故障</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">版本与边界</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>Bigtable 的开放实现，建在 HDFS 上</h2>
+    <p>HBase 面向的是按 row key 随机读写、按范围扫描的宽列表。Google 的 Bigtable 论文给出了这套模型的骨架：按主键排序的稀疏表、Tablet 分片、SSTable、MemTable 和 commit log。HBase 沿着这条路线实现，用 HDFS 存文件，用 ZooKeeper 做协调，用 HMaster 和 RegionServer 组成主从式集群。</p>
+    <p>源笔记说“HBase 和 HDFS 的关系、结构基本上和 Bigtable 和 GFS 一样”，方向是对的：HDFS 提供可扩展的文件存储和副本，HBase 在其上实现表、索引、版本和随机访问。但这是设计血缘，不是代码或组件的逐一等同。HBase 不是 GFS 的一部分，HDFS 也不是 HBase 的“内部格式”；它们各自有独立的控制面、故障模型和运维边界。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:19%"><col style="width:59%"></colgroup>
+        <thead>
+          <tr><th>Bigtable 论文中的概念</th><th>HBase 对应物</th><th>职责</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Chubby</td><td>ZooKeeper</td><td>主节点选举、成员与会话、元数据协调</td></tr>
+          <tr><td>GFS</td><td>HDFS</td><td>HFile、WAL 等文件的分布式存储与块副本</td></tr>
+          <tr><td>Master</td><td>HMaster</td><td>Region 分配、负载均衡、DDL、故障恢复协调；不存数据</td></tr>
+          <tr><td>Tablet server</td><td>RegionServer</td><td>托管 Region，直接处理客户端的读写 RPC</td></tr>
+          <tr><td>Tablet</td><td>Region</td><td>一段连续 row key 范围；分配和负载均衡的单位</td></tr>
+          <tr><td>SSTable</td><td>HFile</td><td>排序、不可变、带索引和过滤器的磁盘文件</td></tr>
+          <tr><td>Commit log</td><td>WAL（旧名 HLog）</td><td>先记录变更，崩溃后重放尚未 flush 的 MemStore 数据</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这张对应表有助于理解位置，不要把“对应”读成“相同实现”。例如，HFile 与 LevelDB 的 SSTable 都继承自 Bigtable 的 SSTable 思路，但 HBase 有自己的文件格式、块索引、Bloom filter 和缓存策略，二者并不二进制兼容。</p>
+
+    <h2>HBase 解决的是 HDFS 之上的随机访问</h2>
+    <ul class="plain">
+      <li><strong>HDFS 擅长顺序读写大文件：</strong>它通过 block 副本提供大容量和容错，但不是为“按主键随机 Put / Get”设计的分布式索引服务。</li>
+      <li><strong>HBase 不绕开 HDFS 的磁盘写入约束：</strong>写入先进 WAL 和 MemStore，flush 时再顺序写出不可变 HFile；HDFS 负责这些文件的副本。</li>
+      <li><strong>HBase 增加的是索引和随机服务：</strong>row key 字典序、Region 范围、每行版本、块缓存、Bloom filter 和 RegionServer RPC 都在 HDFS 之上。</li>
+      <li><strong>DataNode 故障：</strong>由 HDFS 的 block 副本处理。</li>
+      <li><strong>RegionServer 故障：</strong>由 HBase 的 Region 重分配和 WAL 回放处理。</li>
+      <li><strong>NameNode 故障：</strong>由 HDFS 自己的 HA 方案处理。</li>
+    </ul>
+    <div class="callout">
+      <p><strong>HBase 和 HDFS 不是替代关系。</strong>HBase 通常依赖 HDFS 的耐用性和副本机制，但 HBase 自己的 WAL、HFile、Region 和表语义由 RegionServer / HMaster 实现；HDFS 的 block 副本也不等于 HBase 跨集群的 WAL replication。</p>
+    </div>
+
+    <h2>源笔记的版本位置</h2>
+    <p>源材料使用 <code>-ROOT-</code> → <code>.META.</code> → 用户 Region 的三层寻址，把表 schema 放在 ZooKeeper，并把 WAL 称为 HLog。这些说法对应早期 HBase 设计：<code>-ROOT-</code> 在 HBase 0.96 已被移除，表描述符由 HDFS 上的文件保存，客户端查找 <code>hbase:meta</code> 的方式也在 HBase 3.0 发生了变化。本页会在对应 tab 里逐个展开。</p>
+    <ul class="plain">
+      <li><strong>0.96：</strong>移除 <code>-ROOT-</code>，客户端从 ZooKeeper 或连接注册表取得 <code>hbase:meta</code> 的位置。</li>
+      <li><strong>2.x：</strong>RegionServer、WAL、MemStore、HFile 的主干不变；客户端默认通过 ZooKeeper 发现元数据。</li>
+      <li><strong>3.0：</strong><code>RpcConnectionRegistry</code> 成为默认客户端连接注册表；集群内部仍使用 ZooKeeper 做协调。</li>
+    </ul>
+    <p>因此，后面的页面把“源笔记说的组件”和“今天实际的做法”并排讲：能保留的主干保留，旧术语和旧路径直接改正。</p>
+
+    <h2>访问接口</h2>
+    <ul class="plain">
+      <li><strong>HBase Shell：</strong>交互式查看表、扫描、创建和修改 schema。</li>
+      <li><strong>Java Client API：</strong>原生 API，围绕 <code>Table</code>、<code>Put</code>、<code>Get</code>、<code>Scan</code>、<code>Delete</code> 和 <code>Admin</code> 组织。</li>
+      <li><strong>REST / HTTP 与 Thrift：</strong>非 Java 客户端通过网关调用；REST 支持 JSON / XML 等负载格式。</li>
+      <li><strong>MapReduce：</strong>用 <code>TableInputFormat</code> / <code>TableOutputFormat</code> 把 HBase 表接到批处理作业。</li>
+      <li><strong>Hive / Pig / 外部 SQL：</strong>通过连接器把 HBase 映射成表；Phoenix 等系统提供 SQL 层，但不是 HBase 核心自带的能力。</li>
+    </ul>
+
+    <h2>这页怎么读</h2>
+    <ol>
+      <li><strong>数据模型：</strong>row key、列族、qualifier、cell 和多版本。</li>
+      <li><strong>架构与 ZK：</strong>Client、ZooKeeper、HMaster、RegionServer、HDFS 各自负责什么。</li>
+      <li><strong>Region 定位：</strong>从旧的三级 <code>-ROOT-</code> 路径，到当前的 <code>hbase:meta</code> 和连接注册表。</li>
+      <li><strong>读写与恢复：</strong>WAL → MemStore → HFile，以及 RegionServer 崩溃后的 WAL split 和 replay。</li>
+      <li><strong>分裂与分配：</strong>Region 何时分裂、谁决定、HMaster 如何参与、reference file 如何处理。</li>
+      <li><strong>Master 与故障：</strong>active / standby 选主、RegionServer 上下线，以及 HBase 3.0 的连接路径差异。</li>
+      <li><strong>版本与边界：</strong>HBase / Bigtable / HDFS 的关系、容易混淆的术语和当前版本时间线。</li>
+    </ol>
+  </section>
+
+  <section class="panel" id="panel-model" role="tabpanel" aria-labelledby="tab-model" tabindex="0" hidden>
+    <h2>row key 是唯一索引，也是物理排序键</h2>
+    <p>HBase 表是按 row key 字典序排列的稀疏宽表。row key 不是自增整数，也不是“随便取一个字符串”，而是由应用定义的字节串。HBase 按字节序比较 row key，因此字符串 <code>"10"</code> 排在 <code>"2"</code> 之前；如果 key 带固定宽度数字，设计时要注意把宽度补齐，或者用映射函数避免顺序带来的热点。</p>
+    <ul class="plain">
+      <li><strong>单行访问：</strong>给定 row key，可以直接 Get 这一行。</li>
+      <li><strong>范围扫描：</strong>给定 start key / stop key，按字典序扫描连续区间。</li>
+      <li><strong>全表扫描：</strong>遍历所有 Region；没有条件时，成本随数据量增长。</li>
+      <li><strong>过滤与批量：</strong>Filter、multi-get、batch、coprocessor 等可以减少网络传输或下推计算，但不会改变核心是“按 row key 排序”的事实。</li>
+    </ul>
+    <p>HBase 没有核心原生的二级索引机制，也没有关系数据库那样的任意字段查询。二级索引通常要在应用层、coprocessor 或 Phoenix 等上层组件里额外构建。源笔记列出的“单 row key、range query、全表扫描”正是这个模型的三个基本入口。</p>
+
+    <h2>列族是 schema，qualifier 不是</h2>
+    <p>HBase 的列名由“列族 + qualifier”组成，例如 <code>profile:name</code>、<code>profile:email</code>、<code>login:last_time</code>。列族（column family）属于表 schema，创建表时定义；qualifier 则可以在写入时动态出现。磁盘布局、内存统计、TTL、版本数、压缩、Bloom filter 等参数通常按列族配置，访问控制也按列族组织。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:25%"><col style="width:26%"><col style="width:29%"></colgroup>
+        <thead>
+          <tr><th>row key</th><th>profile:name</th><th>profile:email</th><th>login:last_time</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>u1001</td><td>Alice</td><td>alice@example.com</td><td>2026-12-26 09:00</td></tr>
+          <tr><td>u1002</td><td>Bob</td><td>—（没有该 qualifier）</td><td>2026-12-25 18:30</td></tr>
+          <tr><td>u1003</td><td>Carol</td><td>carol@example.com</td><td>—（没有该 qualifier）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>上面的“—”表示该行没有这个 qualifier，不是存了一个空字符串。HBase 是稀疏存储，不需要为每一行补齐所有列。列族则需要在表 schema 中存在；客户端不能凭空使用一个未定义的列族。</p>
+
+    <h2>cell、timestamp 与多版本</h2>
+    <p>一个 cell 由 row key、column family、qualifier 和 timestamp 共同确定。HBase 支持为同一个 cell 保存多个版本，版本按 timestamp 区分。读取时默认返回最新版本，也可以指定时间戳或返回更多版本；每个列族可以设置最大版本数和 TTL，超过范围的数据会通过 compaction 清理。</p>
+    <ul class="plain">
+      <li><strong>timestamp 不是版本号：</strong>它通常是毫秒时间戳，客户端可以提供，也可以不提供；不提供时由 RegionServer 使用当前时间。</li>
+      <li><strong>最新版本：</strong>默认读 latest；如果写入的时间戳乱序或未来时间，按 timestamp 排序的结果不一定符合业务直觉。</li>
+      <li><strong>删除是 tombstone：</strong>Delete 先写删除标记，物理空间和旧版本在 compaction 时逐步清理。</li>
+      <li><strong>默认不是无限保留版本：</strong>列族可以配置 <code>VERSIONS</code> 和 <code>TTL</code>，默认只保留一个版本；需要时间旅行时要显式配置。</li>
+    </ul>
+
+    <h2>行级原子性，而不是跨行事务</h2>
+    <p>HBase 保证单行 mutation 的原子性：对同一 row 的多个 qualifier、多个列族的 Put 要么整体成功，要么整体失败。多个 row 的批量 Put 不是跨行事务，可能部分成功、部分失败；<code>checkAndMutate</code> 提供的是同一行上的条件写，不是关系数据库的跨行 ACID 事务。</p>
+    <div class="callout">
+      <p><strong>不要把 HBase 当成“列式分析数据库”。</strong>它是按 row key 排序、按列族组织的宽列存储；列族物理分离并不意味着任意列都能像列存数仓那样扫描和向量化。需要 SQL、join 和复杂二级索引时，通常要在 Phoenix、Hive 或其他分析系统上补。</p>
+    </div>
+
+    <h2>同一个 row 会不会跨 Region？</h2>
+    <p>不会。Region 是由连续 row key 区间定义的；一条 row 的全部 cell 逻辑上属于同一个 Region，Region 的分裂点落在 row key 边界，不会把同一行拆成两半。Region 仍然可能因为单行特别大而超过目标大小，因此“列族少、单行小”仍是 HBase 设计的重要约束。</p>
+    <ul class="plain">
+      <li><strong>Region 是范围：</strong>每个 Region 有一段 <code>[startKey, endKey)</code>。</li>
+      <li><strong>行边界：</strong>分裂时选择 row key 边界，而不是任意字节位置。</li>
+      <li><strong>大行风险：</strong>一个巨大的 row 或一个巨大的 qualifier 无法靠 Region 分裂分散；写入热点设计要在 key 层面解决。</li>
+      <li><strong>跨 Region 的原子性：</strong>HBase 核心不提供；跨行操作要由应用、Phoenix 事务或上层系统补足。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-architecture" role="tabpanel" aria-labelledby="tab-architecture" tabindex="0" hidden>
+    <h2>客户端、ZooKeeper、HMaster、RegionServer</h2>
+    <figure class="fig">
+      <a href="../../assets/hbase/01.png" target="_blank" rel="noopener"><img src="../../assets/hbase/01.png" alt="HBase 架构图：上方是 ZooKeeper 集群，左侧是 Client，右侧是 HMaster，下方是 RegionServer 集群。" loading="lazy"></a>
+      <figcaption>源笔记架构图：ZooKeeper 集群、Client、HMaster 和 RegionServer 集群。主干仍然成立，但客户端从 ZooKeeper 查 <code>hbase:meta</code> 的位置是 HBase 2.x 的默认路径；HBase 3.0 默认改用 RPC 连接注册表。图中的 HMaster 不承载 Region 数据。</figcaption>
+    </figure>
+
+    <p>HBase 的数据面由 RegionServer 承担，客户端在找到目标 Region 之后直接与 RegionServer 通信。ZooKeeper 和 HMaster 负责协调、路由、成员和故障处理，不负责逐条读取 HFile。HDFS 位于更下层，保存 HFile、WAL 和 Region 的目录结构。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:48%"><col style="width:34%"></colgroup>
+        <thead>
+          <tr><th>组件</th><th>职责</th><th>边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Client</td><td>提供 HBase API，缓存 <code>hbase:meta</code> 与 Region 位置，找到目标后直接访问 RegionServer</td><td>不直接读写 HDFS 上的 HFile；元数据缓存过期时要重新定位</td></tr>
+          <tr><td>ZooKeeper</td><td>选 active HMaster、保存 RegionServer 活跃状态、协调 region-in-transition、提供 <code>hbase:meta</code> 位置（2.x 默认路径）</td><td>不是数据存储；不保存表 schema；不是 RegionServer 的数据代理</td></tr>
+          <tr><td>HMaster</td><td>分配 Region、负载均衡、发现 RegionServer 上下线、调度故障恢复、处理 DDL、清理 HFile / WAL 垃圾</td><td>不直接处理用户的读写数据；active / standby 选举后只有一个 active</td></tr>
+          <tr><td>RegionServer</td><td>托管 Region，处理 put / get / scan / delete，维护 MemStore 和 HFile，执行 split / compaction，写 WAL</td><td>不决定全局 Region 分配；依赖 HDFS 保存文件，依赖 ZK 维持成员会话</td></tr>
+          <tr><td>HDFS</td><td>保存 HFile、WAL 和 Region 目录，提供 block 副本与 NameNode 元数据</td><td>不提供 HBase 的 row-key 索引、版本语义或表级 RPC；其 NameNode HA 独立于 HBase</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>ZooKeeper 保存的是协调状态，不是 schema</h2>
+    <p>源笔记说 ZooKeeper 存储表 schema，这一点需要改。表描述符（<code>TableDescriptor</code>，包含列族和列族参数）由 HDFS 上的 <code>.tabledesc / .tableinfo.*</code> 文件保存，HMaster 和 RegionServer 会缓存读取。ZooKeeper 保存的是 active master、RegionServer 的临时节点、<code>hbase:meta</code> 的位置（2.x 客户端路径）、region-in-transition 等协调信息。</p>
+    <ul class="plain">
+      <li><strong>DDL 走 HMaster：</strong>创建 / 修改表时，HMaster 更新表描述符并协调 Region 状态。</li>
+      <li><strong>schema 不在 ZK：</strong>可以用 HDFS 文件系统工具看到 <code>.tabledesc</code> 目录；这与 ZK 的协调 znode 是两套数据。</li>
+      <li><strong>ZooKeeper 出故障：</strong>不影响已经打开的数据 Region 的本地访问，但会影响选主、成员判断和需要新元数据的操作；ZK 本身也需要 quorum / 高可用。</li>
+      <li><strong>HBase 3.0 的默认连接路径变了：</strong>客户端默认通过 RPC connection registry 获取连接信息，但集群内部仍然使用 ZooKeeper 做 master 选举和成员协调。</li>
+    </ul>
+
+    <h2>客户端为什么不经过 HMaster 读数据</h2>
+    <p>找到 Region 后，客户端直接向持有该 Region 的 RegionServer 发 RPC。HMaster 只参与把 Region 分配出去、监控 RegionServer、处理故障和 schema 变更；它不负责把每条 Get / Put 转发给 RegionServer。源笔记中“client 维护 region 位置缓存”正是这个设计的一部分。</p>
+    <ul class="plain">
+      <li><strong>数据面：</strong>Client → RegionServer → HDFS（RegionServer 读写 HFile / WAL）。</li>
+      <li><strong>控制面：</strong>HMaster 分配 Region、调度恢复；ZooKeeper 协助选主与成员状态。</li>
+      <li><strong>缓存：</strong>客户端把 Region 位置放在本地；Region 移动后旧位置会失效，客户端需要刷新。</li>
+      <li><strong>异常：</strong>Region 正在 split / move 时，客户端可能收到 <code>NotServingRegionException</code> 等错误；客户端重试并刷新 meta。</li>
+    </ul>
+    <div class="callout">
+      <p><strong>不要把 ZooKeeper、HMaster 和 HDFS NameNode 混成一个控制面。</strong>ZooKeeper 负责 HBase 的选主和外层成员协调；HMaster 负责 HBase 的表和 Region 控制；HDFS NameNode 负责 HDFS 的文件块元数据。三者各有自己的故障域和 HA 方案。</p>
+    </div>
+
+    <h2>HMaster 与 HDFS NameNode</h2>
+    <p>HMaster 管的是 HBase 表与 Region：哪个 Region 归哪个 RegionServer、何时分裂、哪个 RegionServer 坏了。NameNode 管的是 HDFS 文件：每个 HFile / WAL 的 block 存在哪些 DataNode 上、文件是否完整。HBase 的 HFile 在 HDFS 上由 NameNode 定位，RegionServer 通过 HDFS 客户端读写它们；HMaster 不保存 HDFS 的 block map。</p>
+    <p>因此，HDFS NameNode 的 HA 是 HBase 可用性的前置条件之一。HBase 自己的 HMaster HA 不能替代 HDFS NameNode HA，反之亦然。</p>
+  </section>
+
+  <section class="panel" id="panel-locate" role="tabpanel" aria-labelledby="tab-locate" tabindex="0" hidden>
+    <h2>旧的三级寻址已经不存在</h2>
+    <p>源笔记描述的是 HBase 早期版本的三级结构：ZooKeeper 保存 <code>-ROOT-</code> Region 的位置，<code>-ROOT-</code> 指向 <code>.META.</code>，<code>.META.</code> 再指向用户 Region。这个关系在 HBase 0.96 已改变：<code>-ROOT-</code> 被移除，<code>hbase:meta</code> 的位置由 ZooKeeper（2.x 默认）或客户端连接注册表（3.0 默认）提供。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:29%"><col style="width:35%"><col style="width:36%"></colgroup>
+        <thead>
+          <tr><th>版本阶段</th><th>客户端从哪里开始</th><th>到达用户 Region 的路径</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>HBase 0.96 之前</td><td>ZooKeeper 找 <code>-ROOT-</code></td><td>ZK → <code>-ROOT-</code> → <code>.META.</code> → 用户 Region</td></tr>
+          <tr><td>HBase 0.96–2.x（默认）</td><td>ZooKeeper 找 <code>hbase:meta</code> 的位置</td><td>ZK → <code>hbase:meta</code> → 用户 Region</td></tr>
+          <tr><td>HBase 2.3+（可选）</td><td>MasterRegistry</td><td>Master RPC → <code>hbase:meta</code> → 用户 Region</td></tr>
+          <tr><td>HBase 2.5+ / 3.0 默认</td><td>RpcConnectionRegistry</td><td>RPC 连接注册表 → <code>hbase:meta</code> → 用户 Region</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="note">
+      <p><strong>源笔记的“应该是这个意思？”答案是：那是旧版本。</strong><code>-ROOT-</code> 已不再存在；普通客户端不需要先扫 Root，再去扫 Meta。当前的主路径是：从连接注册表拿元数据入口，读完 <code>hbase:meta</code>，缓存目标 Region 的 RegionServer。</p>
+    </div>
+
+    <h2>hbase:meta 里有什么</h2>
+    <p><code>hbase:meta</code> 本身是一张 HBase 系统表，按 Region 的 row key 范围组织。它保存每个用户 Region 的边界、Region 标识、所在 RegionServer 和打开信息；客户端扫描其中一行，就能得到“这个 row key 属于哪个 Region、现在由谁服务”。源笔记说“meta 表每行一个 Region 位置信息”，这个概括仍然准确。</p>
+    <ul class="plain">
+      <li><strong>key 的构成：</strong>表名、Region 起始 key、Region ID 等信息组成 meta 表的 key，按表名和范围排序。</li>
+      <li><strong>value 的构成：</strong>Region 的元数据（范围、ID、状态）和当前服务位置；实现上通过多个 info 列保存。</li>
+      <li><strong>不是全部常驻内存：</strong>meta 表会被放入高优先级的 block cache，读路径会尽量缓存；但不能把它理解成每行都永久驻留 HMaster 或某个内存集合。</li>
+      <li><strong>meta 自己也要被定位：</strong>客户端先找到 meta 的 RegionServer，才能扫描它；这就是连接注册表存在的原因。</li>
+    </ul>
+
+    <h2>一次客户端定位</h2>
+    <ol>
+      <li>Client 通过连接注册表取得 <code>hbase:meta</code> 的位置或可用的连接入口。</li>
+      <li>到持有 meta 的 RegionServer 上扫描对应表、对应 key 范围的行。</li>
+      <li>得到目标 Region 的边界、RegionServer 地址和打开版本，把它缓存起来。</li>
+      <li>直接把 Get / Put / Scan 请求发给该 RegionServer。</li>
+      <li>如果该 Region 已经 move / split，RegionServer 返回错误；Client 清除缓存，重新查 meta 并重试。</li>
+    </ol>
+    <p>源笔记最后问“是不是还缺少一个找 RegionServer 的过程”，答案是：有的。源笔记写的读写步骤从“client 向 RegionServer 提交请求”开始，省略了前面的 meta 查找；真实路径是“找到 meta → 找到 Region → 找到 RegionServer → 发起数据请求”。</p>
+
+    <h2>缓存与 stale location</h2>
+    <ul class="plain">
+      <li><strong>Region 位置不是永久映射：</strong>Region 会 split、move、reassign，客户端缓存必须有失效和重试机制。</li>
+      <li><strong>meta 缓存也有失效问题：</strong>meta Region 本身可能移动；客户端拿到的 meta 位置也可能过期。</li>
+      <li><strong>客户端错误处理：</strong>常见路径是捕获 Region 相关异常，清理本地 meta / Region 缓存，重新查 meta，再重试请求。</li>
+      <li><strong>HMaster 不是这里的默认查询对象：</strong>2.x 客户端主要查 ZooKeeper 与 meta；3.0 默认改用 RPC 连接注册表，master 的可用性对首次连接和元数据刷新更重要。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-io" role="tabpanel" aria-labelledby="tab-io" tabindex="0" hidden>
+    <h2>写入：WAL → MemStore → HFile</h2>
+    <p>源笔记的写入步骤抓住了主干：先写 WAL / HLog，再写 MemStore，最后在合适的时候 flush 成 HFile。实际路径还多了一层 Region 定位，而且返回成功的时点不是“HFile 已经写磁盘”，而是 WAL / MemStore 这条写入路径已经完成（具体取决于 WAL 与 durability 设置）。</p>
+    <ol>
+      <li>Client 根据 meta 找到目标 Region 所在的 RegionServer，把 Put / Delete 直接发给它。</li>
+      <li>RegionServer 找到对应 Region，检查表和列族是否存在，处理 mutation 的 timestamp、版本和基本合法性。</li>
+      <li>把这次变更写入 WAL。通常一个 RegionServer 共享一条 WAL；承载 <code>hbase:meta</code> 的 RegionServer 为该表保留专门 WAL。</li>
+      <li>把变更写入该 Region 中对应列族的 MemStore。MemStore 是按 Store 组织的，一个列族一个 Store、一个 MemStore。</li>
+      <li>写请求在 WAL / MemStore 完成之后返回成功；HFile 的 flush 是后续的内存管理动作，不要求每次写入都立即发生。</li>
+      <li>MemStore 达到阈值或触发时间条件时 flush 成新的 HFile；HBase 继续追加写入，旧 HFile 通过 compaction 合并。</li>
+    </ol>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:36%"><col style="width:44%"></colgroup>
+        <thead>
+          <tr><th>阶段</th><th>作用</th><th>失败后靠什么恢复</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>WAL</td><td>记录每条变更的持久日志，先于 MemStore 写入</td><td>RegionServer 崩溃后由 WAL split / replay 恢复</td></tr>
+          <tr><td>MemStore</td><td>内存中的有序写入缓冲，服务最新数据读取</td><td>进程崩溃即丢失；需要 WAL 重放</td></tr>
+          <tr><td>HFile</td><td>不可变的排序文件，位于 HDFS</td><td>由 HDFS block 副本保证文件级容错</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>HFile 与 LevelDB SSTable</h2>
+    <p>HFile 和 LevelDB SSTable 都是“按 key 排序的不可变文件”，都使用块、索引和过滤器来支持范围读与点查。这是同一个设计家族；源笔记说“HFile 基本就是 LevelDB 的 SSTable”作为概念类比没问题，但不能据此认为可以直接互换文件格式。HBase 的 HFile 有自己的文件布局、索引和元数据。</p>
+    <ul class="plain">
+      <li><strong>按列族拆分：</strong>一个 Region 中每个列族有自己的 Store 和 HFile 集合；同一行的不同列族可能落在不同文件。</li>
+      <li><strong>不可变：</strong>HFile 不原地修改；更新写新版本，删除写 tombstone，compaction 再清理旧版本。</li>
+      <li><strong>读取加速：</strong>块缓存、Bloom filter、块索引和 short-circuit read 等机制被用于减少 HDFS 读取次数。</li>
+      <li><strong>数据副本：</strong>HFile 的副本由 HDFS 的 block replication 管理；HBase 不把 HFile 复制当作行级语义。</li>
+    </ul>
+
+    <h2>读路径：MemStore 与多个 HFile 合并</h2>
+    <p>读完定位信息后，RegionServer 会在对应列族的 MemStore 和所有相关 HFile 中查找目标 row / qualifier / timestamp。它们按 key 和时间戳合并，返回请求的版本；读取可以只取最新版本，也可以按时间或版本数取多个。Block cache 和 Bloom filter 决定哪些 HFile / 块值得读，但它们不改变 row-key 排序模型。</p>
+    <ul class="plain">
+      <li><strong>Get：</strong>按 row key 定向读，可以指定列族、qualifier、时间戳和版本数。</li>
+      <li><strong>Scan：</strong>按 row key 范围顺序读取，可带 filter；跨多个 Region 的 Scan 会按 Region 逐个处理。</li>
+      <li><strong>一致性视图：</strong>单行的一次读取看到的是该行某个完整状态；跨行没有全局快照事务。</li>
+      <li><strong>删除：</strong>tombstone 会在读路径遮蔽旧值，compaction 之后才真正回收旧版本。</li>
+    </ul>
+
+    <h2>WAL 与持久性</h2>
+    <p>HBase 的 WAL 写在 HDFS 上。数据写入 WAL 后，HDFS 会按副本配置把数据写到多个 DataNode；HBase 的“durable”边界通常是在日志文件经过 HDFS 的 flush 到各副本之后，而不是 HFile 已经生成。HDFS 的副本仍然可能位于操作系统缓存中；机房整体掉电时，持久性还取决于 HDFS / 硬件对缓存和 fsync 的处理。</p>
+    <ul class="plain">
+      <li><strong>WAL 先于 MemStore：</strong>写 WAL 失败时，这次数据变更不能算成功。</li>
+      <li><strong>WAL 不等于 HFile：</strong>WAL 是日志，HFile 是排序后的数据文件；恢复时重放 WAL，之后 flush 成 HFile。</li>
+      <li><strong>durability 可配置：</strong>关闭 WAL 或使用异步 WAL 会提高写入速度，但会扩大 RegionServer 故障时的数据丢失窗口。</li>
+      <li><strong>HDFS 副本不是 HBase 跨集群复制：</strong>HDFS replication 复制的是 block；HBase replication 复制的是 WAL 层的变更，两者是不同功能。</li>
+    </ul>
+
+    <h2>RegionServer 崩溃后的恢复</h2>
+    <ol>
+      <li>HMaster 通过 ZooKeeper 会话超时发现 RegionServer 失联（实际触发点可能是网络抖动或进程暂停）。</li>
+      <li>HMaster 安排该服务器上的 Region 重新分配，并阻止相关 Region 在恢复完成前被客户端继续使用。</li>
+      <li>该服务器可能留下多条 WAL 文件，里面混合了多个 Region 的编辑。HMaster / ServerShutdownHandler 按 Region 分拣 WAL，也就是 WAL splitting。</li>
+      <li>RegionServer 打开 Region 时，先回放属于它的 WAL 编辑到 MemStore，再完成打开；之后该 Region 才重新对外服务。</li>
+      <li>已经 flush 的 HFile 不需要重放；只有 MemStore 中尚未 flush 的数据依赖 WAL。</li>
+    </ol>
+    <p>源笔记说“HLog 由一个 RegionServer 维护，坏了需要分发恢复”，方向正确；现代术语是 WAL，恢复由 HMaster 协调。默认情况下一个 RegionServer 共用一条活跃 WAL，所有 Region 的编辑按 Region 分组后才能回放；MultiWAL 可以为不同 Region 使用多条 WAL 流，缓解单条 WAL 的串行写瓶颈。</p>
+  </section>
+
+  <section class="panel" id="panel-split" role="tabpanel" aria-labelledby="tab-split" tabindex="0" hidden>
+    <h2>Region 是行范围，不是单个文件</h2>
+    <p>Table 按 row key 的连续范围切成多个 Region。Region 是分配和负载均衡的单位，但不是“最小存储单位”：一个 Region 内部按列族有一个或多个 Store，每个 Store 由 MemStore 和多个 HFile 组成。RegionServer 可以同时托管多个 Region。源笔记的层级关系是正确的：RegionServer → Region → Store → MemStore / StoreFile。</p>
+    <ul class="plain">
+      <li><strong>Region 范围：</strong>每个 Region 负责一段 row key 区间，区间之间不重叠并覆盖整个 key space。</li>
+      <li><strong>Store：</strong>每个列族在 Region 内对应一个 Store，MemStore 和 HFile 都在 Store 层级维护。</li>
+      <li><strong>HFile：</strong>Store 的不可变磁盘文件，位于 HDFS。</li>
+      <li><strong>行边界：</strong>同一个 row 不跨 Region；Region 分裂点也必须在 row key 边界。</li>
+    </ul>
+
+    <h2>Region 如何分裂</h2>
+    <p>Region 是否过大由 RegionServer 的 split policy 判断。RegionServer 在 flush / compaction 之后检查 Region 大小，达到策略阈值就发起分裂；这是 RegionServer 的本地决策，不是 HMaster 每隔一段时间“下发切割任务”。但分裂需要和 HMaster 以及 <code>hbase:meta</code> 协调，且涉及 HDFS 文件、Region 状态和客户端缓存。</p>
+    <ol>
+      <li>RegionServer 选择分裂点，通常是当前 row key 范围的中点（具体策略可以调整）。</li>
+      <li>通知 HMaster；父 Region 进入 splitting 状态，期间客户端对父 Region 的请求可能失败或重试。</li>
+      <li>关闭父 Region 并 flush 其 MemStore；在 HDFS 上建立子 Region 目录。</li>
+      <li>不立即重写全部 HFile，而是为父 StoreFile 创建两个 Reference 文件，分别指向前后两半数据。</li>
+      <li>更新 <code>hbase:meta</code>，加入两个子 Region，打开子 Region，并让客户端可以发现新的 Region 位置。</li>
+      <li>HMaster 确认分裂完成；旧父 Region 的引用在 compaction 清掉 Reference 后，由 master 的清理任务回收。</li>
+    </ol>
+    <div class="note">
+      <p><strong>Reference 文件是理解 Region 分裂的关键。</strong>分裂不会立即把 HFile 复制成两份；它只是用引用把父文件划分为两个逻辑范围。随着 compaction 把引用重写成新文件，子 Region 才能完全脱离父文件并继续分裂。分裂不是没有代价的“改个元数据”，但它把数据重写推迟到后台 compaction。</p>
+    </div>
+
+    <h2>谁负责分配和负载均衡</h2>
+    <p>HMaster 负责把 Region 分配给 RegionServer，并运行负载均衡器在 RegionServer 之间移动 Region。RegionServer 自己决定是否分裂；HMaster 处理“分裂后的子 Region 由谁托管”和全局平衡。Region 分配和 Region 状态会写入 meta / ZooKeeper 协调状态，客户端依赖这些元数据找到服务者。</p>
+    <ul class="plain">
+      <li><strong>启动分配：</strong>HMaster 扫描可用 RegionServer 和 <code>hbase:meta</code>，把未分配或需要恢复的 Region 分配出去。</li>
+      <li><strong>负载均衡：</strong>HMaster 按 Region 数量、负载等指标移动 Region；移动的是 Region 的归属，不是逐行搬 key。</li>
+      <li><strong>分裂后的子 Region：</strong>通常继续由原 RegionServer 托管，之后可以由 balancer 迁移。</li>
+      <li><strong>合并：</strong>Region 也可以由管理操作合并；合并与分裂一样涉及 meta、HDFS 和客户端缓存。</li>
+    </ul>
+
+    <h2>row key 设计与热点</h2>
+    <p>因为 Region 按字典序划分，连续递增的 row key 会把写入集中到最后一个 Region，造成写热点。常见做法包括给 key 加盐（salt）、哈希前缀、反转时间戳或使用多个前缀。这里的取舍是：加盐会让单行 key 不可预测，范围扫描必须按前缀拆成多次查询；顺序 key 适合按范围扫描，但容易集中写入。</p>
+    <ul class="plain">
+      <li><strong>顺序 key：</strong>适合时间范围扫描，但时间序列写入会集中到尾部。</li>
+      <li><strong>哈希 / 加盐：</strong>分散写入，但范围扫描需要按盐值散开查询。</li>
+      <li><strong>反转时间戳：</strong>可以把最新数据放到 key 前面，但会牺牲自然的时间正序。</li>
+      <li><strong>预分裂：</strong>提前建立 Region，避免创建表后所有写入先集中在一个 Region 上；预分裂边界要和真实 key 分布匹配。</li>
+    </ul>
+
+    <h2>RegionServer 上线与下线</h2>
+    <p>RegionServer 启动后向 ZooKeeper 注册临时节点，HMaster 通过 watch 观察到已注册的服务器。这个动作是“注册一个会随会话失效的成员节点”，不是源笔记所说的“在文件节点上加锁”；真正的 active master 选举才涉及抢占 znode lock。RegionServer 下线时，临时节点随会话超时消失，HMaster 通过 ServerCrashProcedure 等流程安排 Region 恢复。</p>
+    <ul class="plain">
+      <li><strong>上线注册：</strong>RegionServer 向 ZooKeeper 注册临时节点。</li>
+      <li><strong>分配与打开：</strong>HMaster 分配或打开 Region。</li>
+      <li><strong>客户端路由：</strong>客户端刷新 meta 后可以找到新的位置。</li>
+      <li><strong>下线：</strong>HMaster 看到会话超时后才认为失联；Region 在 WAL 回放完成前不可用。</li>
+      <li><strong>短抖动：</strong>ZK session timeout 可能把瞬时抖动误判为下线；这会触发不必要的恢复，是 HBase 调参中的常见权衡。</li>
+      <li><strong>真正的数据安全：</strong>由 HDFS block replication 和 WAL replay 共同保证，不靠“ZK 节点锁”本身。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-master" role="tabpanel" aria-labelledby="tab-master" tabindex="0" hidden>
+    <h2>只有一个 active HMaster</h2>
+    <p>HBase 可以部署多个 HMaster，但同一时刻只有一个 active，其余是 standby。它们通过 ZooKeeper 竞争 active 节点：拿到锁的成为 active，其他等待。active 失联后，ZooKeeper 会话过期，standby 重新竞争并接替。源笔记说的“ZooKeeper 保证任何时候只有一个 Master”仍然成立。</p>
+    <ul class="plain">
+      <li><strong>active：</strong>处理 DDL、Region 分配、负载均衡、故障恢复、清理等管理任务。</li>
+      <li><strong>standby：</strong>热等待，随时可能接替；不是把数据请求转给它的代理。</li>
+      <li><strong>ZooKeeper：</strong>提供选举所需的租约和 watch；ZK 自己必须有多数派可用。</li>
+      <li><strong>HMaster 不存 Region 数据：</strong>它不维护用户表的 HFile，不处理每个 Get / Put。</li>
+    </ul>
+
+    <h2>HMaster 启动时做什么</h2>
+    <p>源笔记列出的启动流程——竞争 master 锁、扫描 RegionServer、取得已分配 Region、从 meta 找出未分配 Region——概念上是对的。现代版本还会恢复 procedure、处理上次 master 未完成的 Region 状态转换和 WAL 恢复，并把结果继续写回 meta / ZK 协调状态。</p>
+    <ol>
+      <li>与 ZooKeeper 完成 active master 选举。</li>
+      <li>扫描 ZooKeeper 上的 RegionServer 成员，建立当前集群视图。</li>
+      <li>读取 <code>hbase:meta</code>、Region 状态和正在进行的操作，找出未分配、正在恢复或状态不一致的 Region。</li>
+      <li>调度 Region 分配、WAL split / replay、负载均衡和清理任务。</li>
+      <li>开放管理接口；之后持续处理 DDL 与故障事件。</li>
+    </ol>
+    <p>源笔记说 HMaster 保存的信息“全是冗余信息”，这句话只能理解成“可以从 meta、ZooKeeper、HDFS 和 procedure 状态重建”，不是说主节点没有状态或可以随意丢弃。正在进行的故障恢复、Region 状态转换和 WAL 分拣都需要被追踪；master 故障会让这些工作暂停，等待新 active 接管。</p>
+
+    <h2>HMaster 下线的影响：分版本看</h2>
+    <p>源笔记的结论“master 下线只冻结元数据修改，表的数据读写仍然可以继续”描述的是 HBase 2.x 的稳态路径：客户端有 Region 缓存，直接访问 RegionServer；master 不参与每次数据 RPC。但这句话不能理解成“master 永远不重要”。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:39%"><col style="width:39%"></colgroup>
+        <thead>
+          <tr><th>场景</th><th>HBase 2.x（默认 ZK registry）</th><th>HBase 3.0（默认 RpcConnectionRegistry）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>已有 Region 缓存的稳态读写</td><td>客户端直接访问 RegionServer，master 不在逐请求路径上</td><td>数据请求仍由 RegionServer 直接服务，但客户端首次建连 / 元数据刷新更依赖注册表引导节点</td></tr>
+          <tr><td>新客户端或缓存失效</td><td>通过 ZooKeeper 找 meta，仍可能继续发现 Region</td><td>默认通过 RPC 注册表取连接信息；默认引导地址与 master 相关，至少需要 active 或 standby master 可用</td></tr>
+          <tr><td>Region split / failover</td><td>需要 HMaster 协调，期间会阻塞；数据恢复由 WAL 保证</td><td>同样需要 HMaster；status 转换与故障处理无法在无 master 时完成</td></tr>
+          <tr><td>DDL / schema 变更</td><td>暂停</td><td>暂停</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout">
+      <p><strong>HBase 3.0 不是“master 重新变成数据服务器”。</strong>它仍然是控制面，但默认客户端连接注册表改为 RPC，客户端需要在启动或元数据失效时从 master / 可配置引导节点取得连接信息。于是 master 对“建连、刷新元数据”的可用性要求更高，不能直接套用旧口径“master 挂了完全没影响”。</p>
+    </div>
+
+    <h2>ZooKeeper 的职责边界</h2>
+    <ul class="plain">
+      <li><strong>active master 在哪：</strong>通过临时 znode 表达；master 会话失效后节点消失，触发重新选举。</li>
+      <li><strong>RegionServer 是否活着：</strong>每个 RegionServer 注册临时节点，HMaster 依赖会话超时判断。</li>
+      <li><strong>meta 的入口：</strong>在 2.x 默认客户端路径中，ZK 保存 <code>hbase:meta</code> region 的位置；3.0 默认改由 RPC 连接注册表提供。</li>
+      <li><strong>Region 的状态转换：</strong>如 splitting / split 等协调 znode 会参与状态机；部分 Region 状态在 meta 中持久化。</li>
+      <li><strong>不是 schema 库：</strong>表描述符在 HDFS 的 <code>.tabledesc</code> 文件中；不要把 ZK 当作表结构数据库。</li>
+    </ul>
+
+    <h2>HMaster 的清理工作</h2>
+    <p>HMaster 还负责旧 HFile、旧 WAL、旧 Region 引用的清理（HFileCleaner / LogCleaner 等），以及 HBase 集群级的管理任务。源笔记说的“HDFS 垃圾文件回收”属于这一类，但要注意：它不是 HDFS 自己的 trash 机制，也不是 HDFS NameNode 的 block 清理；HBase 在这些文件不再被任何 Region / WAL 引用后，才安全删除。</p>
+    <ul class="plain">
+      <li><strong>Reference 清理：</strong>Region split 后，子 Region 通过 Reference 指向父文件；compaction 重写后父文件才可能被删除。</li>
+      <li><strong>WAL 清理：</strong>已经完成 replay 或不再需要的 WAL 才会被清理；正在使用的 WAL 不能被误删。</li>
+      <li><strong>命名空间 / 表删除：</strong>删除表还要处理 Region 下线、HFile 清理、meta 状态和 HDFS 目录。</li>
+      <li><strong>HA 不是瞬时：</strong>master failover 和 Region 恢复都需要时间；高可用不等于零影响。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>版本时间线</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:17%"><col style="width:43%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>时间</th><th>变化</th><th>与本页的关系</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>0.96</td><td>移除 <code>-ROOT-</code>；<code>hbase:meta</code> 的位置由 ZooKeeper 提供</td><td>源笔记的三级寻址成为旧版本；客户端不再需要 Root 表</td></tr>
+          <tr><td>2.3</td><td>MasterRegistry 可选</td><td>客户端可以通过 master RPC 取连接元数据</td></tr>
+          <tr><td>2.5</td><td>RpcConnectionRegistry 可选</td><td>引导节点可以配置为任意集群节点，不再只限 master</td></tr>
+          <tr><td>2026-08</td><td>HBase 3.0.0 发布</td><td>RpcConnectionRegistry 成为默认；master 对连接 / 元数据刷新的可用性要求提高</td></tr>
+          <tr><td>2026-10</td><td>2.6.7 维护版本</td><td>2.x 仍在使用；其中大量集群仍走 ZK registry</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>HBase 与 Bigtable、HDFS 的关系</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:39%"><col style="width:43%"></colgroup>
+        <thead>
+          <tr><th>系统</th><th>在 HBase 架构中的位置</th><th>它不负责什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Bigtable</td><td>HBase 的设计来源：Tablet、SSTable、MemTable、commit log 等模型</td><td>HBase 不是 Bigtable 的私有实现或代码分支；HBase 有自己的开源组件</td></tr>
+          <tr><td>HDFS</td><td>持久化 HFile、WAL 和 Region 目录，提供 block 复制</td><td>不提供 row-key 范围索引、行版本或 RegionServer RPC</td></tr>
+          <tr><td>ZooKeeper</td><td>HBase 的主节点选举、成员和协调状态</td><td>不存储用户表数据、表 schema 或 HFile</td></tr>
+          <tr><td>HBase</td><td>在 HDFS 上组织稀疏宽表、Region、MemStore / HFile 和 WAL 的系统</td><td>不是 HDFS 的替代品，也不是完整的关系数据库</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>容易混的边界</h2>
+    <ul class="plain">
+      <li><strong>HBase 不是列式 OLAP 数据库：</strong>它是按 row key 排序的宽列存储；列族分开存储不等于列存数仓的扫描模型。</li>
+      <li><strong>HBase 不提供跨行 ACID：</strong>单行 mutation 原子，多行批量操作可能部分成功；checkAndMutate 只在单行条件写范围内。</li>
+      <li><strong>HBase 核心没有原生二级索引：</strong>按非 row key 查询需要扫描、filter、Phoenix 或其他上层索引。</li>
+      <li><strong>HFile 不是 LevelDB SSTable：</strong>概念同源，文件格式不同；HBase 还保留自己的 block / bloom / 索引结构。</li>
+      <li><strong>HDFS 副本不是 HBase 复制：</strong>HDFS replication 做 block 副本；HBase replication 做跨集群 WAL 复制，面向不同的 DR / 读扩展场景。</li>
+      <li><strong>Region 不等于 RegionServer：</strong>一个 RegionServer 可以承载多个 Region；一个 Region 由某个 RegionServer 服务。</li>
+      <li><strong>ZooKeeper 不做 schema 存储：</strong>表描述符在 HDFS 的 <code>.tabledesc</code> 文件里；ZK 中存的是协调信息。</li>
+      <li><strong>HMaster 不在每个读写请求的路径：</strong>它以控制面为主；但 HBase 3.0 默认 connection registry 会影响客户端定位 meta 的方式。</li>
+      <li><strong>HMaster 不是 HDFS NameNode：</strong>一个管 Region 和表，一个管文件块；两者的 HA 要分别做。</li>
+    </ul>
+
+    <h2>源笔记逐项校正</h2>
+    <ul class="plain">
+      <li><strong>“HBase 与 HDFS 结构基本和 Bigtable 与 GFS 一样”：</strong>设计谱系成立，但不能说实现结构逐一相同；HBase 通过 HDFS 存文件，并通过自己的 WAL / MemStore / HFile 实现随机访问和版本。</li>
+      <li><strong>“ZooKeeper 存储 HBase schema”：</strong>旧版说法。当前表描述符保存在 HDFS 的 <code>.tabledesc</code> / <code>.tableinfo.*</code>，HMaster / RegionServer 缓存读取。</li>
+      <li><strong>“Root Region 永不切分，meta 表每行 1KB”：</strong>Root Region 已随 0.96 移除；meta 是普通 HBase 系统表，会被高优先级缓存，但不是“每行永久驻留内存”。</li>
+      <li><strong>“HLog 由 RegionServer 维护，坏了需要分发恢复”：</strong>当前称 WAL。一个 RegionServer 通常共用一条 WAL，承载 meta 的 RegionServer 另有专门 WAL。HMaster 协调 WAL split 和 replay。</li>
+      <li><strong>“RegionServer 上线通过 ZooKeeper 文件节点上锁”：</strong>实际是注册临时成员节点，HMaster 通过 watch 和会话超时感知；active master 的选举才是抢锁。</li>
+      <li><strong>“master 下线只冻结元数据修改，表读写不受影响”：</strong>2.x 稳态下对已有 Region 缓存的客户端基本成立，但 split / failover / DDL 会受阻；3.0 默认 RPC registry 让 master 对首次连接和元数据刷新更重要。</li>
+      <li><strong>“HFile 基本就是 LevelDB 的 SSTable”：</strong>作为排序不可变文件的类比可以，但不是同一格式，也不能直接互换。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>结论：</strong>HBase 的核心是“HDFS 上的存储 + 按 row key 分区的 Region + 每列族的 MemStore / HFile + WAL 恢复”。HMaster 和 ZooKeeper 负责协调，RegionServer 负责数据面；HBase 3.0 仍然沿用这套数据模型，但客户端的连接注册表从 ZooKeeper 主导向 RPC 引导转变。读这篇时要区分 0.96 前的旧寻址、2.x 的 ZooKeeper registry 和 3.0 的 RPC registry。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《HBase》（有道云笔记 · 开源系统内核分布式）。源笔记的 1 张架构图保存为 <code>assets/hbase/01.png</code>：ZooKeeper 集群、Client、HMaster 与 RegionServer 集群。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>HBase 官方：<a href="https://hbase.apache.org/book.html" target="_blank" rel="noopener">Apache HBase Reference Guide</a>、<a href="https://hbase.apache.org/acid-semantics.html" target="_blank" rel="noopener">ACID Semantics</a>、<a href="https://hbase.apache.org/downloads.html" target="_blank" rel="noopener">Downloads / Releases</a>、<a href="https://hbase.apache.org/2.4/devapidocs/org/apache/hadoop/hbase/util/FSTableDescriptors.html" target="_blank" rel="noopener">FSTableDescriptors</a>（表描述符位于 HDFS 的 <code>.tabledesc</code>）。</li>
+      <li>设计来源：<a href="https://www.usenix.org/legacy/event/osdi06/tech/chang/chang_html/index.html" target="_blank" rel="noopener">Bigtable: A Distributed Storage System for Structured Data</a>（OSDI 2006）。</li>
+      <li>相关页面：<a href="../distributed-fs/hdfs.html">HDFS</a>、<a href="../kv/dynamodb.html">DynamoDB</a>、<a href="../../fundamentals/problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../landscape.html">分布式存储系统总览</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

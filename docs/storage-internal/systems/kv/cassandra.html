@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cassandra：无主副本、Token 环与可调一致性 — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.tabs { gap: 0 1.15rem; }
+.fig img { max-width: 760px; }
+@media (max-width: 480px) { .doc-head h1 { font-size: 2rem; letter-spacing: 0; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>KV 与宽表</span>
+    </nav>
+    <h1>Cassandra：<span class="nw">无主副本</span>、<span class="nw">Token 环</span>与<span class="nw">可调一致性</span></h1>
+    <p class="lede">Cassandra 把 Dynamo 的去中心化复制和 Bigtable 风格的宽表模型放在一起。它没有 master，任意节点都能充当这次请求的 coordinator。partition key 经 partitioner 映射到 Token 环，再按 RF 选择副本。每个节点只保存 Token 映射和成员状态，客户端或 coordinator 在本地计算路由。数据冲突用 per-cell 时间戳 LWW 解决。源笔记只留下一个问题：为什么每个节点都知道路由，集群状态真的是一致的吗？本页从这个入口重建 Cassandra，并在最后把它和 2007 Dynamo、今天的 DynamoDB 分开对照。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEB775ef2c1f17d02bbb6970fc1118e3740/" target="_blank" rel="noopener"><span class="ref-title">Cassandra</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB774fa4d68d6078742e606b4d29c79a3e/" target="_blank" rel="noopener"><span class="ref-title">分布式存储系统的详细比较</span><span class="ref-meta">图源 · 通用理论及思考</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Cassandra" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-storage" role="tab" aria-controls="panel-storage" aria-selected="false" tabindex="-1">数据与存储</button>
+    <button type="button" class="tab" id="tab-ring" role="tab" aria-controls="panel-ring" aria-selected="false" tabindex="-1">Token 环与路由</button>
+    <button type="button" class="tab" id="tab-repair" role="tab" aria-controls="panel-repair" aria-selected="false" tabindex="-1">读写与修复</button>
+    <button type="button" class="tab" id="tab-cluster" role="tab" aria-controls="panel-cluster" aria-selected="false" tabindex="-1">多 DC 与成员</button>
+    <button type="button" class="tab" id="tab-lwt" role="tab" aria-controls="panel-lwt" aria-selected="false" tabindex="-1">LWT 与冲突</button>
+    <button type="button" class="tab" id="tab-compare" role="tab" aria-controls="panel-compare" aria-selected="false" tabindex="-1">与 DynamoDB 对照</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">版本与边界</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>Dynamo 的分发，Bigtable 的数据模型</h2>
+    <p>Cassandra 官方文档把它描述为一种“分区宽列存储模型 + 最终一致语义”，并明确它的两条来源：一条是 Amazon Dynamo 的分布式存储与复制技术，另一条是 Google Bigtable 的数据和存储引擎模型。这个血统解释了它的两个外观：数据模型看起来像有序的宽表，集群行为却像无主的 Dynamo 复制组。</p>
+    <ul class="plain">
+      <li><strong>没有 master：</strong>所有节点对等，任意节点都可以接收客户端请求，并在这次请求里充当 coordinator。</li>
+      <li><strong>没有外部协调服务：</strong>不依赖 ZooKeeper 选主，也不依赖 HDFS 存数据；节点使用本地磁盘，通过 gossip 交换成员、Token 和 schema 版本。</li>
+      <li><strong>分片在客户端可见：</strong>节点知道 Token 环和副本分配；Token-aware 的客户端也可以缓存这些信息，直接连接合适的 coordinator。</li>
+      <li><strong>一致性按操作调：</strong>读和写分别选择 Consistency Level，决定等待多少个副本响应；副本因子 RF 决定一份数据保存几份。</li>
+      <li><strong>冲突按时间戳解决：</strong>用户数据按单元格保存 mutation timestamp，读取时取时间戳最大的值；不是 2007 Dynamo 那种向量时钟多版本合并。</li>
+    </ul>
+
+    <h2>源笔记留下的问题</h2>
+    <p>把源笔记的问题整理一下，核心是：</p>
+    <blockquote><p>每个节点都存储了 key 到 node 的路由信息，这个路由表整个集群共同维护？每个节点自己维护路由配置，根据一个特定集群状态计算出来的结果完全一样？集群中对于集群状态的理解是一致的吗？</p></blockquote>
+    <p>这段问题抓到了重点，但需要把“路由表”这个词拆开。Cassandra 并没有一张保存每条 key 属于哪个节点的全局表。每个节点保存的是 <strong>Token 到 endpoint 的映射</strong>，以及每个 keyspace 的复制策略和 snitch 信息；收到请求时，节点用 partitioner 对 partition key 求哈希，再在环上顺时针走，结合 RF 和 DC / rack 约束，现场算出副本集合。</p>
+    <ul class="plain">
+      <li><strong>为什么节点能算：</strong>分片算法是确定性的；只要 Token 映射与复制策略相同，同一 partition key 算出的副本集合就相同。</li>
+      <li><strong>节点知道什么：</strong>Token 归属、节点状态、schema 版本等集群元数据，由 gossip 传播；不是每秒钟复制一张完整的 key→node 表。</li>
+      <li><strong>状态是否一致：</strong>不保证线性一致。gossip 是最终传播的；故障检测是每个节点基于心跳的本地判断，UP / DOWN 状态甚至不会作为全局事实广播。</li>
+      <li><strong>暂时不一致会怎样：</strong>不同节点可能短暂持有不同的环视图，请求可能先按旧视图路由；客户端重试、hinted handoff、read repair 和反熵修复负责把偏差收敛。</li>
+      <li><strong>因此答案不是简单的“是”或“否”：</strong>给定同一个环视图，路由计算是确定的；但各节点的视图不是强一致复制的。</li>
+    </ul>
+    <div class="callout">
+      <p><strong>“每个节点都知道路由”是为了没有中央路由单点。</strong>任何节点都能当 coordinator，避免了“先查 NameServer / master，再访问数据”的固定入口。代价是元数据只能最终收敛，集群状态不存在一个所有节点同时看到、永远正确的全局快照。</p>
+    </div>
+
+    <h2>两套血缘，不要合成一个“Dynamo”</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:38%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>来源</th><th>被 Cassandra 继承的部分</th><th>不能直接等同的地方</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Dynamo（2007）</td><td>无主、consistent hashing、quorum、副本修复、gossip</td><td>Dynamo 用 vector clock 保留并发版本；Cassandra 用 per-cell timestamp LWW，不返回兄弟版本</td></tr>
+          <tr><td>Bigtable</td><td>按主键组织的宽表、分区、排序、SSTable / LSM 存储</td><td>Cassandra 使用 CQL 的 partition key + clustering columns；不是 Bigtable 的 Tablet / SSTable 实现</td></tr>
+          <tr><td>Cassandra 自己的演化</td><td>LWT / Paxos、可调 CL、多 DC replication strategy、LWW 冲突规则</td><td>这些不能从“Dynamo + Bigtable”直接推导出来</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>所以，把 Cassandra 叫作“Dynamo 的开源实现”不准确。它更像一个把 Dynamo 式分发和 Bigtable 式数据模型组合起来、再演化出自己一致性语义的系统。下一节先看数据模型，再看 Token 环，最后看 LWT 和与 DynamoDB 的差别。</p>
+
+    <h2>本页怎么读</h2>
+    <ol>
+      <li><strong>数据与存储：</strong>keyspace、partition key、clustering columns、commit log、memtable 和 SSTable。</li>
+      <li><strong>Token 环与路由：</strong>为什么每个节点能算路由，以及集群状态为什么不满足强一致。</li>
+      <li><strong>读写与修复：</strong>coordinator、CL、hinted handoff、read repair 和 Merkle tree anti-entropy。</li>
+      <li><strong>多 DC 与成员：</strong>NetworkTopologyStrategy、snitch、gossip、Phi Accrual 和 seed。</li>
+      <li><strong>LWT 与冲突：</strong>per-cell timestamp LWW 与单分区 Paxos 条件写。</li>
+      <li><strong>与 DynamoDB 对照：</strong>把 Cassandra、2007 Dynamo、当前 DynamoDB 放在同一张表里。</li>
+      <li><strong>版本与边界：</strong>当前版本、源笔记的误区和常见混用。</li>
+    </ol>
+  </section>
+
+  <section class="panel" id="panel-storage" role="tabpanel" aria-labelledby="tab-storage" tabindex="0" hidden>
+    <h2>partition key 决定节点，clustering column 决定顺序</h2>
+    <p>用 CQL 看 Cassandra，表不是“没有 schema 的 KV”，而是由 keyspace、table、partition key 和 clustering columns 组织。partition key 被 partitioner 哈希，决定这个分区由哪些节点持有；clustering columns 决定同一个分区内部的行顺序，也是范围查询的排序键。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:23%"><col style="width:36%"><col style="width:41%"></colgroup>
+        <thead>
+          <tr><th>CQL 概念</th><th>作用</th><th>例子</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Keyspace</td><td>一组表及其复制策略；跨 DC 的副本数在 keyspace 级别配置</td><td><code>app</code></td></tr>
+          <tr><td>Table</td><td>有 CQL schema 的表；行由主键唯一标识</td><td><code>events_by_user</code></td></tr>
+          <tr><td>Partition key</td><td>被哈希后决定 Token / 副本集合；查询应带上它</td><td><code>user_id</code></td></tr>
+          <tr><td>Clustering columns</td><td>同一分区内的排序键，可做范围查询</td><td><code>ts</code>、<code>event_id</code></td></tr>
+          <tr><td>Primary key</td><td>partition key + clustering columns</td><td><code>PRIMARY KEY (user_id, ts, event_id)</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>在这个例子里，<code>user_id</code> 是 partition key；<code>ts</code>、<code>event_id</code> 是 clustering columns。用户可以查询某个 <code>user_id</code> 下的一段时间范围，但不应期望按任意非主键列做全局查询。CQL 没有关系数据库的 join，也没有跨分区事务；常见做法是反规范化，把需要一起读的数据放进同一个 partition，或为新的查询模式另建表。</p>
+    <ul class="plain">
+      <li><strong>分区是并行单位：</strong>不同 partition 可以分散到不同节点；一个 partition 的所有行在副本上按 clustering columns 排序。</li>
+      <li><strong>查询要带 partition key：</strong>不带 partition key 的查询会变成全集群扫描或需要二级索引，不能当作默认能力。</li>
+      <li><strong>大分区是热点：</strong>一个 partition 过大，会把读写、修复和 compaction 压到同一组副本上；需要按业务访问模式设计 partition key。</li>
+      <li><strong>schema 由 CQL 管理：</strong>表列需要显式定义；它不像 HBase 那样用动态 qualifier 表达开放列族。</li>
+      <li><strong>没有原生 join / 跨分区事务：</strong>多表一致性通常靠同一 partition 的数据布局、反规范化或应用逻辑解决。</li>
+    </ul>
+
+    <h2>LSM：commit log → memtable → SSTable</h2>
+    <figure class="fig">
+      <a href="../../assets/cassandra/01.png" target="_blank" rel="noopener"><img src="../../assets/cassandra/01.png" alt="LSM 写入路径：写数据同时进入内存中的 memtable 和磁盘上的 commit log，memtable flush 成 SSTable。" loading="lazy"></a>
+      <figcaption>复用自 landscape 的 Cassandra / LSM 配图：写入先进入 memtable 和 commit log；memtable 刷成 SSTable，之后由 compaction 合并。这是 Cassandra 的 LSM 存储模型，不是 LevelDB 的 SSTable 格式。</figcaption>
+    </figure>
+    <p>Cassandra 的节点用本地磁盘保存数据，存储引擎是 LSM 风格。写入先追加到 commit log，再更新内存中的 memtable；memtable 达到阈值后 flush 成不可变的 SSTable。读取要合并 memtable 和可能存在的多个 SSTable，因此写快、读可能更贵；Bloom filter、partition index 和 compaction 用来控制读放大与写入放大。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:40%"><col style="width:38%"></colgroup>
+        <thead>
+          <tr><th>结构</th><th>作用</th><th>边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Commit log</td><td>节点本地的追加日志；在 memtable flush 前保证崩溃恢复</td><td>commitlog 在节点上共享给多张表；同步策略影响写确认的持久性</td></tr>
+          <tr><td>Memtable</td><td>内存中的有序写入缓冲，通常每张表有一个活跃 memtable</td><td>节点重启后内容丢失，需要从 commit log 重放</td></tr>
+          <tr><td>SSTable</td><td>不可变的磁盘文件，按 Token 顺序组织，分区内按 clustering columns 排序</td><td>一旦写入不再修改；更新和删除通过新数据与 tombstone 表达</td></tr>
+          <tr><td>Bloom filter</td><td>在读取时快速排除不含目标 partition key 的 SSTable</td><td>是过滤辅助，不是索引查询或一致性保证</td></tr>
+          <tr><td>Compaction</td><td>合并多个 SSTable，合并更新、tombstone 和过期数据</td><td>后台 I/O 和写放大的主要来源</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul class="plain">
+      <li><strong>数据在本地磁盘：</strong>Cassandra 自己做复制，不需要 HDFS；HDFS 不是它的下层文件系统。</li>
+      <li><strong>不是 LevelDB：</strong>两者都采用 LSM 和 SSTable 的思想，但 Cassandra 的存储格式、compaction 和索引实现是独立的。</li>
+      <li><strong>Compaction 策略：</strong>常见策略包括 SizeTiered（STCS）、Leveled（LCS）、TimeWindow（TWCS）和 Unified（UCS）；不同策略在写放大、读延迟和空间回收之间取舍。</li>
+      <li><strong>durability：</strong><code>commitlog_sync</code> 可在 batch 与 periodic 之间选择；periodic 可能在一段时间内只落 OS 缓存，节点或机器故障时丢失窗口更大。</li>
+      <li><strong>tombstone：</strong>删除先写带时间戳的删除标记；真正的空间回收要等 compaction，且要留出 <code>gc_grace_seconds</code> 的修复窗口。</li>
+    </ul>
+    <div class="note">
+      <p><strong>“SSTable 排序”不等于“全表按 row key 排序”。</strong>Cassandra 的 SSTable 先按 Token（partition key 的哈希）组织，再在一个 partition 内按 clustering columns 排列。不同的 partition 之间没有全局 row-key 顺序，这正是范围查询必须带 partition key 的原因。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-ring" role="tabpanel" aria-labelledby="tab-ring" tabindex="0" hidden>
+    <h2>Token 环：从 partition key 到副本集合</h2>
+    <p>Cassandra 默认使用 Murmur3Partitioner，把 partition key 哈希成 Token。集群节点各自拥有一个或多个 Token；Token 环上的连续区间归某个节点负责。对一个 key，先算 Token，再从该位置沿环顺时针走，找到第一个负责该区间的副本；继续走，直到在不同 DC / rack 上收集到复制策略要求的 RF 个副本。</p>
+    <figure class="fig">
+      <a href="../../assets/cassandra/02.png" target="_blank" rel="noopener"><img src="../../assets/cassandra/02.png" alt="Cassandra Token 环写请求：客户端连接节点 10，节点 10 作为 coordinator 将写转发给副本 1、2、7。" loading="lazy"></a>
+      <figcaption>复用自 landscape 的 Cassandra 图：客户端连接节点 10，节点 10 作为 coordinator 将请求转发给副本 1、2、7。coordinator 不一定是数据副本；它负责按 Token 环计算副本并汇总应答。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>Partitioner：</strong>决定 key 到 Token 的哈希；Murmur3Partitioner 是当前默认，另有其他可插拔实现。</li>
+      <li><strong>Token Map：</strong>记录“哪个 Token 归哪个节点”，不是“每条 key 归哪个节点”；每个节点根据它和复制策略现场计算。</li>
+      <li><strong>Vnode：</strong>一个物理节点占多个 Token 位置，使数据分布更均匀，节点加入 / 离开时迁移范围更小。Token 过多会增加每个节点的环邻居数量。</li>
+      <li><strong>Replica：</strong>默认每个 partition 保存 RF 份；NetworkTopologyStrategy 按 DC / rack 选择副本，尽量让副本跨故障域。</li>
+      <li><strong>Snitch：</strong>告诉 Cassandra 节点属于哪个 DC、rack；副本放置和请求路由都依赖它。</li>
+      <li><strong>Coordinator：</strong>处理这次请求的节点；它可以是任意节点，不要求自己持有该 partition 的副本。</li>
+    </ul>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:39%"><col style="width:39%"></colgroup>
+        <thead>
+          <tr><th>概念</th><th>它回答的问题</th><th>不是</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Partitioner</td><td>key 的哈希值是多少</td><td>不是副本分配策略</td></tr>
+          <tr><td>Token Map</td><td>Token 区间由哪个节点负责</td><td>不是每条 key 的映射表</td></tr>
+          <tr><td>Replication Strategy</td><td>在 DC / rack 之间复制几份、选哪些节点</td><td>不是 client 的一致性级别</td></tr>
+          <tr><td>Snitch</td><td>节点属于哪个 DC / rack</td><td>不是失败检测器本体</td></tr>
+          <tr><td>Consistency Level</td><td>这次请求等待多少个副本响应</td><td>不是副本因子 RF</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>每个节点为什么能算路由</h2>
+    <p>每个节点从 gossip 获得 Token 归属、节点状态和 schema 版本，再结合本地保存的 keyspace replication strategy，计算目标 partition 的副本集合。这个计算不需要远程查询 NameServer，也不需要访问一个中心路由表。客户端若配置为 Token-aware，也可以从集群元数据中得到 Token Map，直接选择目标副本作为 coordinator，减少一次转发。</p>
+    <ul class="plain">
+      <li><strong>没有中心路由服务：</strong>每个节点都有路由计算所需的元数据；任意节点都可接受连接。</li>
+      <li><strong>计算结果确定：</strong>给同一份 Token Map、复制策略和 snitch，任何一个节点都会得到同一组副本。</li>
+      <li><strong>视图不保证相同：</strong>gossip 是最终传播的；节点加入、离开、Token 变更、schema 变更和网络分区都会让各节点暂时看到不同的集群状态。</li>
+      <li><strong>seed 不是 master：</strong>seed 节点只是新节点 bootstrap 时的 gossip 入口；集群运行不依赖某一个 seed 作为leader。</li>
+      <li><strong>失败检测是本地判断：</strong>每个节点用 Phi Accrual Failure Detector 根据心跳独立判断其他节点是 UP 还是 DOWN，并把结果用于自己的选路；UP / DOWN 不是通过 gossip 广播的全局事实。</li>
+    </ul>
+
+    <h2>“集群状态一致吗？”</h2>
+    <p>不一致。Cassandra 不给成员和 Token 关系提供线性一致视图；它用 gossip 达成最终一致。因此，节点 A 和节点 B 在某个瞬间可能对同一个 Token 的归属有不同看法。只要视图相同，路由算法是确定性的；但“视图相同”不是系统保证的持续状态。</p>
+    <ul class="plain">
+      <li><strong>没有共识协议：</strong>gossip 不是 Raft / Paxos；它交换的是带版本的状态，不是给成员变更提交全局顺序。</li>
+      <li><strong>故障检测是局部的：</strong>节点可能因为网络抖动把对方标成 DOWN，另一些节点仍把它当作可用；这种不一致会被写入 hints / 修复流程吸收。</li>
+      <li><strong>schema 也不是强一致发布：</strong>schema 版本通过 gossip 传播；节点观察到版本不一致时会安排同步，变更需要等待 schema agreement，而不是由 master 一次性广播完成。</li>
+      <li><strong>不自动因节点 DOWN 重新分配：</strong>节点临时故障后，Cassandra 不会自动把它从 gossip 状态移除；永久离开需要 decommission 或替换操作。这样可以避免节点短暂失败就触发大规模数据迁移。</li>
+    </ul>
+    <div class="callout">
+      <p><strong>源笔记的直觉基本正确：</strong>每个节点确实有足够的路由信息，且用相同集群状态会得到相同路由；但“集群状态”是各节点本地的、最终一致的视图，并不存在一个所有节点同时共享的严格一致快照。Cassandra 接受这一点，用 gossip、重试和修复换取了没有单点路由和任意节点可协调的可用性。</p>
+    </div>
+
+    <h2>gossip 传播什么，不传播什么</h2>
+    <p>gossip 传播的是集群控制状态：节点成员与心跳、Token 元数据、schema 版本、节点状态和 internode 协议版本等。它不传播用户行数据。gossip 中的状态用 <code>(generation, version)</code> 这样的版本化逻辑时钟来丢弃旧消息；这是元数据的版本比较，不是 Cassandra 用户数据的冲突解决机制。</p>
+    <ul class="plain">
+      <li><strong>bootstrap：</strong>新节点通过 seed 或现有节点进入 gossip，随后根据 Token 分配接管区间，并通过 streaming 拉取需要的副本数据。</li>
+      <li><strong>decommission：</strong>节点永久离开时，需要迁移它负责的 Token 区间；仅进程停止不等于把节点从环中删除。</li>
+      <li><strong>网络抖动：</strong>局部视图不一致可能导致请求重试或跨 DC 转发；它不改变“数据最终按副本策略保存”的目标。</li>
+      <li><strong>schema：</strong>版本在 gossip 中传播，节点异步拉取 schema；运维侧需要确认 schema agreement 后再继续依赖新 schema。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-repair" role="tabpanel" aria-labelledby="tab-repair" tabindex="0" hidden>
+    <h2>写路径：coordinator 发给副本，CL 决定等几个</h2>
+    <p>如果客户端连接到的节点不是目标数据的副本，它仍然可以担任 coordinator：节点按 Token 环算出副本，把变更发给这些副本。Cassandra 的写操作总是发往副本集合；Consistency Level 控制的是 coordinator 等待多少个响应，而不是“只写 CL 个节点”。</p>
+    <ol>
+      <li>Coordinator 对 partition key 计算 Token，找出 RF 个副本。</li>
+      <li>把 mutation 发给这些副本；每个副本先写 commit log，再写 memtable，然后返回应答。</li>
+      <li>Coordinator 达到客户端要求的 CL 后返回；其余副本可以稍后才收到或完成。</li>
+      <li>如果某个副本不可达或超时，coordinator 可以为它保存 hint，等它恢复后重放；只有 <code>ANY</code> 写级别允许由 hint 本身满足确认。</li>
+      <li>memtable flush 成 SSTable，旧 SSTable 由 compaction 合并；删除写 tombstone。</li>
+    </ol>
+    <ul class="plain">
+      <li><strong>写不需要先读旧值：</strong>Cassandra 是 append / LSM 风格，普通写入不需要像关系数据库那样先定位并更新旧行。</li>
+      <li><strong>写不意味着所有副本已完成：</strong>返回成功只说明 CL 个响应；hinted handoff 和修复补上其余副本。</li>
+      <li><strong>没有回滚：</strong>副本之间的冲突由时间戳 LWW 和修复解决，不是写事务回滚。</li>
+      <li><strong>durability 取决于 commitlog 同步：</strong>batch 模式等待 commit log fsync，periodic 模式允许写先返回、之后周期同步。</li>
+    </ul>
+
+    <h2>读路径：coordinator 合并副本，再做读修复</h2>
+    <p>读请求同样进入一个 coordinator。Coordinator 按读 CL 向足够的副本请求，比较各副本返回的单元格时间戳，返回更新的值；在常规路径上，它不会返回 2007 Dynamo 那种多个并发版本让应用合并，而是按每个 cell 的 timestamp 选赢家。</p>
+    <figure class="fig">
+      <a href="../../assets/cassandra/03.png" target="_blank" rel="noopener"><img src="../../assets/cassandra/03.png" alt="Cassandra 读请求与读修复：coordinator 读取副本 1 和 7，并从副本 2 读到旧值，回写修复副本 2。" loading="lazy"></a>
+      <figcaption>复用自 landscape 的 Cassandra 读修复图：coordinator 读取多个副本，比较版本；副本 2 较旧时用较新的值回写。读修复是机会性的，不是“读一次就保证所有副本已修好”。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>按 cell 合并：</strong>同一个 row 的不同列可以来自不同时间戳，读取时需要逐列确定最新值；不能把整行当成一个原子版本号。</li>
+      <li><strong>读修复：</strong>当 coordinator 发现 digest / 版本不一致时，将较新值回写给落后副本；它可以是阻塞式或后台式，取决于 read repair 设置。</li>
+      <li><strong>低 CL 的读可能看不到其他副本：</strong>CL=ONE 时通常只等一个副本，读修复也未必能发现其他副本的落后状态。</li>
+      <li><strong>hinted handoff 是临时补写：</strong>它覆盖副本短暂不可达的窗口，不是永久的副本策略。</li>
+    </ul>
+
+    <h2>一致性级别与 quorum 的边界</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:41%"><col style="width:41%"></colgroup>
+        <thead>
+          <tr><th>一致性级别</th><th>等待什么</th><th>用途 / 代价</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>ONE / LOCAL_ONE</td><td>一个副本响应；LOCAL_ONE 只在本 DC</td><td>低延迟、高可用；读可能落后，写仍会发给所有副本但只等一个</td></tr>
+          <tr><td>QUORUM</td><td>所有副本中的多数（n/2 + 1）</td><td>单 DC 常用；多 DC 时计数跨 DC</td></tr>
+          <tr><td>LOCAL_QUORUM</td><td>coordinator 所在 DC 的副本多数</td><td>多 DC 常用；避免跨地域 RTT，只保证本地 DC 视图</td></tr>
+          <tr><td>EACH_QUORUM</td><td>每个 DC 的副本都达到多数</td><td>更强但更慢；某个 DC 不可用会显著降低可用性</td></tr>
+          <tr><td>ALL</td><td>所有副本响应</td><td>最强等待；任一副本故障就可能失败</td></tr>
+          <tr><td>ANY</td><td>至少一个副本响应，或 coordinator 存下 hint；只用于写</td><td>最高写可用性，但确认可能来自稍后重放的 hint</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>用 RF = 3、读 QUORUM、写 QUORUM 时，读写各遇到 2 个副本，集合必然相交；这就是常说的 <code>W + R &gt; RF</code>。但这只说明“读到的副本集合与写入确认的集合相交”，不能消除时钟偏差、并发写入的 LWW 丢更新、hint 尚未重放或读修复未完成等边界。</p>
+    <div class="note">
+      <p><strong>quorum 不是线性一致。</strong>Cassandra 的可调一致性是可用性与延迟的旋钮；需要单分区条件写的线性化时用 LWT，但 LWT 也不是覆盖整个集群任意操作的线性一致事务。</p>
+    </div>
+
+    <h2>三种修复的分工</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:38%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>机制</th><th>什么时候用</th><th>边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Hinted handoff</td><td>副本短暂不可达，coordinator 为它保存 hint</td><td>best-effort；超过保留窗口或 coordinator 丢失时，需要 repair</td></tr>
+          <tr><td>Read repair</td><td>读取时发现多个副本的 digest / 版本不一致</td><td>只修复被读到的数据；低 CL 读可能根本不比较多个副本</td></tr>
+          <tr><td>Anti-entropy repair</td><td>定期运行 <code>nodetool repair</code>，比较副本并补齐差异</td><td>成本高；有全量、增量和子范围等模式，不能替代实时请求的一致性</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>反熵修复用 Merkle tree / 分区哈希比较副本，定位不一致的 Token range，再同步差异。它是 Cassandra 最终收敛的兜底，不是每次写入后立即执行。删除操作尤其需要 repair：tombstone 会在 <code>gc_grace_seconds</code> 后被清理，如果某个副本超过这个窗口仍未收到 tombstone，之后 repair 可能把旧数据带回来，形成“删除复活”。</p>
+  </section>
+
+  <section class="panel" id="panel-cluster" role="tabpanel" aria-labelledby="tab-cluster" tabindex="0" hidden>
+    <h2>多数据中心：副本因子按 DC 声明</h2>
+    <p>Cassandra 从设计上支持多 DC。Keyspace 的 replication strategy 决定每个 DC 放几份副本；生产集群通常使用 NetworkTopologyStrategy，并给每个 DC 指定 RF。Snitch 告诉节点自己在哪个 DC / rack，使副本能跨 rack 选择，DC 内尽量容错整个机架。</p>
+    <figure class="fig">
+      <a href="../../assets/cassandra/04.png" target="_blank" rel="noopener"><img src="../../assets/cassandra/04.png" alt="Cassandra 多数据中心架构：两个数据中心各由多个 Cassandra rack 组成，客户端连接本地数据中心，数据中心之间复制数据。" loading="lazy"></a>
+      <figcaption>复用自 landscape 的 Cassandra 多数据中心图：每个 DC 内有多个 rack，客户端通常连接本地 DC，数据按 replication strategy 在 DC 间复制。LOCAL_QUORUM 只等本地 DC，不能把“本地成功”理解成跨 DC 强一致。</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:23%"><col style="width:37%"><col style="width:40%"></colgroup>
+        <thead>
+          <tr><th>配置</th><th>作用</th><th>边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>SimpleStrategy</td><td>按环上的下一个节点放副本</td><td>不感知 DC / rack，生产多 DC 不适用</td></tr>
+          <tr><td>NetworkTopologyStrategy</td><td>每个 DC 单独指定 RF，跨 rack 选择副本</td><td>依赖 snitch 和拓扑信息正确；DC 故障影响由 RF 与 CL 决定</td></tr>
+          <tr><td>LOCAL_QUORUM / LOCAL_ONE</td><td>只在 coordinator 所在 DC 等副本</td><td>跨 DC 只保证最终传播；不能防止远端 DC 旧数据</td></tr>
+          <tr><td>EACH_QUORUM</td><td>每个 DC 都达到多数</td><td>跨 DC 可用性要求高；一个 DC 不可用就可能失败</td></tr>
+          <tr><td>LOCAL_SERIAL</td><td>LWT 在本地 DC 的 Paxos 副本组内执行</td><td>不把跨 DC 条件写变成一个全局事务</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>对于多 DC 客户端，可以选本地 coordinator、用 LOCAL_QUORUM 获取本地一致性，再让远端 DC 通过复制、hint 和 repair 追平。这样把跨地域 RTT 从每次写的关键路径上移开，代价是远端读未必立刻看到最新值。Cassandra 没有“全局线性一致”的多 DC 事务；LWT 也只作用于单个分区，LOCAL_SERIAL 只约束本地 DC 内的 Paxos 执行。</p>
+
+    <h2>gossip、seed 与 Phi Accrual</h2>
+    <ul class="plain">
+      <li><strong>gossip 周期：</strong>每个节点周期性选择随机节点交换端点状态；必要时还与 seed 或不可达节点 gossip。</li>
+      <li><strong>seed：</strong>提供 bootstrap 入口；新节点需要能联系到至少一个 seed。seed 可以被任何节点担任，不是 master。</li>
+      <li><strong>状态版本：</strong>gossip 用 <code>(generation, version)</code> 这类逻辑时钟合并端点状态，忽略旧消息。</li>
+      <li><strong>失败检测：</strong>每个节点运行 Phi Accrual Failure Detector，根据心跳随时间偏移判断 UP / DOWN；判断是本地、概率式的。</li>
+      <li><strong>故障与重平衡：</strong>节点 DOWN 不等于永久离开；Cassandra 不会因为短期故障自动移除它并重排数据，永久移除需要 decommission / replace。</li>
+      <li><strong>元数据最终一致：</strong>Token、schema、节点状态都通过 gossip 收敛；没有集中式成员表或强一致成员提交。</li>
+    </ul>
+    <div class="callout">
+      <p><strong>“每个节点都知道路由”要拆成两层：</strong>Token Map 和复制策略决定“按当前环视图应该去哪”，gossip 决定“当前环视图大概是什么”。前者是确定性的，后者不是线性一致的；因此 Cassandra 的可用性来自“允许暂时不一致”，而不是“各节点永远看到同一个集群状态”。</p>
+    </div>
+
+    <h2>节点加入、离开与 schema agreement</h2>
+    <p>节点加入时，它获得 Token 并从其他副本 streaming 数据；Token 变化会改变区间所有权。节点永久离开时，运维需要 decommission，让它的区间迁移到仍存活的副本。这个过程不是瞬时切换，期间会有数据流、修复活动和客户端缓存更新；客户端需要处理节点错误并重新发现拓扑。</p>
+    <ul class="plain">
+      <li><strong>bootstrap：</strong>新节点加入 gossip，获取 Token，接收它负责的区间数据；完成后才承担正常的读写。</li>
+      <li><strong>decommission：</strong>永久移出一个节点并迁移 Token 区间；与“进程挂了”不是同一回事。</li>
+      <li><strong>schema 变更：</strong>各节点通过 gossip 观察 schema 版本并异步同步；运维通常等待 schema agreement 后再依赖新表结构。</li>
+      <li><strong>网络分区：</strong>不同节点可能对成员和 Token 有不同视图；LOCAL_QUORUM 能在本地 DC 继续服务，但不能消除跨 DC 的暂时不一致。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-lwt" role="tabpanel" aria-labelledby="tab-lwt" tabindex="0" hidden>
+    <h2>普通数据：per-cell timestamp LWW</h2>
+    <p>Cassandra 的用户数据不是靠 vector clock 合并的。每个 mutation 带一个 timestamp：客户端提供，或者未提供时由 coordinator 用本机时钟生成。每个单元格分别比较 timestamp，较大者获胜；更新同一行的不同列可以各自成立，删除也以 tombstone 的时间戳参与这一规则。</p>
+    <ul class="plain">
+      <li><strong>不是行级版本：</strong>同一个 row 的 <code>a</code> 和 <code>b</code> 可能一个来自早写、一个来自晚写；读到的 row 是逐 cell 合并后的结果。</li>
+      <li><strong>不保留并发分支：</strong>如果两个写的时间戳不同，较旧的值被 LWW 丢弃；读路径不会返回两个并发版本让应用合并。</li>
+      <li><strong>依赖时钟：</strong>CQL 客户端可以显式指定 <code>USING TIMESTAMP</code>；不指定时依赖 coordinator 时钟。NTP / 时钟同步是正确性的前提，时钟偏移可能让“先发生”的写输给“时间戳更大”的写。</li>
+      <li><strong>不自由使用手工时间戳：</strong>手写 timestamp 若来自不一致的业务时钟，会破坏 LWW 的直觉；没有 NTP 或有多个时间源时风险更大。</li>
+      <li><strong>集合类型：</strong>map / set 等集合使用按元素的冲突解决机制；这与“每个普通单元格一个 LWW timestamp”的规则不同，不能把整个 Cassandra 简单称为 LWW 数据库。</li>
+    </ul>
+    <div class="note">
+      <p><strong>gossip 的 vector clock 不是数据的 vector clock。</strong>gossip 用 <code>(generation, version)</code> 之类的版本信息合并端点状态；用户数据用的是每列 timestamp 的 LWW。Dynamo 2007 才用数据级 vector clock 检测并发版本。</p>
+    </div>
+
+    <h2>LWT：用 Paxos 做单分区条件写</h2>
+    <p>需要“先读再写”的原子性时，可以使用 Lightweight Transaction：CQL 的 <code>IF NOT EXISTS</code>、<code>IF column = ...</code> 等条件写。Cassandra 用一个 Paxos 变体在目标 partition 的副本组上达成一致，返回这个条件写是否被应用。</p>
+    <ul class="plain">
+      <li><strong>一致性级别：</strong><code>SERIAL</code> 或 <code>LOCAL_SERIAL</code>，分别对应跨 DC 和本地 DC 的 Paxos 副本组。</li>
+      <li><strong>范围：</strong>只作用于单个 partition；不能把多个 partition 的条件写组合成一个全局事务。</li>
+      <li><strong>开销：</strong>Paxos 需要多轮 prepare / propose，延迟和争用都比普通写高；只应在需要 CAS / 唯一性约束时使用。</li>
+      <li><strong>不是普通读写的一致性开关：</strong>LWT 只让被 CAS 保护的操作获得顺序；它不会让 Cassandra 的所有读或所有多行操作变成线性一致。</li>
+      <li><strong>错误处理：</strong>客户端应检查返回的 <code>[applied]</code> 结果，并在冲突 / 超时时重试自己的业务逻辑。</li>
+    </ul>
+
+    <h2>批量、LWT 与“事务”的边界</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:30%"><col style="width:35%"><col style="width:35%"></colgroup>
+        <thead>
+          <tr><th>操作</th><th>Cassandra 提供的</th><th>不是</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>普通单分区写</td><td>per-cell LWW；同分区副本最终收敛</td><td>不是跨副本的线性一致事务</td></tr>
+          <tr><td>单分区 BATCH</td><td>同一分区内的更新在隔离语义下执行</td><td>不是跨分区事务</td></tr>
+          <tr><td>跨分区 BATCH</td><td>默认 logged，可保证最终完成</td><td>不提供跨分区的隔离 / 通用 ACID</td></tr>
+          <tr><td>LWT（IF 条件）</td><td>单分区条件写的 Paxos 顺序</td><td>不是多分区事务，也不是普通写的默认一致性</td></tr>
+          <tr><td>多行 / 多分区修改</td><td>应用层去做幂等、补偿或另外设计</td><td>不是 Cassandra 核心的原生跨行事务</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这与关系数据库的“事务”不是同一层概念；也与当前 DynamoDB 的 ACID transactions 不同。DynamoDB 可以在一个请求里对多个 item 做原子修改（在它的 Region 和服务边界内），Cassandra 核心没有等价的跨分区事务；Cassandra 的 LWT 是为了单分区条件写，而不是为了让整个数据库支持多行事务。</p>
+  </section>
+
+  <section class="panel" id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" tabindex="0" hidden>
+    <h2>先把“Dynamo”和“DynamoDB”拆开</h2>
+    <p>上一页 DynamoDB 已经区分了两件事：2007 年的 Dynamo 论文是无主、vector clock、客户端合并的无主 KV；当前的 Amazon DynamoDB 是每个 partition 由 leader / Multi-Paxos 复制的托管服务。Cassandra 更接近前者，但它也不是 2007 Dynamo 的复制品；和当前 DynamoDB 相比，差别更大。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:29%"><col style="width:28%"><col style="width:29%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>Cassandra</th><th>Dynamo（2007）</th><th>DynamoDB（当前）</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>系统位置</td><td>开源的宽列存储，自己管理节点；多 DC 是原生能力</td><td>Amazon 内部的高可用 KV 服务；论文描述其设计</td><td>托管 NoSQL 服务；客户端不接触内部节点</td></tr>
+          <tr><td>分区与路由</td><td>Murmur3 / Token 环 + vnode；节点用 Token Map 现场算副本</td><td>consistent hashing + virtual node + preference list</td><td>partition key 映射到 partition；内部 metadata / request router 路由</td></tr>
+          <tr><td>写协调</td><td>任意节点当 coordinator，发给副本并等待 CL</td><td>任意节点可作为这次请求的 coordinator；N / R / W 可配置</td><td>partition leader 通过 Multi-Paxos 定序，WAL quorum 复制</td></tr>
+          <tr><td>冲突解决</td><td>每列 cell 的 timestamp LWW；不返回兄弟版本</td><td>vector clock 检测并发；读可返回多个版本，由应用合并</td><td>leader 定序；global table MREC 用 item 级 LWW，MRSC 可跨 Region 强一致</td></tr>
+          <tr><td>读路径</td><td>coordinator 按 CL 读副本，逐 cell 比较 timestamp，必要时读修复</td><td>读 R 个副本，返回无法因果排序的多个版本</td><td>strong read 走 leader；eventual read 可走副本</td></tr>
+          <tr><td>一致性</td><td>ONE / QUORUM / LOCAL_QUORUM / EACH_QUORUM / ALL 等；可调，但不自动线性一致</td><td>最终一致；没有固定收敛上界</td><td>默认最终一致；表和 LSI 可选强一致读；ACID transactions</td></tr>
+          <tr><td>故障修复</td><td>hinted handoff、read repair、nodetool repair / Merkle tree</td><td>sloppy quorum、hinted handoff、Merkle tree、gossip</td><td>内部 leader 选举、日志复制和存储修复；客户端不可见</td></tr>
+          <tr><td>元数据 / 成员</td><td>gossip；Token、schema 版本、节点状态最终传播</td><td>gossip 维护成员 / token；客户端可缓存 membership</td><td>内部 metadata service / control plane；无客户端节点列表</td></tr>
+          <tr><td>事务 / 条件写</td><td>LWT 单分区条件写；跨分区没有通用 ACID</td><td>单 key 操作；没有多 item 事务</td><td>条件写、ACID transactions、二级索引、Streams</td></tr>
+          <tr><td>跨地域</td><td>keyspace 的 replication strategy + LOCAL_QUORUM 等原生多 DC</td><td>对象可跨多个数据中心复制，论文讨论 intra / inter-datacenter 延迟</td><td>Regional 服务 + global tables：MREC 默认，MRSC 跨 Region 强一致</td></tr>
+          <tr><td>运维 / API</td><td>CQL；自建集群（也有第三方托管）</td><td>内部服务</td><td>DynamoDB API；完全托管</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Cassandra 继承了 Dynamo 什么</h2>
+    <ul class="plain">
+      <li><strong>无主：</strong>没有稳定 leader；coordinator 是这次请求的角色。</li>
+      <li><strong>一致性哈希：</strong>Token 环、vnode、副本按环上的顺序选择。</li>
+      <li><strong>quorum：</strong>用 R / W 与 RF 的相交来换取可用性；CL 是 Cassandra 的表达方式。</li>
+      <li><strong>修复：</strong>hinted handoff、read repair、Merkle tree anti-entropy。</li>
+      <li><strong>成员：</strong>gossip 传播节点状态与 Token；没有中央成员服务。</li>
+    </ul>
+
+    <h2>Cassandra 和 Dynamo 不一样的地方</h2>
+    <ul class="plain">
+      <li><strong>冲突规则：</strong>Cassandra 用 per-cell timestamp LWW，不保留 vector clock 兄弟版本；这简化了读路径，但会丢弃并发写。</li>
+      <li><strong>数据模型：</strong>Cassandra 采用 Bigtable 家族的宽表 / CQL，Dynamo 论文的 value 是不透明字节串。</li>
+      <li><strong>hint 的语义：</strong>Cassandra 的写仍然发给实际副本集合；hinted handoff 记录发给不可达副本的变更。Dynamo 的 sloppy quorum 可以把写落到偏好列表之外的健康节点，hint 可以计入写确认。二者不能直接画等号。</li>
+      <li><strong>条件写：</strong>Cassandra 引入基于 Paxos 的 LWT；Dynamo 论文没有把它当作主路径。</li>
+      <li><strong>多 DC：</strong>Cassandra 把 DC 拓扑和 replication strategy 作为核心设计；Dynamo 论文的重点不是跨 DC 的客户端一致性级别。</li>
+    </ul>
+
+    <h2>Cassandra 和当前 DynamoDB 的关键差别</h2>
+    <ul class="plain">
+      <li><strong>谁定序：</strong>DynamoDB 的每个 partition 有 leader，用 Multi-Paxos / leader lease 定序；Cassandra 没有稳定写主，靠 CL 和 LWW。</li>
+      <li><strong>强一致：</strong>DynamoDB 对表 / LSI 提供可选强一致读；Cassandra 的 CL 不是“选一个 leader 读”，而是“等几个副本”，不能直接等价为强一致。</li>
+      <li><strong>事务：</strong>DynamoDB 支持多 item ACID transactions；Cassandra 只有单分区 LWT 和有限 batch 语义。</li>
+      <li><strong>路由：</strong>DynamoDB 客户端只知道服务端点，内部 metadata / request router 选路；Cassandra 节点和 Token-aware 客户端都能算路由。</li>
+      <li><strong>冲突：</strong>DynamoDB 的 leader 定序 + 当前 global tables 的 MREC item LWW / MRSC 强一致，与 Cassandra 的 per-cell LWW 不是同一层机制。</li>
+      <li><strong>运维：</strong>DynamoDB 托管容量、故障转移和多 Region；Cassandra 的可用性同时取决于 RF、CL、snitch、gossip、hints 和 repair。</li>
+      <li><strong>跨地域：</strong>Cassandra 的多 DC 是核心能力；DynamoDB 通过 global tables 扩展，MREC 与 MRSC 的语义不同。</li>
+    </ul>
+    <div class="callout">
+      <p><strong>一句话：</strong>Cassandra 的分布式复制更接近 2007 Dynamo。它的数据模型更像 Bigtable。它的 LWW / LWT / 多 DC 配置又是自己的演化。当前 DynamoDB 则是 leader-based、托管的服务。比较时必须写明“和哪一个 DynamoDB”比，否则会把两套复制模型混在一起。</p>
+    </div>
+    <p>更细的 2007 Dynamo 论文、当前 DynamoDB 的 Multi-Paxos / Global Tables 和本页 Cassandra 的对照，见 <a href="dynamodb.html">DynamoDB</a> 页与 <a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。HBase 是另一种宽列模型：它用 HMaster / ZooKeeper / HDFS 和 Region，参见 <a href="hbase.html">HBase</a>。</p>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>当前版本</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:19%"><col style="width:32%"><col style="width:49%"></colgroup>
+        <thead>
+          <tr><th>版本</th><th>定位</th><th>与本文的关系</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Cassandra 5.0.9</td><td>当前 5.0 版本线的最新 GA</td><td>Token 环、gossip、CL、per-cell LWW、LWT 仍是核心模型</td></tr>
+          <tr><td>Cassandra 4.1.12</td><td>4.1 版本线</td><td>核心架构与 5.0 相同；具体功能和修复有差别</td></tr>
+          <tr><td>2026-08-07</td><td>Apache Cassandra 下载页的最新发布记录</td><td>本文以该时点的 5.0 / 4.1 版本为当前版本参考</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>源笔记没有指定版本，只提出“每个节点为什么知道路由、集群状态是否一致”的问题；这个问题在 Cassandra 的设计中一直存在。当前 5.0 仍然是分区宽列、无主、最终一致的模型；5.0 的一些新特性主要在上层索引和查询能力，不改变 Token 环和 quorum 复制的基本边界。</p>
+
+    <h2>源笔记逐项校正</h2>
+    <ul class="plain">
+      <li><strong>“每个节点存储了 key 到 node 的路由信息”：</strong>更准确地说，每个节点保存 Token → endpoint 的 Token Map、复制策略和 snitch 信息；收到 key 时，用 partitioner 现场计算副本集合。</li>
+      <li><strong>“每个节点独立维护路由配置，根据集群状态计算结果相同”：</strong>同一份环视图、复制策略和 snitch 下，计算结果确实相同；但各节点的环视图不保证相同。</li>
+      <li><strong>“集群对状态的理解一致”：</strong>不一致。gossip 最终传播，故障检测是本地 Phi Accrual 判断，UP / DOWN 不是全局广播状态。</li>
+      <li><strong>“hinted handoff 就像 sloppy quorum”：</strong>不能直接等同。Cassandra 的写仍然发给副本集合；hint 是发给不可达副本的延迟补写。Dynamo 的 sloppy quorum 可以让写暂存到偏好列表之外的节点并计入写 quorum。</li>
+      <li><strong>“Cassandra 和 Dynamo 一样用 vector clock”：</strong>用户数据不是。Cassandra 用 per-cell timestamp LWW；gossip 的 <code>(generation, version)</code> 版本信息只用于端点状态。</li>
+      <li><strong>“Cassandra 有跨分区事务”：</strong>核心没有通用跨分区 ACID；LWT 是单分区条件写，batch 的隔离性也按分区边界理解。</li>
+      <li><strong>“Cassandra 是 LevelDB 的封装”：</strong>不是。它是自己的 LSM 引擎，使用 commit log、memtable、SSTable、compaction 和 tombstone。</li>
+      <li><strong>“每个节点都能拼出完整路由，所以有强一致元数据”：</strong>两件事不能等同。路由算法是确定性的，元数据传播却是最终一致的。</li>
+    </ul>
+
+    <h2>容易混的边界</h2>
+    <ul class="plain">
+      <li><strong>CL 不是 RF：</strong>RF 是副本数；CL 是这次请求等待多少个副本响应。</li>
+      <li><strong>quorum 不是线性一致：</strong><code>W + R &gt; RF</code> 只保证集合相交；时钟偏移、LWW 和未完成的修复仍会带来旧值 / 丢更新。</li>
+      <li><strong>LWT 不是普通事务：</strong>它是单分区 Paxos 条件写，不提供跨分区 ACID，也不是每个普通写入都走 Paxos。</li>
+      <li><strong>seed 不是 master：</strong>seed 是 gossip 入口，可以多个；所有 seed 不可达主要影响新节点加入，不等于整个集群立刻停止。</li>
+      <li><strong>读修复不是万能修复：</strong>读修复只覆盖被读到的数据和副本；长期未读的数据要靠 nodetool repair / anti-entropy。</li>
+      <li><strong>删除会复活：</strong>tombstone 在 <code>gc_grace_seconds</code> 后被清理；如果某个副本没有及时看到 tombstone，之后 repair 可能带回旧值。</li>
+      <li><strong>Cassandra 不是关系数据库：</strong>CQL 有类似 SQL 的外观，但没有 join、没有多分区 ACID，查询应带 partition key。</li>
+      <li><strong>Cassandra 没有 HDFS / ZooKeeper 依赖：</strong>节点用本地磁盘，复制由 Cassandra 自己做；不像 HBase 那样依赖 HDFS、HMaster 和 ZooKeeper。</li>
+      <li><strong>Cassandra 不是当前 DynamoDB：</strong>一个无主、可调 CL、per-cell LWW；一个 leader-based Multi-Paxos、托管服务、强一致读可选。</li>
+    </ul>
+
+    <h2>适用边界</h2>
+    <ul class="plain">
+      <li><strong>适合：</strong>写入量大、跨 DC、可以接受最终一致或按 CL 调节、查询模式以 partition key 为主、需要无主高可用的宽表场景。</li>
+      <li><strong>不适合：</strong>需要跨分区 ACID、复杂 join、任意字段查询、低延迟强一致多行操作的业务；这些要用关系库、NewSQL、当前 DynamoDB 事务或上层系统补。</li>
+      <li><strong>设计重点：</strong>partition key 和 clustering columns 的设计决定查询能力、热点、分区大小和修复成本；查询模式应先于 schema。</li>
+      <li><strong>运维重点：</strong>snitch / 拓扑、RF / CL、commitlog 同步、compaction、hints、repair 和 tombstone 保留窗口必须一起看。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>结论：</strong>Cassandra 的核心不是“有一个隐藏的 master”，而是“任意节点按 Token 环计算副本、用 CL 等待确认、用 gossip 收敛视图、用 LWW 处理冲突、用 hints / read repair / anti-entropy 收敛副本”。源笔记对“每个节点有路由信息”的直觉是对的，但把路由说成 key→node 表、把集群状态说成一致，都不准确。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：源笔记《Cassandra》（有道云笔记 · 开源系统内核分布式）只有“节点为什么都知道路由、集群状态是否一致”的问题，没有配图。本页 4 张插图复用自已迁移的《分布式存储系统的详细比较》中的 Cassandra / LSM 图，按正文顺序保存为 <code>assets/cassandra/01.png</code>–<code>04.png</code>：01 是 LSM 写入路径，02 是 Token 环与 coordinator 写，03 是读修复，04 是多数据中心拓扑。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>Cassandra 官方：<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/overview.html" target="_blank" rel="noopener">Architecture Overview</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html" target="_blank" rel="noopener">Dynamo / Token Ring / Gossip</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/storage-engine.html" target="_blank" rel="noopener">Storage Engine</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Guarantees</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html" target="_blank" rel="noopener">CQL DML / BATCH</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/hints.html" target="_blank" rel="noopener">Hinted Handoff</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/read_repair.html" target="_blank" rel="noopener">Read Repair</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/repair.html" target="_blank" rel="noopener">Repair</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/tombstones.html" target="_blank" rel="noopener">Tombstones</a>、<a href="https://cassandra.apache.org/_/download.html" target="_blank" rel="noopener">Downloads</a>。</li>
+      <li>原始论文：<a href="https://www.cs.cornell.edu/projects/ladis2009/papers/lakshman-ladis2009.pdf" target="_blank" rel="noopener">Cassandra: A Decentralized Structured Storage System</a>（LADIS 2009）。</li>
+      <li>对照：<a href="dynamodb.html">DynamoDB（2007 Dynamo 与当前 DynamoDB）</a>、<a href="../landscape.html#cassandra">分布式存储系统总览 · DDB / Cassandra</a>、<a href="hbase.html">HBase</a>。</li>
+      <li>背景：<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

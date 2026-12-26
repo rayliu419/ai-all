@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RocketMQ 与 Kafka：消息队列与分布式日志 — 存储内核</title>
+<link rel="stylesheet" href="../../fundamentals/style.css?v=20261223">
+<link rel="stylesheet" href="../../vendor/prism/prism.css">
+<style>
+.doc-head h1 { text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+.tabs { gap: 0 1.15rem; }
+.fig img { max-width: 780px; }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .9rem 1rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; }
+@media (max-width: 480px){ .doc-head h1 { font-size: 2rem; letter-spacing: 0; } }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../../overview.html#systems">第 3 层 · 系统案例</a><span class="sep">/</span>
+      <span>日志与消息</span>
+    </nav>
+    <h1><span class="nw">RocketMQ 与 Kafka：</span> <span class="nw">消息队列与分布式日志</span></h1>
+    <p class="lede">两篇源笔记看起来都在讲“消息队列”，但落点不同：名为《分布式SQS》的笔记正文其实是 RocketMQ 的架构与存储，另一篇 Kafka 笔记则从可重放日志讲到 CDC、派生数据与 Database Unbundling。本页把两条主线放在一起。RocketMQ 侧看 NameServer、CommitLog、消费位点、主从复制与刷盘；Kafka 侧看 partition、ISR、consumer group、offset 与日志观。最后回答两篇源笔记中留下的问题，并说明它们和 AWS SQS 的区别。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEBb7e27f6fc931b6cc87bfd6aa327e5197/" target="_blank" rel="noopener"><span class="ref-title">分布式SQS</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB7bf51f039ceafd282284b81ae0557c7f/note/WEB3437556dcb688da358c62f1ef7799f05/" target="_blank" rel="noopener"><span class="ref-title">Kafka</span><span class="ref-meta">有道云笔记 · 开源系统内核分布式</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="RocketMQ 与 Kafka" data-hash>
+    <button type="button" class="tab" id="tab-overview" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0">概览</button>
+    <button type="button" class="tab" id="tab-routing" role="tab" aria-controls="panel-routing" aria-selected="false" tabindex="-1">RocketMQ 路由</button>
+    <button type="button" class="tab" id="tab-store" role="tab" aria-controls="panel-store" aria-selected="false" tabindex="-1">RocketMQ 存储</button>
+    <button type="button" class="tab" id="tab-consume" role="tab" aria-controls="panel-consume" aria-selected="false" tabindex="-1">RocketMQ 消费</button>
+    <button type="button" class="tab" id="tab-replication" role="tab" aria-controls="panel-replication" aria-selected="false" tabindex="-1">RocketMQ 复制</button>
+    <button type="button" class="tab" id="tab-kafka" role="tab" aria-controls="panel-kafka" aria-selected="false" tabindex="-1">Kafka 日志</button>
+    <button type="button" class="tab" id="tab-log-view" role="tab" aria-controls="panel-log-view" aria-selected="false" tabindex="-1">日志观与 CDC</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">对照与边界</button>
+  </div>
+
+  <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+    <h2>先校正来源：SQS 笔记讲的是 RocketMQ</h2>
+    <p>《分布式SQS》这个标题容易让人以为它在讲 AWS SQS。正文讨论的是 RocketMQ：NameServer 集群、Broker 上的 CommitLog、MessageQueue、consumer group、消费 offset，以及 master / slave 的同步与刷盘。AWS SQS 是另一项托管队列服务，它的 visibility timeout、标准队列 / FIFO 队列和无 offset 重放模型都不在这篇笔记里；本页在最后的「对照与边界」中单独说明。</p>
+    <div class="callout">
+      <p><strong>合并的边界：</strong>两篇可以放在一页，但不能把它们写成同一个系统。RocketMQ 更接近“消息队列”，Kafka 更接近“可重放日志”。真正值得比较的，就是这两种抽象在路由、存储、消费确认、保留和重放上的不同选择。</p>
+    </div>
+    <p>称它们都为消息中间件没有问题，但“消息中间件”只描述产品类别。队列把消息交给一个工作单元，工作单元确认后，消息可以消失；日志把消息按位置保存下来，消费者用 offset 标记自己读到哪里，消息是否删除由保留策略决定。这个区别会影响一个系统能否重放历史、能否支持多个独立消费者，也影响消费失败和扩容时的语义。</p>
+
+    <h2>同一组问题，两条路线</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:17%"><col style="width:41%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>问题</th><th>RocketMQ：队列式消息系统</th><th>Kafka：分区日志</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>数据切分</td><td>Topic 下有多个 MessageQueue，分散在多个 Broker 上</td><td>Topic 分成多个 partition，每个 partition 是一段有序日志</td></tr>
+          <tr><td>路由</td><td>Broker 把 Topic 路由注册到 NameServer，客户端查询并缓存</td><td>客户端从 Broker / 集群元数据取得每个 partition 的 leader</td></tr>
+          <tr><td>存储单元</td><td>Broker 的 CommitLog 存消息，ConsumeQueue / IndexFile 做索引</td><td>每个 partition 的日志按 segment 追加，segment 带 offset / time 索引</td></tr>
+          <tr><td>消费位置</td><td>consumer group 在每个 MessageQueue 上的 offset；集群模式由 Broker 保存</td><td>consumer group 在每个 partition 上的 committed offset，由 Broker 端保存</td></tr>
+          <tr><td>顺序范围</td><td>同一个 MessageQueue 内有序；不同队列之间没有全局顺序</td><td>同一个 partition 内有序；不同 partition 之间没有全局顺序</td></tr>
+          <tr><td>消息何时消失</td><td>由保留策略清理，不由某次 ACK 立即删除</td><td>由 retention / compaction 清理，不由某次 offset 提交立即删除</td></tr>
+          <tr><td>典型用法</td><td>任务分发、延迟消息、事务消息、按队列顺序处理</td><td>事件流、CDC、日志采集、多个消费者独立重放与派生数据</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>有哪些共同点</h2>
+    <ul class="plain">
+      <li><strong>都是存储系统：</strong>消息先写到 Broker / partition 日志，再交给消费者，不是一次失败就丢的 RPC 通知。</li>
+      <li><strong>都让生产与消费解耦：</strong>生产者只关心 Topic，消费者按自己的进度读取；消费速度不影响消息写入。</li>
+      <li><strong>顺序都只在分片内成立：</strong>RocketMQ 的 MessageQueue 和 Kafka 的 partition 才是顺序单位；跨分片不提供全局顺序。</li>
+      <li><strong>默认都不是“业务恰好一次”：</strong>ACK 丢失、consumer 重启、rebalance、offset 提交失败都会造成重复。结束到端到端 exactly-once 需要幂等、事务或业务去重来补。</li>
+      <li><strong>都支持多个消费者组：</strong>同一份数据可以被不同组以不同进度消费；组内的并发度受队列 / partition 数量限制。</li>
+      <li><strong>都在演化：</strong>RocketMQ 有消息回溯与拉取消费，Kafka 也在引入 share group 实现逐条确认的队列语义。队列与日志是设计中心，不是永远互斥的产品标签。</li>
+    </ul>
+
+    <h2>本页怎么读</h2>
+    <ol>
+      <li><strong>RocketMQ 路由：</strong>NameServer 存什么、Broker 如何注册、客户端如何发现路由，以及源笔记关于“NameServer 不一致 / Topic 谁分配”的问题。</li>
+      <li><strong>RocketMQ 存储：</strong>CommitLog 与 ConsumeQueue / IndexFile 的关系，消费 offset 为什么不是 IndexFile。</li>
+      <li><strong>RocketMQ 消费：</strong>生产、拉取、consumer group、rebalance、ACK 与消费进度。</li>
+      <li><strong>RocketMQ 复制：</strong>master / slave、SYNC_MASTER、SYNC_FLUSH，以及 5.x 的 Controller 模式。</li>
+      <li><strong>Kafka 日志：</strong>partition、replica、ISR、leader、consumer group 和 offset，并回答源笔记留下的副本读取与 offset 存储问题。</li>
+      <li><strong>日志观与 CDC：</strong>《Kafka》笔记真正想说的 Database Unbundling：日志作为排序、重放和派生数据的载体，以及它的边界。</li>
+      <li><strong>对照与边界：</strong>RocketMQ、Kafka 与 AWS SQS 的对照，版本演化和容易混用的前提。</li>
+    </ol>
+  </section>
+
+  <section class="panel" id="panel-routing" role="tabpanel" aria-labelledby="tab-routing" tabindex="0" hidden>
+    <h2>NameServer 是路由表，不是消息系统的大脑</h2>
+    <figure class="fig">
+      <a href="../../assets/rocketmq-kafka/01.png" target="_blank" rel="noopener"><img src="../../assets/rocketmq-kafka/01.png" alt="RocketMQ 网络架构图：上方是 NameServer 集群，中间是 Producer 集群和 Broker 集群，Broker 集群内有两组 Master / Slave，右侧是 Consumer 集群。" loading="lazy"></a>
+      <figcaption>源笔记图 2-9，RocketMQ 网络架构。读图的要点：Broker 周期向每个 NameServer 注册路由并发送心跳；Producer / Consumer 从 NameServer 查询 Topic 路由，之后直接和 Broker 收发或心跳。图中连接客户端与 NameServer 的线表示路由查询，客户端不向 NameServer 写入 Broker 路由。</figcaption>
+    </figure>
+
+    <p>RocketMQ 的元数据和数据面分成两层。NameServer 保存“某个 Topic 有哪些 MessageQueue、分布在哪些 Broker 上”的路由；Broker 才是真正持有 CommitLog、处理写入和复制的地方。Producer 和 Consumer 都需要先拿到路由，才能决定把消息发到哪个队列、从哪个 Broker 拉取。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:17%"><col style="width:41%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>角色</th><th>做什么</th><th>不做什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>NameServer</td><td>接收 Broker 的注册与心跳，维护 Topic → MessageQueue → Broker 的内存路由表，向客户端返回路由</td><td>不保存消息正文，不保存 consumer offset，不负责数据复制，也不充当强一致元数据存储</td></tr>
+          <tr><td>Broker</td><td>接收消息、写 CommitLog、维护 ConsumeQueue / IndexFile、处理拉取与 ACK、复制、刷盘</td><td>自己不决定全局 Topic 的命名和资源分配；路由变更要上报 NameServer</td></tr>
+          <tr><td>Producer</td><td>查询 Topic 路由，选择 MessageQueue，发送和重试</td><td>不直接写 NameServer；不直接访问 MySQL 之类的存储</td></tr>
+          <tr><td>Consumer</td><td>查询路由，加入 consumer group，拉取消息，提交消费进度</td><td>不从 NameServer 拉消息；消费 offset 存在 Broker 或本地，不在 NameServer</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>NameServer 集群为什么没有 leader</h2>
+    <p>NameServer 节点之间不互相复制路由表，也不做选主。每个 Broker 都向所有 NameServer 注册，每个 NameServer 各自维护从 Broker 心跳构建出来的路由视图。一个 NameServer 重启后，会随着 Broker 心跳重新获得路由；如果它的信息暂时不完整，其他 NameServer 可能仍然持有更旧的或更新的视图。</p>
+    <ul class="plain">
+      <li><strong>没有全局同步：</strong>NameServer 不跑 Raft / Paxos，不对路由视图做多数派确认；它更接近一个轻量的、可重建的路由注册中心。</li>
+      <li><strong>一致性靠心跳收敛：</strong>Broker 的注册与周期心跳会更新各个 NameServer；Broker 下线后，超过超时窗口的路由会被删除。</li>
+      <li><strong>客户端会缓存：</strong>Producer / Consumer 拿到路由后保存在本地，并定时刷新；发现请求失败会重试并刷新元数据。</li>
+      <li><strong>失败面有限：</strong>NameServer 不参与消息正文的读写。已有客户端即使短暂拿不到新路由，也可能继续使用缓存路由访问 Broker；受影响的是新路由发现与故障切换。</li>
+    </ul>
+
+    <h2>源笔记的问题：NameServer 视图不一致会怎样</h2>
+    <p>如果某台 NameServer 与部分 Broker 之间网络隔离，它可能暂时少看到某些路由，或者较晚删除已经下线的 Broker。这会造成“路由视图短暂不一致”，而不是数据副本分裂。客户端可能拿到已经过期的 Broker 地址，或者在应看到新队列时暂时看不到。常见的处理方式是请求失败后刷新路由并重试，Broker 注册和心跳最终让各 NameServer 收敛。</p>
+    <div class="note">
+      <p><strong>这是可用性设计，不是强一致元数据设计。</strong>NameServer 没有共识协议，所以不能把它当作“路由数据一定线性一致”的来源。RocketMQ 接受短暂路由错误，并通过客户端重试和 Broker 侧的校验来兜底；它不会因为某台 NameServer 落后而复制两份消息。</p>
+    </div>
+
+    <h2>Topic 是谁创建的，MessageQueue 是谁分配的</h2>
+    <p>不是 NameServer。生产环境中通常由运维或平台通过管理命令 / 控制台在指定 Broker 上创建 Topic，Broker 决定这个 Topic 在本机上的队列数量并持久化自己的 Topic 配置，然后把路由注册到 NameServer。管理命令的路径可以理解为：<strong>mqadmin → Broker → NameServer</strong>。<code>createTopic()</code> 在现代客户端里也是管理 API，不是让 NameServer 直接分配队列。</p>
+    <ul class="plain">
+      <li><strong>Broker 侧配置：</strong>Topic 的队列数、读写权限、队列 ID 等属于 Broker 的 Topic 配置；Broker 需要把这些信息注册给所有 NameServer。</li>
+      <li><strong>NameServer 侧：</strong>只接收“这个 Topic 在这些 Broker 上有这些队列”的路由，不负责给 Topic 选机器，也不负责创建目录或复制数据。</li>
+      <li><strong>自动创建：</strong><code>autoCreateTopicEnable</code> 属于开发便利选项，通常不建议在生产开启；它让 Broker 通过默认 Topic 的路由兜底，不是由 NameServer 完成分配。</li>
+      <li><strong>水平扩容：</strong>增加 MessageQueue 通常要由管理员在更多 Broker 上创建同名 Topic，或在已有 Broker 上增加队列数。Producer 会自动在可用队列间做负载均衡；Consumer 的并发上限仍受队列数约束。</li>
+    </ul>
+
+    <h2>一条消息如何找到队列</h2>
+    <ol>
+      <li>Producer 启动时向 NameServer 查询 Topic 路由；如果没有路由，根据配置决定自动创建或报错。</li>
+      <li>路由返回 Broker 地址和队列列表；Producer 选择一个 MessageQueue。普通消息通常轮询或随机分配，顺序消息用队列选择器把同一个业务键固定到同一个队列。</li>
+      <li>Producer 把消息直接发送到该队列所属 Broker 的 master 节点。</li>
+      <li>Broker 写入并返回结果；Producer 在超时或失败时重试，重试本身可能造成重复。</li>
+    </ol>
+    <p>这里没有“NameServer 转发消息”这一步。NameServer 返回的只是路由；数据面请求最终直接到 Broker。也正因为如此，NameServer 的延迟或丢失不会进入消息的持久化路径，Broker 的副本和刷盘才决定消息是否安全。</p>
+
+    <h2>5.x 的 Controller 和 NameServer 是什么关系</h2>
+    <p>Controller 是 5.x 新增的选主组件，用于在主从模式下自动选择新的 master；它可以独立部署，也可以嵌入 NameServer，嵌入时 NameServer 本身仍然不存消息也不复制数据。Controller 若要多副本容错，需要三个或更多节点，按 Raft 多数派工作。</p>
+    <div class="callout">
+      <p><strong>NameServer 仍然负责路由，Controller 负责选主。</strong>二者职责不同：客户端依然从 NameServer 查 Topic 路由；Controller 决定某个 Broker 组的 master 是谁，并把角色变化通知 Broker。不要把 Controller 当成 NameServer 的 leader，也不要把 NameServer 当成数据副本。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-store" role="tabpanel" aria-labelledby="tab-store" tabindex="0" hidden>
+    <h2>CommitLog 负责存，ConsumeQueue 负责找</h2>
+    <p>RocketMQ 的 Broker 把消息写进 CommitLog，再异步生成供消费使用的索引。源笔记提到 CommitLog、offsetFile、IndexFile 和 checkpoint，这些名字很容易混在一起；实际上“消息正文”“队列索引”“按 key 查询的索引”和“消费者进度”是四类不同的数据。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:34%"><col style="width:48%"></colgroup>
+        <thead>
+          <tr><th>文件 / 结构</th><th>存什么</th><th>在读写路径上的位置</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>CommitLog</td><td>完整的消息记录，包含消息体与属性；一个 Broker 上所有 Topic 混在一起，顺序追加</td><td>生产者写入的主体；消费者最终基于这里找到真实消息</td></tr>
+          <tr><td>ConsumeQueue</td><td>按 Topic / MessageQueue 组织的消费索引；每条 20 字节，包含 CommitLog 物理 offset、消息大小和 tag hash</td><td>消费者先用队列 offset 查它，再跳到 CommitLog 的物理位置</td></tr>
+          <tr><td>IndexFile</td><td>按 message key（以及时间范围）建立的哈希索引，保存 key / time → CommitLog offset</td><td>用于按 key / 时间查询消息，不参与普通消费的主路径</td></tr>
+          <tr><td>checkpoint</td><td>刷盘进度等运行状态；<code>abort</code> 用于标记异常退出</td><td>恢复与刷盘控制，不是消费者已消费到哪里</td></tr>
+          <tr><td>consumerOffset.json</td><td>每个 consumer group 在每个 MessageQueue 上的消费进度</td><td>由消费端提交，Broker 持久化；不是消息文件，也不是 CommitLog 的复制状态</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>两个容易混的名字：</strong>消费索引叫 <code>ConsumeQueue</code>，不是“offsetFile”；消费进度另存在 <code>store/config/consumerOffset.json</code>。源笔记说 IndexFile 用来快速定位 Topic 的消息，更准确地说，普通消费定位 Topic / 队列的消息依赖 ConsumeQueue；IndexFile 服务于按 message key 或时间查询。</p>
+    </div>
+
+    <h2>写入路径</h2>
+    <ol>
+      <li>Producer 把消息发到 Broker master，Broker 将消息追加到 CommitLog；这一步是顺序写。</li>
+      <li>Broker 根据刷盘策略决定是否等待 fsync，根据复制策略决定是否等待 slave；两者是独立的开关。</li>
+      <li>Reput 线程异步读取 CommitLog，把消息位置写进对应 Topic / MessageQueue 的 ConsumeQueue，并按 message key 写 IndexFile。</li>
+      <li>Consumer 用自己的队列 offset 读取 ConsumeQueue 条目，拿到 CommitLog 的物理 offset，再从 CommitLog 读取完整消息。</li>
+    </ol>
+    <p>因为 ConsumeQueue 是分发后生成的，CommitLog 已经写成功但 ConsumeQueue 尚未更新的窗口内，消费者还看不到这条消息。Broker 重启时也可能需要根据 CommitLog 和 checkpoint 恢复或重建这些索引。CommitLog 是消息主体，ConsumeQueue / IndexFile 是从它派生的定位结构。</p>
+
+    <h2>为什么可以把所有 Topic 混在一个 CommitLog 里</h2>
+    <ul class="plain">
+      <li><strong>顺序写磁盘：</strong>所有 Topic 的消息共用连续的追加流，避免为每个队列维护一堆小文件导致随机写。</li>
+      <li><strong>索引与数据解耦：</strong>ConsumeQueue 告诉消费者去哪一段 CommitLog 找属于自己的消息，逻辑队列与物理文件不需要一一对应。</li>
+      <li><strong>少量大文件：</strong>CommitLog 按固定大小切分成 segment，例如默认 1 GiB 一个文件；文件名和物理偏移共同确定位置。</li>
+      <li><strong>代价是清理粒度：</strong>保留策略按 CommitLog 文件时间和磁盘空间清理，而不是按某个 consumer group 是否已经消费。长积压可能与清理竞争。</li>
+    </ul>
+
+    <h2>异步 flush 只保证到 page cache</h2>
+    <p>RocketMQ 用内存映射文件写 CommitLog。异步刷盘时，Broker 把数据写入 OS page cache 就可以返回，后续由后台线程和操作系统把脏页写盘；同步刷盘要等 fsync 完成后才返回。page cache 能在进程崩溃时保留数据，但在机器掉电、内核崩溃、存储设备缓存丢失等情况下，尚未落盘的数据可能丢失。</p>
+    <div class="callout">
+      <p><strong>“写成功”不等于“已经落盘”。</strong>一次写入需要分别回答两个问题：是否复制到了 slave，是否 fsync 到了磁盘。异步刷盘可以降低延迟，但持久性边界变窄；是否可接受，取决于业务对机器级故障和同时掉电的容忍度。</p>
+    </div>
+
+    <h2>保留、回溯与积压</h2>
+    <p>消息不会因为某个消费者 ACK 就从 CommitLog 删除。Broker 按保留时间 / 磁盘水位清理旧文件，消费进度与保留策略相互独立。消费者可以从较早的 offset 重新拉取，只要消息还在保留窗口内；反过来，如果消费者长时间不消费，保留窗口过去后消息也会被清理，offset 不能阻止删除。</p>
+    <ul class="plain">
+      <li><strong>回溯不是无限重放：</strong>能否回到某个位置取决于保留策略和文件是否已经删除。</li>
+      <li><strong>积压不是队列长度的精确指标：</strong>消费进度、保留时间和磁盘水位要一起看；只看 Consumer 的堆叠数可能误判。</li>
+      <li><strong>ACK 与删除解耦：</strong>ACK 主要推进 consumer group 的进度，不直接决定 CommitLog 文件的生死。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-consume" role="tabpanel" aria-labelledby="tab-consume" tabindex="0" hidden>
+    <h2>Producer：按队列发送，失败就重试</h2>
+    <p>Producer 从 NameServer 拿到 Topic 路由后，把消息发到某个 MessageQueue 所属的 Broker。默认情况下它希望在多个队列间均匀分摊，批量发送也按队列聚合；如果要保证顺序，必须把同一业务键的消息固定到同一个队列，只靠 Broker 的全局负载均衡会打乱顺序。</p>
+    <ul class="plain">
+      <li><strong>同步发送：</strong>等待 Broker 返回结果。</li>
+      <li><strong>异步发送：</strong>通过回调得到结果。</li>
+      <li><strong>oneway：</strong>不等结果，适合可丢失的日志，不适合重要业务。</li>
+      <li><strong>重试：</strong>同步 / 异步发送失败会重试，写入成功但客户端没收到确认时也会重试；Broker 端可能因此落下重复消息。</li>
+      <li><strong>createTopic：</strong>管理命令在 Broker 上创建 Topic 并注册路由；Producer 的普通发送不通过 NameServer 创建 Topic。</li>
+      <li><strong>消息键：</strong>为业务设置 message key，既可用于 IndexFile 查询，也便于消费端用业务唯一键做幂等。</li>
+    </ul>
+
+    <h2>Consumer：消费组、队列分配与拉取</h2>
+    <p>Consumer 启动后查询路由，加入 consumer group，并通过重平衡获得分配给自己的 MessageQueue。消费进度按“consumer group + MessageQueue”记录，不按单台 Consumer 实例记录。Consumer 宕机或新实例加入时，队列会在组内重新分配，未提交的消费位置可能导致重试和重复。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:19%"><col style="width:39%"><col style="width:42%"></colgroup>
+        <thead>
+          <tr><th>模式</th><th>消息如何分发</th><th>offset 与失败语义</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>集群消费（CLUSTER）</td><td>一个 MessageQueue 在同一时刻只分配给组内一个 Consumer；整个 group 共同消费 Topic</td><td>offset 存在 Broker；Consumer 失败后队列会重平衡；重试可能造成重复消费</td></tr>
+          <tr><td>广播消费（BROADCAST）</td><td>组内每个 Consumer 都收到同一份消息</td><td>进度通常保存在 Consumer 本地；同一份消息会被多个实例处理，不等同于队列的“分工”</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>PushConsumer 其实是拉 + 长轮询</h2>
+    <p>RocketMQ 常说的 PushConsumer 是客户端封装层的名字。底层仍然是 Consumer 向 Broker 发起拉取请求：没有消息时，Broker 可以暂时挂起请求（长轮询），等新消息到达或超时再返回；Consumer 收到后调用用户监听器。这样既避免了频繁空轮询，也不是 Broker 主动把任意消息推给消费者。</p>
+    <ul class="plain">
+      <li><strong>拉取按队列：</strong>Consumer 请求中带上每个队列当前的 offset；返回的是某个队列的一段消息。</li>
+      <li><strong>一个队列没消息不阻塞另一个：</strong>Consumer 可以为多个已分配队列分别维护 offset；空队列会等待或返回空，不会让其他队列的数据无法读取。</li>
+      <li><strong>并发度上限：</strong>集群模式下同时消费的有效队列数通常不超过队列数；Consumer 实例多于队列数时，多出的实例可能拿不到队列。</li>
+      <li><strong>rebalance 是常态：</strong>实例上下线、Topic 队列变化、网络抖动都会触发队列重新分配；消费端必须处理重复和顺序中断。</li>
+    </ul>
+
+    <h2>ACK、offset 提交与重复消费</h2>
+    <p>Consumer 在消息处理成功后向 Broker 返回 ACK，Broker 记录 consumer group 在该队列上的消费进度。处理失败时重试；如果 ACK 丢失、Consumer 在提交前进程崩溃、或者发生了重平衡，Broker 只知道自己看到的最新已提交 offset，消息可能再次投递。</p>
+    <div class="callout">
+      <p><strong>ACK 保证的是异常情况下的重试空间，不是业务恰好一次。</strong>“消息已处理”和“offset 已提交”通常不是同一个原子操作。只要可能在处理成功后、提交前失败，就必须让消费逻辑幂等，或者依赖业务唯一键做去重。</p>
+    </div>
+
+    <h2>源笔记的 offsetTable</h2>
+    <p>源笔记用一段 JSON 风格的 offsetTable 表示消费进度，下面补成合法 JSON 以便查看。它表示：<code>TopicTest</code> 这个 Topic 上，<code>pullConsumerGroupTest</code> 这个 consumer group 的四个队列都消费到了 offset 1578。</p>
+<pre><code class="language-json">{
+  "offsetTable": {
+    "TopicTest@pullConsumerGroupTest": {
+      "0": 1578,
+      "1": 1578,
+      "2": 1578,
+      "3": 1578
+    }
+  }
+}</code></pre>
+    <ul class="plain">
+      <li><strong>谁保存：</strong>集群消费模式下由 Broker 端保存，常见持久化文件是 <code>store/config/consumerOffset.json</code>；Consumer 本地也会缓存，但 Broker 端的已提交值才是 failover 后的依据。</li>
+      <li><strong>为什么按队列：</strong>一个 Topic 有多个 MessageQueue，每个队列的进度不同；不能只保存一个“Topic offset”。</li>
+      <li><strong>重平衡影响：</strong>队列换给另一个 Consumer 后，新 Consumer 从该 group 已提交的 offset 继续；如果提交落后，就会重读。</li>
+      <li><strong>重试与死信：</strong>处理失败可进入重试；达到重试上限后通常进入死信队列，避免无限阻塞队列。</li>
+    </ul>
+
+    <h2>把消费进度和业务状态一起看</h2>
+    <p>假设 Consumer 先写数据库、再提交 offset。写数据库成功后进程崩溃，offset 没提交，重启后会再次收到消息并再次写数据库。反过来，先提交 offset 再写数据库，则可能在提交后、写入前崩溃，消息永久丢失。这是所有队列系统都要面对的“双写”问题，RocketMQ 的 ACK 机制不会自动消除它。</p>
+    <p>解决办法通常是把业务唯一键作为幂等键，或者用本地事务 + outbox / 事务消息把“业务写入”和“待发送消息”绑定起来。注意，RocketMQ 的事务消息保证的是“本地事务与消息发送之间的一致性”，并不是让任意 Consumer 的数据库写入和 ACK 自动成为一个原子操作。</p>
+  </section>
+
+  <section class="panel" id="panel-replication" role="tabpanel" aria-labelledby="tab-replication" tabindex="0" hidden>
+    <h2>复制和刷盘是两个独立的问题</h2>
+    <p>RocketMQ 经典部署是 master / slave：Producer 主要写 master，slave 持续从 master 复制 CommitLog，并在角色允许时提供读服务。源笔记反复讨论的 SYNC_MASTER / ASYNC_MASTER 是<strong>复制是否等 slave</strong>；SYNC_FLUSH / ASYNC_FLUSH 是<strong>是否等磁盘落盘</strong>。两个轴可以自由组合。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:25%"><col style="width:23%"><col style="width:26%"><col style="width:26%"></colgroup>
+        <thead>
+          <tr><th>组合</th><th>写成功前等待</th><th>能承受什么</th><th>主要风险</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>SYNC_MASTER + SYNC_FLUSH</td><td>slave 已收到，master 已 fsync</td><td>单机、磁盘或多副本短时故障</td><td>延迟最高</td></tr>
+          <tr><td>SYNC_MASTER + ASYNC_FLUSH</td><td>slave 已收到</td><td>单个节点故障；数据至少到了另一台机器</td><td>master 与 slave 同时掉电且都未刷盘时，仍可能丢</td></tr>
+          <tr><td>ASYNC_MASTER + SYNC_FLUSH</td><td>master 已 fsync</td><td>master 本地掉电后恢复</td><td>master 主机故障且写入尚未复制到 slave 时，可能丢</td></tr>
+          <tr><td>ASYNC_MASTER + ASYNC_FLUSH</td><td>只写进内存 / page cache</td><td>吞吐优先的场景</td><td>节点或主机故障时都可能丢</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>源笔记推荐“SYNC_MASTER + ASYNC_FLUSH”作为性能和可靠性的平衡，这个结论有前提：它主要防的是单台 Broker 进程或机器故障；如果 master 和 slave 在同一个机房且同时掉电，数据都还在 page cache 而没有刷盘，仍然会丢。要跨越这个边界，同步刷盘或控制器模式下要求更多同步副本才更有意义。</p>
+
+    <h2>SYNC_MASTER 不是所有副本确认</h2>
+    <p>经典主从模式里，SYNC_MASTER 等待的是 slave 接收 / 复制确认，不是等待所有副本，也不是 Raft 的多数派提交。一个 master 只配一个 slave 时，它最多只能证明“两份拷贝中的另一份收到了”，不能证明两份都已经落到稳定介质。源笔记的问句“生产者在存储消息时必须复制到所有 replica 才返回吗”要分开回答：</p>
+    <ul class="plain">
+      <li><strong>Producer 不会天然等待所有副本：</strong>复制模式由 Broker 配置决定，经典模式等待一个 slave 确认即可；异步复制则不等。</li>
+      <li><strong>等待复制不等于等待落盘：</strong>slave 收到数据也可能只是写进自己的 page cache，“已复制”与“已持久化”是两件事。</li>
+      <li><strong>5.x Controller 模式更严格：</strong>使用 SyncStateSet 跟踪同步副本集合，可以通过 <code>allAckInSyncStateSet</code> 等参数要求更宽的确认；这是与经典 master/slave 不同的复制控制面。</li>
+    </ul>
+
+    <h2>5.x 的 Controller 模式：自动选主</h2>
+    <p>经典 master / slave 的切换往往依赖运维或外部组件。5.x 引入 Controller 作为选主组件：Controller 可以有多个副本，按 Raft 多数派保存选主状态；Broker 上报自己的同步情况，Controller 在 master 故障时从 SyncStateSet 中选择新的 master。默认不允许选举落后的副本，避免以“恢复可用”为名丢消息。</p>
+    <ul class="plain">
+      <li><strong>NameServer 仍然是路由：</strong>NameServer 提供 Topic / Broker 路由；Controller 不替代客户端从 NameServer 查询路由的路径。</li>
+      <li><strong>Controller 是控制面：</strong>它决定谁是 master，不转发消息，也不保存消息正文。</li>
+      <li><strong>SyncStateSet 是复制状态：</strong>集合内的副本大致跟得上 master；集合外的副本不能被当成安全的新 master。</li>
+      <li><strong>代价是复杂度：</strong>Controller 本身要做高可用；Broker 和 Controller 之间要处理角色变化、同步进度和故障检测。</li>
+    </ul>
+
+    <h2>slave 能不能被消费</h2>
+    <p>经典 RocketMQ 通过 <code>slaveReadEnable</code> 等配置允许在特定条件下从 slave 拉取，目的是在读压力大时把部分消费请求分给 slave。它不是默认强一致的读路径：slave 的复制可能落后，消费进度与消息数据的切换也不是一个事务。读 slave 可以减少 master 压力，但读到的是“已经复制过来的数据”，不是 master 当前最新位置。</p>
+    <div class="callout">
+      <p><strong>消费者读 slave，不会自动要求生产者等所有副本。</strong>读配置和写确认是两个独立设置。slaveReadEnable 只决定消费者可以从哪里读；Producer 的 acks / SYNC_MASTER 决定写入在返回前等哪些副本来确认。不要由“Consumer 能读 slave”推出“每条消息都已经复制到所有副本”。</p>
+    </div>
+
+    <h2>切换时为什么会重复消费</h2>
+    <p>消费进度是 Broker 端单独保存的元数据，消息正文在 CommitLog 中，两者不是同一份数据。master 故障后，消费者可能从略早于实际已处理位置的 offset 继续，或者由于 ACK / 进度上报尚未持久化而重新收到一批消息。这个问题和源笔记中“master / slave 上消费记录可能不同，所以同一条消息可能被多次消费”的担忧是同一个边界。</p>
+    <ul class="plain">
+      <li><strong>at-least-once 不是异常：</strong>队列系统优先保证不因确认丢失而漏掉消息，重复是它的代价。</li>
+      <li><strong>消费者要幂等：</strong>用业务唯一键、去重表或幂等写入保证重复处理的结果一致。</li>
+      <li><strong>不要把 offset 当业务事务：</strong>offset 提交成功不代表业务副作用只发生一次；消费和业务状态之间仍需自己的事务 / 幂等设计。</li>
+      <li><strong>低延迟和强持久性要选：</strong>同步复制、同步刷盘更安全但更慢；异步模式更快，但故障时的丢失边界更宽。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-kafka" role="tabpanel" aria-labelledby="tab-kafka" tabindex="0" hidden>
+    <h2>Topic 是一组 partition，每个 partition 是一条日志</h2>
+    <figure class="fig">
+      <a href="../../assets/rocketmq-kafka/02.png" target="_blank" rel="noopener"><img src="../../assets/rocketmq-kafka/02.png" alt="Kafka 日志结构图：上方是 Segment File 和 Index File，Producer 追加写，Consumer 按 offset 读；中间是三个 partition；下方是 Broker 上的 partition leader / copy；最底部是 ZooKeeper metadata。" loading="lazy"></a>
+      <figcaption>源笔记配图：Topic 分成三个 partition，每个 partition 有 leader / follower 副本；Producer 追加写，Consumer 按 offset 读，Segment File 与 Index File 用于定位。图中的 ZooKeeper(metadata) 是旧版元数据方案；Kafka 4.x 已移除 ZooKeeper，改用 KRaft。图里的“一个数据文件 + 一个索引文件”也是概念简化，实际日志按 segment 切分。</figcaption>
+    </figure>
+
+    <p>Kafka 的 Topic 不做全局有序的单一队列，而是分成若干 partition。每个 partition 是一个只能追加的日志：每条消息被分配一个递增的 offset，Consumer 通过 offset 读取。消息追加在末尾，历史记录按 retention 保留；消费者读取不会删除消息，也不会改变其他 consumer group 的进度。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:22%"><col style="width:40%"><col style="width:38%"></colgroup>
+        <thead>
+          <tr><th>概念</th><th>含义</th><th>容易混淆的点</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Broker</td><td>运行 Kafka 日志服务的节点，可以同时持有多个 partition 的副本</td><td>Broker 不是“整个 Topic 的唯一服务器”</td></tr>
+          <tr><td>Topic / Partition</td><td>Topic 是逻辑名称，partition 是并行和顺序的基本单位</td><td>顺序只保证在单 partition 内</td></tr>
+          <tr><td>Offset</td><td>消息在某个 partition 中的位置；consumer group 另外保存自己的 committed offset</td><td>消息 offset 和消费进度不是同一个数字</td></tr>
+          <tr><td>Leader / Follower</td><td>每个 partition 有一个 leader 接受读写，followers 从 leader 拉取日志</td><td>leader 是 partition 级的，不是整个 Broker 级</td></tr>
+          <tr><td>ISR</td><td>In-Sync Replicas：当前与 leader 保持同步的副本集合</td><td>ISR 不是集群成员表，也不包含所有副本</td></tr>
+          <tr><td>Consumer group</td><td>一组 Consumer 共同消费 Topic；每个 partition 在同一时刻分给组内一个 Consumer</td><td>不同 group 互相独立，各自保留 offset</td></tr>
+          <tr><td>Group coordinator</td><td>负责 Consumer group 的成员管理、rebalance 和 offset 提交的 Broker</td><td>不是 ZooKeeper，也不是 Data Controller</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>日志 segment 与索引</h2>
+    <p>一个 partition 不是两个文件，而是一段由多个 segment 组成的日志。每个 segment 通常包含 <code>.log</code> 数据文件、<code>.index</code> 偏移索引和 <code>.timeindex</code> 时间索引（事务相关场景还可能有其他索引文件）。索引把逻辑 offset 或时间映射到物理文件位置；Consumer 先用 index 定位，再到 log 中读取记录。</p>
+    <ul class="plain">
+      <li><strong>写入：</strong>Producer 追加到 leader 的当前 segment，达到大小或时间阈值后滚动出新 segment。</li>
+      <li><strong>读取：</strong>Consumer 从指定 offset 开始拉取；可以 seek 到较旧 offset（在保留窗口内）重新读。</li>
+      <li><strong>保留：</strong>按时间或大小删除旧 segment；配置 log compaction 时，会保留每个 key 的最新记录。</li>
+      <li><strong>不是数据库：</strong>有 offset 和 key 索引，但没有任意的二级查询、跨 key 更新或关系事务；它适合当日志 / 事件流使用。</li>
+    </ul>
+
+    <h2>ISR、acks 和“等多少副本”</h2>
+    <p>每个 partition 的 leader 接收 Producer 写入，followers 持续拉取。Kafka 用 ISR 记录当前同步的副本，并用 high watermark 决定哪些记录对消费者可见。Producer 的 <code>acks</code> 决定写入在返回前等待谁：</p>
+    <ul class="plain">
+      <li><strong><code>acks=0</code>：</strong>不等待 Broker 确认，吞吐最高，但客户端不知道是否写入。</li>
+      <li><strong><code>acks=1</code>：</strong>等待 leader 本地写入，不等待 follower；leader 故障时可能丢。</li>
+      <li><strong><code>acks=all</code>：</strong>等待当前 ISR 中的副本确认；配合 <code>min.insync.replicas</code>，可以避免 ISR 缩得太小时仍然接受写。</li>
+    </ul>
+    <div class="note">
+      <p><strong><code>acks=all</code> 不等于“等所有副本”。</strong>如果某个 follower 已经落后并被移出 ISR，Producer 不会等它。ISR 会随故障和恢复变化；把 ISR 大小交给 <code>min.insync.replicas</code> 和副本配置约束，才是实际可用性 / 持久性取舍。</p>
+    </div>
+    <p>Kafka 还提供幂等 Producer 和事务：幂等 Producer 用 producer ID / sequence number 抑制网络重试造成的重复；事务能把“读取 offset + 写入输出”放在 Kafka 内部的一个原子提交里。它们不能自动把外部数据库写入或搜索索引更新纳入同一个事务，端到端 exactly-once 仍要处理业务副作用。</p>
+
+    <h2>Consumer group：按 partition 分配</h2>
+    <p>Consumer 订阅 Topic 后加入 consumer group，Group coordinator 通过 rebalance 把 partition 分配给组内的 Consumer。一个 partition 在同一时刻只属于组内一个 Consumer，因此组内一个 partition 的消息按顺序处理；不同 partition 可以并行。组内 Consumer 数超过 partition 数时，多出的 Consumer 没有 partition 可分配。</p>
+    <ul class="plain">
+      <li><strong>offset 在哪里：</strong>由 Broker 端的 group coordinator 保存；现代 Kafka 把 group 的消费进度写入内部 Topic <code>__consumer_offsets</code>。Consumer 本地可以有缓存，但提交给 Broker 的 offset 是后续恢复的依据。</li>
+      <li><strong>提交什么：</strong>每个 group 对每个 partition 的 committed offset。</li>
+      <li><strong>未提交：</strong>消费成功但不提交，重启后会重读。</li>
+      <li><strong>提交太早：</strong>先提交 offset 后处理失败，会丢失这条消息。</li>
+      <li><strong>rebalance：</strong>Consumer 上下线或 partition 变化触发；新的 owner 从已提交 offset 继续，可能重读未提交的消息。</li>
+      <li><strong>不是逐条 ACK：</strong>Consumer 的推进单位是 offset，不是每条消息一个 ACK；批量处理时以 offset 区间提交。</li>
+    </ul>
+
+    <h2>源笔记的两个问题</h2>
+    <p><strong>Consumer 可以从 replica 拉消息吗？</strong>标准 Consumer 默认从 leader 拉取。Kafka 支持按机架就近的 follower fetching（客户端设置 <code>client.rack</code>，副本配置相应 rack），这时 Consumer 可能从 follower 读取，读到的内容会受复制进度影响。这是读路径优化，与 Producer 的写入确认是独立的：无论 Consumer 从哪读，Producer 返回前的等待仍由 <code>acks</code> 和 ISR 决定。</p>
+    <p><strong>offset 存储在 Broker 还是 Consumer？</strong>最终提交状态在 Broker 端，按 consumer group / partition 保存在 <code>__consumer_offsets</code> 中；Consumer 侧有本地缓存并负责提交。旧版本可能把 offset 存在 ZooKeeper，但现代 Kafka 使用内部 topic；不能把客户端缓存的当前阅读位置当成集群事实。</p>
+
+    <h2>加 partition 或加 Consumer，哪个有用</h2>
+    <p>源笔记的结论“只增加 consumer 没有用，因为一个 partition 的消息只能被组内一个 consumer 消费”在标准 consumer group 下成立。增加 partition 会增加并行上限，但有几个前提和代价：</p>
+    <ul class="plain">
+      <li><strong>先有消费者：</strong>只增加 partition、不增加 Consumer，处理并发不会自动提高。</li>
+      <li><strong>key 的映射会变：</strong>partition 数增加后，按 key 哈希到 partition 时，新消息的归属可能变化；旧消息不会自动迁移，一个 key 的顺序可能从变更点开始分叉。</li>
+      <li><strong>不能减少：</strong>partition 数通常只能增加，不能缩减；规划时要留余量，但不要无脑开很多。</li>
+      <li><strong>不能治热点：</strong>如果瓶颈是单个 key，增加 partition 没有帮助；应按 key 拆分或换数据模型。</li>
+      <li><strong>每消费者并发度：</strong>提高 fetch 大小、批量和处理线程可以提升单个 Consumer 的吞吐，但不能改写 partition 是顺序单位这一事实。</li>
+    </ul>
+    <div class="note">
+      <p><strong>Kafka 4.x 的 share group 是另一条路。</strong>它允许一个 partition 的多个消费任务逐条获取和确认消息，用于队列式消费；传统 consumer group 的“一个 partition 同一时刻一个 Consumer”仍然是 Kafka 日志消费的主模型。不要把 share group 与经典 group 混成一个语义。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-log-view" role="tabpanel" aria-labelledby="tab-log-view" tabindex="0" hidden>
+    <h2>数据库和消息系统的边界为什么变模糊</h2>
+    <p>《Kafka》笔记的主体不是配置说明，而是一篇架构随笔：数据库开始通过 CDC 把变更导出成流（例如 DynamoDB Streams），消息系统则开始长期保存并允许从任意位置 replay（例如 Kafka 的日志）。当数据库的主日志、复制日志、消息系统的日志都被看成“可按顺序读取的事件流”时，数据库和消息队列的概念就开始靠近。</p>
+    <p>这个观察是对的，但需要精确到两个层次：数据库的 WAL 主要服务于崩溃恢复和复制，消息日志服务于跨系统分发；当 Kafka 把可保留、可 replay 的日志开放给外部消费者时，日志就从数据库内部实现变成了一个集成界面。这不等于 Kafka 变成了数据库，而是数据库内部的“日志—物化状态”分工被拆开，放到了多个系统里。</p>
+
+    <h2>日志观：把数据库拆开，再看数据库</h2>
+    <p>源笔记反复使用 <em>Turn Database Inside Out</em> 和 <em>Database Unbundling</em>。它指的是：把数据库内部的日志、表、索引、缓存分别暴露成流和可重建的派生状态。数据流从数据库变更出发，经过处理，再写入搜索索引、缓存、数仓或另一个数据库，最终形成一张由日志连接起来的处理网络。</p>
+    <ol>
+      <li><strong>Source：</strong>数据库、应用或传感器产生变更事件；CDC 从数据库日志中抽取变更。</li>
+      <li><strong>Log：</strong>Kafka 把事件按 Topic / partition 保留，成为可被多个消费者重复读取的顺序历史。</li>
+      <li><strong>Computation：</strong>流处理器把输入流转换为派生流，做过滤、聚合、连接或业务规则。</li>
+      <li><strong>Sink：</strong>把结果 materialize 到数据库、缓存、搜索索引或另一个 Topic；物化结果也可以再产生流。</li>
+    </ol>
+    <p>在这个视角下，表是日志的物化状态，索引是由变更流生成的派生结构。数据库内部本来就在做类似的事：WAL / binlog 记录顺序变更，buffer pool 和二级索引保存物化状态，checkpoint / snapshot 缩短恢复路径。Kafka 把这个分工外化，使一个变更可以被多个独立系统分别物化。</p>
+
+    <h2>total order 的边界：先看 partition</h2>
+    <p>源笔记把 Kafka 看作“逻辑时钟 + total order”。这句话需要加两个限定：Kafka 在<strong>单个 partition</strong>内提供顺序和 offset，跨 partition 不提供全局顺序；offset 是 partition 内的位置，不是 Lamport clock、HLC 或事务 ID。要获得全局顺序，要么使用单 partition，要么在所有写入前引入一个全序源，要么把跨分区顺序需求转换为按 key 的局部顺序。</p>
+    <ul class="plain">
+      <li><strong>同 key 顺序：</strong>同一个业务 key 的消息写入同一个 partition，才能按 offset 顺序处理。</li>
+      <li><strong>跨 key 先后：</strong>如果业务要求 A 先于 B 被所有消费者看到，仅在两个 partition 各写一条还不够；需要合并到单 partition，或在消费者侧做显式排序 / 版本控制。</li>
+      <li><strong>逻辑时钟的差别：</strong>offset 可以用来表示“这个 partition 读到哪了”，但它不能比较两个任意事件在所有 partition 上的先后，也不能阻止并发写冲突。</li>
+      <li><strong>重放仍是有序的：</strong>在同一个 partition 中，从旧 offset 重放到新 offset 观察到同一顺序，这是 Kafka 可用于复制和重建派生物的基础。</li>
+    </ul>
+
+    <h2>哪些一致性由日志提供，哪些不是</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:32%"><col style="width:34%"><col style="width:34%"></colgroup>
+        <thead>
+          <tr><th>问题</th><th>日志能提供什么</th><th>还需要什么</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>顺序</td><td>单个 partition 内的顺序和 offset</td><td>按 key 分区；跨 partition 的全局顺序需额外设计</td></tr>
+          <tr><td>复制</td><td>leader 写日志，follower 拉日志；同一顺序 apply 得到相同派生状态</td><td>ISR / acks / min.insync.replicas；消费者处理必须确定且幂等</td></tr>
+          <tr><td>重放</td><td>按 retention / compaction 保留，Consumer 可 seek 到旧位置</td><td>保留窗口充足；上游事件格式、schema 和业务规则可兼容</td></tr>
+          <tr><td>数据库与 Topic 的原子性</td><td>CDC 可以从数据库日志抽取变更，避免在业务事务里双写</td><td>outbox、CDC 部署和 schema 设计；CDC 也会有延迟和重复</td></tr>
+          <tr><td>端到端 exactly-once</td><td>Kafka 幂等 Producer 与事务可约束 Kafka 内部重试和 offset / 输出</td><td>外部副作用要幂等；消费者写库、写 ES 等不在 Kafka 事务中</td></tr>
+          <tr><td>多存储一致</td><td>提供统一的顺序、历史和 replay 入口</td><td>消费者进度、派生状态、读己之写和失败补偿仍要单独设计</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>所以，从数据库通过 CDC 到 Kafka，再由消费者写入缓存、搜索或数仓，是一个很好的“变更分发 + 可重放日志”方案；但它不自动产生跨存储的强一致。一个写入是否已出现在搜索索引里，取决于 consumer lag、提交的 offset、消费端的 upsert 是否完成，以及查询是否需要等待某个 offset。</p>
+
+    <h2>一个具体例子：从 binlog 到搜索索引</h2>
+    <ol>
+      <li>业务事务在 MySQL 中提交，binlog 记录这次变更；同一次业务写入如果还要发 Kafka，最好走 outbox 或由 CDC 捕获，避免数据库提交成功而消息发送失败。</li>
+      <li>Debezium 等 CDC 组件读取 binlog，把 insert / update / delete 事件写入按主键分区的 Kafka Topic。</li>
+      <li>Consumer 读取事件，用主键作为幂等键 upsert 到 Elasticsearch 或缓存，再提交 offset。</li>
+      <li>Consumer 重启或 rebalance 时可能重放尚未提交 offset 的事件；幂等 upsert 要让重复事件不会产生重复文档或重复扣减。</li>
+      <li>搜索索引、缓存等派生系统的一致性由“事件 + 幂等物化 + 进度”决定，而不是由 Kafka 日志单独保证。</li>
+    </ol>
+    <p>注意 CDC 与 event sourcing 不一样：CDC 捕获的是底层行变更，包含 update / delete 的物理结构，通常不是面向业务的“用户已下单”事件。事件合同、字段语义和 schema 演进仍由上下游共同设计；日志只负责按一定顺序保存和分发。</p>
+
+    <h2>日志观的价值与边界</h2>
+    <ul class="plain">
+      <li><strong>价值：</strong>把一次写入的结果从“只有一个消费者”变成“多个系统可以按自己的进度物化”。</li>
+      <li><strong>价值：</strong>通过 replay 修复派生视图、重建索引，而不必重新跑业务写入。</li>
+      <li><strong>边界：</strong>日志不是数据库的查询接口；它没有按任意字段过滤、跨 key 事务和关系 join 的能力。</li>
+      <li><strong>边界：</strong>日志的保留策略决定可重放范围；compaction 后只保留部分 key 的最新记录，不是无限历史。</li>
+      <li><strong>边界：</strong>更多消费者意味着更多进度、更多重复处理、更多 schema 兼容问题；系统只是把问题放到流网络里，并没有自动消除。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>RocketMQ、Kafka 与 AWS SQS</h2>
+    <p>把三套系统放在一起，才能看清“都叫消息队列”并不代表相同的语义。RocketMQ 是自建的消息队列 / 事务消息系统，Kafka 是分区日志平台，AWS SQS 是托管的队列服务。前两篇源笔记对应 RocketMQ 与 Kafka；SQS 只作为边界对照。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:14%"><col style="width:29%"><col style="width:29%"><col style="width:28%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>RocketMQ</th><th>Kafka</th><th>AWS SQS</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>定位</td><td>自建消息队列，强调事务 / 延迟消息、按队列顺序消费</td><td>分区日志平台，强调历史保留、replay、流处理和 CDC</td><td>完全托管的简单队列；Standard 与 FIFO 两种语义</td></tr>
+          <tr><td>逻辑分片</td><td>Topic 下的 MessageQueue</td><td>Topic 下的 partition</td><td>队列本身；普通用户不管理 partition 或日志位置</td></tr>
+          <tr><td>顺序</td><td>同一队列内有序</td><td>同一 partition 内有序</td><td>Standard 尽力而为；FIFO 按消息组有序</td></tr>
+          <tr><td>重放</td><td>可在保留窗口内按队列 offset 回溯</td><td>按 offset / 时间 seek，或由新 group 从旧 offset 读</td><td>不支持按 offset 重放；消息按保留策略过期</td></tr>
+          <tr><td>消费确认</td><td>Consumer ACK + broker 端 offset</td><td>提交 offset；不是逐条 ACK</td><td>visibility timeout；消息处理完成后删除</td></tr>
+          <tr><td>重复语义</td><td>默认 at-least-once；事务消息不等于消费端 exactly-once</td><td>默认 at-least-once；幂等 Producer / 事务可支持 Kafka 内 EOS</td><td>Standard 至少一次；FIFO 启用去重时可减少重复</td></tr>
+          <tr><td>元数据 / 控制面</td><td>NameServer 路由；Controller 负责主从切换</td><td>KRaft controller / metadata quorum；partition leader 负责数据面</td><td>服务内部管理，用户不接触元数据集群</td></tr>
+          <tr><td>典型场景</td><td>任务分发、业务解耦、事务消息、延迟消息</td><td>事件流、日志采集、CDC、可重放流处理</td><td>无运维任务队列、异步工作分发</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>源笔记里的几个前提，要分版本看</h2>
+    <ul class="plain">
+      <li><strong>ZooKeeper 只在旧版 Kafka 里：</strong>源图的元数据层使用 ZooKeeper；Kafka 4.0 开始完全移除 ZooKeeper，使用 KRaft。图中的 ZooKeeper 是历史版本，不是当前部署的必要条件。</li>
+      <li><strong>Kafka 的 offset 不是全局时钟：</strong>它是 partition 内的位置。源笔记把它和 total order、logical clock 放在一起，要补上“单 partition”这个限定。</li>
+      <li><strong>Kafka 一个 partition 不是两个文件：</strong>实际是按 segment 切分的 log、offset index、time index 等的集合；segment 边界和保留单位也比“一条日志两个文件”复杂。</li>
+      <li><strong>Kafka Consumer 默认读 leader：</strong>可以配置机架感知的 follower fetching，但它不是复制 acks 的替代品；Producer 是否等副本由 <code>acks</code> 和 ISR 决定。</li>
+      <li><strong>RocketMQ 的队列索引不是 IndexFile：</strong>正常消费走 ConsumeQueue；IndexFile 用于按 key / 时间查询。消费者进度也不是写在这个索引里。</li>
+      <li><strong>NameServer 不负责 Topic 分配：</strong>Topic 的创建 / 扩容通常由管理员在 Broker 上完成；NameServer 只保存 Broker 上报的路由。</li>
+      <li><strong>RocketMQ 的“复制”是 master / slave，不天然是 Raft：</strong>经典模式可以等一个 slave 的复制确认；5.x 的 Controller 选主才引入独立的控制面 Raft。不要把 SYNC_MASTER 当成多数派共识。</li>
+      <li><strong>日志不是一致性魔法：</strong>日志提供顺序、保留和 replay；跨存储一致、事务和多消费者派生仍需要幂等、进度、outbox 或 CDC 设计。</li>
+    </ul>
+
+    <h2>现在的版本边界</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:39%"><col style="width:43%"></colgroup>
+        <thead>
+          <tr><th>系统</th><th>经典形态</th><th>当前 / 后续变化</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>RocketMQ</td><td>NameServer 路由，master / slave 复制，SYNC / ASYNC master 与 flush 组合</td><td>5.x 提供 Controller 模式自动选主，Controller 使用 Raft 副本；可以独立或嵌入 NameServer，Broker 上报 SyncStateSet</td></tr>
+          <tr><td>Kafka</td><td>ZooKeeper 管元数据，Broker 管 partition 日志和 leader / follower 复制</td><td>2.8 引入 KRaft；4.0 起完全移除 ZooKeeper；share group 把逐条确认的队列语义带入 Kafka</td></tr>
+          <tr><td>AWS SQS</td><td>托管标准队列：visibility timeout、至少一次；FIFO 提供顺序 / 去重</td><td>与 RocketMQ / Kafka 的自建 broker 模型不同；没有可 seek 的日志 offset</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Kafka 4.0 的 share group 是一个值得注意的交叉点：它让“日志主题”也能支持队列式逐条处理和重试，说明队列与日志并非两个永远互斥的世界。但 share group 与传统 consumer group 是两种消费协议，不能把经典 group 的一条 partition 一个 owner 的规则直接套到它上面。</p>
+
+    <h2>怎么选</h2>
+    <ul class="plain">
+      <li><strong>要回放历史、做 CDC、给多个下游重建派生数据：</strong>优先 Kafka。关键条件是能接受 per-partition 顺序，并愿意管理消费进度和派生数据。</li>
+      <li><strong>要按队列处理任务、事务消息、延迟消息、消费失败重试：</strong>RocketMQ 的模型更直接。要注意它的复制与刷盘组合、消费幂等和重试上限。</li>
+      <li><strong>只想要托管工作队列，不希望管理 Broker：</strong>AWS SQS 更合适；代价是没有可 seek 的历史，重试与可见性由队列服务管理。</li>
+      <li><strong>想用 Kafka 当数据库：</strong>先问查询模式。Kafka 适合保存事件历史并按 offset / key 读取，不是任意字段查询、二级索引和事务查询的数据库。</li>
+      <li><strong>想用 RocketMQ 当无限日志：</strong>保留窗口和覆盖语义决定可回溯范围；它不是无限历史存储，也不是跨 key 事务数据库。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>结论：</strong>RocketMQ 主线是“队列 + 存储索引 + 消费进度 + 复制”的消息系统；Kafka 主线是“分区日志 + offset + 副本 + 可重放历史”。合并成一页是为了对照，不是为了抹平差异。读这两套系统时，始终先问三个问题：顺序范围有多大、消息何时删除、失败后从哪里继续。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《分布式SQS》与《Kafka》（有道云笔记 · 开源系统内核分布式）。《分布式SQS》正文实际讨论 RocketMQ。原笔记的 2 张图按来源顺序保存为 <code>assets/rocketmq-kafka/01.png</code>–<code>02.png</code>：01 是 RocketMQ 网络架构（原图 2-9），02 是 Kafka 的 Topic / partition / offset 结构图。</p>
+    <p>参考：</p>
+    <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
+      <li>RocketMQ：<a href="https://rocketmq.apache.org/docs/domainModel/01main" target="_blank" rel="noopener">Domain Model</a>、<a href="https://github.com/apache/rocketmq/blob/develop/docs/en/Design_Store.md" target="_blank" rel="noopener">Message Storage</a>、<a href="https://rocketmq.apache.org/docs/deploymentOperations/03autofailover/" target="_blank" rel="noopener">Master-Slave Automatic Failover Mode</a>、<a href="https://rocketmq.apache.org/docs/featureBehavior/04transactionmessage/" target="_blank" rel="noopener">Transaction Message</a>。</li>
+      <li>Kafka：<a href="https://kafka.apache.org/documentation/#design" target="_blank" rel="noopener">Design</a>、<a href="https://kafka.apache.org/documentation/#semantics" target="_blank" rel="noopener">Message Delivery Semantics</a>、<a href="https://kafka.apache.org/documentation/#kraft" target="_blank" rel="noopener">KRaft</a>、<a href="https://kafka.apache.org/blog/2025/03/18/apache-kafka-4.0.0-release-announcement/" target="_blank" rel="noopener">Kafka 4.0 release</a>、<a href="https://cwiki.apache.org/confluence/x/4hA0Dw" target="_blank" rel="noopener">KIP-932: Queues for Kafka</a>。</li>
+      <li>日志观：<a href="https://martin.kleppmann.com/2015/03/04/turning-the-database-inside-out.html" target="_blank" rel="noopener">Turning the Database Inside-out</a>；<a href="https://debezium.io/documentation/" target="_blank" rel="noopener">Debezium 文档</a>。</li>
+      <li>AWS SQS：<a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-standard-queues.html" target="_blank" rel="noopener">Standard queues</a>、<a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fifo-queues.html" target="_blank" rel="noopener">FIFO queues</a>、<a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html" target="_blank" rel="noopener">Visibility timeout</a>。</li>
+      <li>相关页面：<a href="../../fundamentals/problems/replication.html">复制</a>、<a href="../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../../system-design/caching-and-messaging.html">缓存与消息队列选型</a>、<a href="../../../system-design/idempotency.html">幂等性</a>。</li>
+    </ul>
+  </footer>
+
+</main>
+<script src="../../vendor/prism/prism.js" data-manual></script>
+<script src="../../vendor/prism/prism-json.min.js"></script>
+<script>Prism.highlightAll();</script>
+<script src="../../fundamentals/reader.js"></script>
+</body>
+</html>

@@ -120,7 +120,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
     <ul class="facts">
       <li>数据源 <b>有道云笔记</b>（不读「非技术」目录）</li>
       <li>来源 <b>4</b> 个目录、<b>56</b> 篇盘点 + <b>2</b> 篇补充（基础架构设计）</li>
-      <li>已出页面 <b>22</b> 个（Linux 3 / 通用原理 10 / 系统案例 9，含 1 篇总览、1 篇延伸）</li>
+      <li>已出页面 <b>26</b> 个（Linux 3 / 通用原理 10 / 系统案例 13，含 1 篇总览、1 篇延伸）</li>
     </ul>
   </header>
 
@@ -196,7 +196,11 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
 │   ├── gfs/
 │   ├── hdfs/
 │   ├── nfs/
-│   └── dynamodb/
+│   ├── dynamodb/
+│   ├── hbase/
+│   ├── cassandra/
+│   ├── newsql/
+│   └── rocketmq-kafka/
 ├── vendor/
 │   └── prism/           代码高亮（Prism 1.29.0，本地）
 ├── linux/                第 1 层：Linux 存储 I/O（暂停）
@@ -224,9 +228,13 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
     │   ├── hdfs.html
     │   └── nfs.html
     ├── kv/
-    │   └── dynamodb.html
+    │   ├── dynamodb.html
+    │   ├── hbase.html
+    │   └── cassandra.html
     ├── sql/
+    │   └── newsql.html
     ├── log-stream/
+    │   └── rocketmq-kafka.html
     ├── search/
     └── cloud-analytics/</pre>
       <div class="dir-notes">
@@ -419,9 +427,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           <tr class="map-group"><td colspan="4">开源系统内核分布式（12 篇）</td></tr>
           <tr>
             <td>Cassandra</td>
-            <td><code>systems/kv/cassandra.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="systems/kv/cassandra.html"><code>systems/kv/cassandra.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>无主 Token 环 / vnode / coordinator；CL、hinted handoff、read repair、LWT、per-cell LWW；附 2007 Dynamo 与当前 DynamoDB 三方对照；4 张图</td>
           </tr>
           <tr>
             <td>Redis Sentinel</td>
@@ -431,9 +439,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>分布式SQS</td>
-            <td><code>systems/log-stream/sqs.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td>可选</td>
+            <td><a href="systems/log-stream/rocketmq-kafka.html"><code>systems/log-stream/rocketmq-kafka.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>正文实际为 RocketMQ；与《Kafka》合并为消息队列 / 日志对照；1 张网络架构图</td>
           </tr>
           <tr>
             <td>MapReduce</td>
@@ -455,9 +463,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>Kafka</td>
-            <td><code>systems/log-stream/kafka.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="systems/log-stream/rocketmq-kafka.html"><code>systems/log-stream/rocketmq-kafka.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>与《分布式SQS》合并；partition / ISR / KRaft、consumer group 与日志观；1 张原图</td>
           </tr>
           <tr>
             <td>NFS</td>
@@ -467,15 +475,15 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
           </tr>
           <tr>
             <td>HBase</td>
-            <td><code>systems/kv/hbase.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="systems/kv/hbase.html"><code>systems/kv/hbase.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>Bigtable 风格列族存储；Region / Store / MemStore / HFile / WAL；HMaster 与 ZK；HBase 2.x / 3.0 元数据寻址；1 张原图</td>
           </tr>
           <tr>
             <td>NewSQL</td>
-            <td><code>systems/sql/newsql.html</code></td>
-            <td><span class="badge pending">待迁</span></td>
-            <td></td>
+            <td><a href="systems/sql/newsql.html"><code>systems/sql/newsql.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>NewSQL 三类路线；分布式事务 / 分布式查询 / sharding；TiDB / TiKV / PD 分层；与 Spanner、CockroachDB、Aurora DSQL 对照；2 张原图</td>
           </tr>
           <tr>
             <td>DynamoDB</td>
@@ -698,7 +706,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
         </div>
         <p class="cat-h">第 2 层已全部迁完</p>
         <div class="groups">
-          <div class="group"><span class="group-name">下一层</span><span class="group-items">第 3 层 · 系统案例（已出 9 篇：总览 landscape、GFS、HDFS、NFS、DynamoDB、MIT simpleDB、MySQL / InnoDB、LevelDB、Nginx 延伸，继续迁移）</span></div>
+          <div class="group"><span class="group-name">下一层</span><span class="group-items">第 3 层 · 系统案例（已出 13 篇：总览 landscape、GFS、HDFS、NFS、DynamoDB、HBase、Cassandra、RocketMQ / Kafka、NewSQL、MIT simpleDB、MySQL / InnoDB、LevelDB、Nginx 延伸，主序列完成）</span></div>
         </div>
         <p class="leftout">另：缓存、性能两篇按内容归属移入 <code>docs/system-design/</code>（缓存并入 <a href="../system-design/caching-and-messaging.html">caching-and-messaging.html</a>，性能为 <a href="../system-design/performance.html">performance.html</a>）。</p>
         <p class="leftout">不迁：负载均衡专题、DNS、批处理任务、系统设计的重点、关于系统设计的一些思考、基于拦截器实现框架功能、DSL与代码自动生成、软件架构风格。</p>
@@ -710,15 +718,15 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
         <div class="groups">
           <div class="group"><span class="group-name">landscape · 总览</span><span class="group-items"><a href="systems/landscape.html">分布式存储系统总览：分区、复制与一致性</a><span class="from">Bayou / GFS / DDB-Cassandra / Etcd / MySQL / TiDB / ES；统一对照表、控制面 / 数据面、冲突与一致性；12 张原图</span></span></div>
           <div class="group"><span class="group-name">distributed-fs</span><span class="group-items"><a href="systems/distributed-fs/gfs.html">GFS：大文件、chunk 副本与宽松一致性</a><span class="from">单 master、chunk 与元数据、写入流程、write / record append 语义、master 操作、容错、读路径与边界；1 张原图</span><a href="systems/distributed-fs/hdfs.html">HDFS：NameNode、DataNode 与 pipeline 复制</a><span class="from">block / chunk / packet、fsimage + edit log、SecondaryNameNode、NameNode HA / Federation、pipeline 写、lease、HDFS vs GFS；10 张原图</span><a href="systems/distributed-fs/nfs.html">NFS：文件句柄、崩溃重试与 close-to-open</a><span class="from">filesystem / inode / generation、无状态 RPC、DRC、UNSTABLE + COMMIT、close-to-open、NLM / NFSv4 状态；3 张原图</span></span></div>
-          <div class="group"><span class="group-name">kv</span><span class="group-items"><a href="systems/kv/dynamodb.html">DynamoDB：无主复制、vector clock 与版本合并</a><span class="from">2007 Dynamo 的无主复制、consistent hashing、N / R / W、sloppy quorum、hinted handoff、Merkle tree、gossip；当前 DynamoDB 的 Multi-Paxos leader、强一致读 / MREC / MRSC 与版本边界；2 张原图</span></span></div>
+          <div class="group"><span class="group-name">kv</span><span class="group-items"><a href="systems/kv/dynamodb.html">DynamoDB：无主复制、vector clock 与版本合并</a><span class="from">2007 Dynamo 的无主复制、consistent hashing、N / R / W、sloppy quorum、hinted handoff、Merkle tree、gossip；当前 DynamoDB 的 Multi-Paxos leader、强一致读 / MREC / MRSC 与版本边界；2 张原图</span><a href="systems/kv/hbase.html">HBase：列族存储、Region 与 WAL</a><span class="from">Bigtable 风格宽列存储；Region / Store / MemStore / HFile / WAL；HMaster / RegionServer / ZooKeeper；HBase 2.x / 3.0 连接注册表与版本边界；1 张原图</span><a href="systems/kv/cassandra.html">Cassandra：无主副本、Token 环与可调一致性</a><span class="from">Token 环 / vnode / coordinator / gossip；CL、hinted handoff、read repair、LWT、per-cell LWW；与 2007 Dynamo 和当前 DynamoDB 对照；4 张图</span></span></div>
+          <div class="group"><span class="group-name">sql</span><span class="group-items"><a href="systems/sql/newsql.html">NewSQL：分布式 SQL、ACID 与 TiDB 分层</a><span class="from">NewSQL 三类路线；分布式事务 / 分布式查询 / sharding；TiDB Server / PD / TiKV / TiFlash；Spanner / CockroachDB / Aurora DSQL / MySQL NDB；2 张原图</span></span></div>
+          <div class="group"><span class="group-name">log-stream</span><span class="group-items"><a href="systems/log-stream/rocketmq-kafka.html">RocketMQ 与 Kafka：消息队列与分布式日志</a><span class="from">NameServer 路由、CommitLog / ConsumeQueue / IndexFile、consumer group / offset、SYNC_MASTER 与刷盘、Controller；Kafka partition / ISR / KRaft、日志观 / CDC / Database Unbundling；2 张原图</span></span></div>
           <div class="group"><span class="group-name">standalone</span><span class="group-items"><a href="systems/standalone/simpledb.html">MIT simpleDB：教学数据库的存储与执行内核</a><span class="from">页与文件、Operator、RBO / CBO、事务与锁、B+ 树索引</span><a href="systems/standalone/mysql.html">MySQL / InnoDB：SQL 执行与事务内核</a><span class="from">Server / 引擎层、redo / binlog / undo、隔离与 MVCC、回表与覆盖索引、全局 / 表 / 行锁</span><a href="systems/standalone/leveldb.html">LevelDB：单机 LSM 存储内核</a><span class="from">WriteBatch / WAL、MemTable、SSTable 与 log 格式、Compaction、MANIFEST 恢复、Snapshot / Version</span></span></div>
           <div class="group"><span class="group-name">延伸 · 单机服务</span><span class="group-items"><a href="systems/standalone/nginx.html">Nginx：事件驱动的单机 HTTP 服务器内核</a><span class="from">master / worker、事件循环、模块与配置、内存池、HTTP phase、热重启 / 热升级</span></span></div>
         </div>
         <p class="cat-h">待迁入</p>
         <div class="groups">
-          <div class="group"><span class="group-name">kv</span><span class="group-items">Cassandra / HBase</span></div>
-          <div class="group"><span class="group-name">sql</span><span class="group-items">NewSQL</span></div>
-          <div class="group"><span class="group-name">log-stream</span><span class="group-items">Kafka / 流式系统 / 分布式SQS（可选）</span></div>
+          <div class="group"><span class="group-name">log-stream</span><span class="group-items">流式系统（计算部分可不迁）</span></div>
           <div class="group"><span class="group-name">search</span><span class="group-items">ES 内核（3 篇） / lucene 索引 — 来自其他技术目录，待提取</span></div>
           <div class="group"><span class="group-name">cloud-analytics</span><span class="group-items">Aurora / Amazon Redshift — 来自其他技术目录，待提取</span></div>
           <div class="group"><span class="group-name">高可用（可选）</span><span class="group-items">Redis Sentinel</span></div>
@@ -730,7 +738,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
   </section>
 
   <footer class="doc-foot">
-    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇。另补《操作系统底层读写》《分布式架构的单机组件》（基础架构设计）。2026-12-25 已出 22 个页面（Linux 3 / 通用原理 10 / 系统案例 9，含 1 篇总览、1 篇延伸）。</p>
+    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇。另补《操作系统底层读写》《分布式架构的单机组件》（基础架构设计）。2026-12-26 已出 26 个页面（Linux 3 / 通用原理 10 / 系统案例 13，含 1 篇总览、1 篇延伸）。</p>
     <p>图片：assets/&lt;篇名&gt;/，原分辨率 PNG；html 引用同一批文件。迁移稿不生成 md。</p>
   </footer>
 
