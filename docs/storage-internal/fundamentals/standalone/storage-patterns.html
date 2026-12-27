@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>单机存储常见套路：锁、日志、快照、压缩、校验与删除 — 存储内核</title>
+<link rel="stylesheet" href="../style.css?v=20261227">
+<style>
+.doc-head h1 { font-size: clamp(2rem, 5vw, 2.9rem); }
+.doc-head h1 .nw { white-space: nowrap; }
+pre { background: var(--panel); border: 1px solid var(--rule); padding: .85rem .95rem; overflow-x: auto; font-family: var(--mono); font-size: .82rem; line-height: 1.55; color: var(--ink); }
+pre code { background: none; padding: 0; font-size: inherit; white-space: pre; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../overview.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>单机问题</span>
+    </nav>
+    <h1>单机存储常见套路：<br>锁、<span class="nw">日志</span>、<span class="nw">快照</span>、<span class="nw">压缩</span>、<span class="nw">校验</span>与<span class="nw">删除</span></h1>
+    <p class="lede">把《基础架构常见问题》里的单机存储手段放在一起：锁解决并发访问，日志解决恢复，快照提供时间点视图，压缩省空间，校验发现损坏，标记删除延迟回收。它们都要落到一台机器上的数据、页和文件；跨节点的 lease / fencing、副本冲突和共识，是另一层问题。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB47bade980a538022953821daf41eb2a4/note/WEB18bcb986a91b1d263fd03f4cf347b757/" target="_blank" rel="noopener"><span class="ref-title">基础架构常见问题</span><span class="ref-meta">有道云笔记 · 基础架构设计</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="单机存储常见套路" data-hash>
+    <button type="button" class="tab" id="tab-locks" role="tab" aria-controls="panel-locks" aria-selected="true" tabindex="0">锁与正确性</button>
+    <button type="button" class="tab" id="tab-log-snapshot" role="tab" aria-controls="panel-log-snapshot" aria-selected="false" tabindex="-1">日志与快照</button>
+    <button type="button" class="tab" id="tab-space" role="tab" aria-controls="panel-space" aria-selected="false" tabindex="-1">压缩、校验与删除</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">边界与校对</button>
+  </div>
+
+  <section class="panel" id="panel-locks" role="tabpanel" aria-labelledby="tab-locks" tabindex="0">
+    <h2>锁先解决互斥，再谈正确性</h2>
+    <p>锁的目标可以分为两类：效率（避免多个执行者重复做同一件事）和正确性（避免共享状态被破坏）。前者即使锁失效，通常也只是浪费工作；后者要求更严格的保证，因为持锁者可能暂停、崩溃或断网。</p>
+    <p>进程可能 OOM 或断电，锁不会自动释放，所以需要 lease。lease 又引出一个更难的问题：客户端可能因为 stop-the-world GC 暂停到租期结束以后，恢复后仍以为自己持有锁。只把 timeout 调大不能解决这个问题；正确做法是让锁服务发放单调递增的 fencing token，资源端拒绝旧 token 的写。</p>
+
+    <figure class="fig">
+      <a href="../../assets/storage-patterns/01.png" target="_blank" rel="noopener"><img src="../../assets/storage-patterns/01.png" alt="lease 过期示意：client 1 持有 lease 时发生 stop-the-world GC 暂停，租期到期后 client 2 获得新 lease；client 1 恢复后仍可能写存储。" loading="lazy"></a>
+      <figcaption>原图：client 1 持锁期间发生 stop-the-world GC 暂停，lease 到期后锁服务把锁授予 client 2。client 1 恢复时，本地的“我还持锁”已经不再成立。</figcaption>
+    </figure>
+
+    <figure class="fig">
+      <a href="../../assets/storage-patterns/02.png" target="_blank" rel="noopener"><img src="../../assets/storage-patterns/02.png" alt="fencing 示意：每次锁授权带递增 token；client 1 恢复后带旧 token 写入被 storage 拒绝，client 2 的新 token 写入成功。" loading="lazy"></a>
+      <figcaption>原图：fencing token。锁服务每次授权都给出递增 token；storage 检查并拒绝旧 token。lease 解决“锁多久失效”，fencing 解决“失效后旧持有者还能不能写”。</figcaption>
+    </figure>
+
+    <div class="note">
+      <p><strong>fencing 必须由资源端执行。</strong>只在锁服务里记录 token、资源端不校验版本，旧持有者的请求仍然会落盘；这种情况下 lease 不能单独保证正确性。资源端至少要支持版本校验、条件写或等价保护。源笔记里“storage 一般不支持”的疑问，正是设计正确性锁时必须先确认的前提。</p>
+    </div>
+
+    <h2>数据库锁：共享、排他、乐观与悲观</h2>
+    <p>共享锁允许其他会话读，排他锁阻止其他会话读写同一行或范围；MySQL 8 分别写成 <code>SELECT ... FOR SHARE</code> 和 <code>SELECT ... FOR UPDATE</code>，旧版本把前者写成 <code>LOCK IN SHARE MODE</code>。UPDATE 自己会申请排他锁，不能靠给 UPDATE 追加 <code>LOCK IN SHARE MODE</code> 来指定共享锁。</p>
+    <p>悲观锁先获取锁、再读 / 改，适合冲突概率高或必须串行化的场景；代价是等待、死锁和更长的锁持有时间。乐观锁在读时不长期持锁，更新时通过版本号做条件写；如果影响 0 行，应用需要重新读取或重试。</p>
+<pre><code>UPDATE account
+SET balance = balance - 100, version = version + 1
+WHERE id = ? AND version = ?;</code></pre>
+    <p>“乐观锁就是不加锁”只是简化说法：它不在事务期间持有数据锁，但“比较版本号 + 写入”必须在数据库内部原子完成，通常依赖原子指令、行锁或等价机制。版本比较应当要求<strong>相等</strong>，而不是大于；提交的版本号大于当前版本就会更新，会把已经发生的并发修改覆盖掉。</p>
+    <p>数据库锁与隔离级别是两层概念：锁是并发控制的一种实现，MVCC 通过多版本减少读阻塞，SSI 则用冲突检测保证可串行化。具体 SQL 语法和行锁 / 间隙锁行为见 <a href="transactions.html">单机事务</a> 与 <a href="../../systems/standalone/mysql.html">MySQL / InnoDB</a>。</p>
+
+    <div class="note">
+      <p><strong>这里已经跨出纯单机：</strong>进程内锁和数据库锁服务于本地并发；lease、fencing 则出现在跨进程 / 跨节点的协调里。把它们放在“锁的正确性”后面，是因为它们都在解决“持有者暂停后还能不能写”的问题。完整的租约、脑裂与 fencing 语义见 <a href="../problems/membership-and-failure.html">成员与故障检测</a>。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-log-snapshot" role="tabpanel" aria-labelledby="tab-log-snapshot" tabindex="0" hidden>
+    <h2>日志：恢复的起点比日志起点更重要</h2>
+    <p>把随机数据页修改转成顺序 append 的日志，是单机存储系统最常用的手段之一。日志需要能回答三个问题：记录怎样写才能 redo / undo、日志怎样截断或压缩、崩溃后从哪个位置开始恢复。</p>
+    <ul class="plain">
+      <li><strong>日志记录：</strong>每条修改要有足够信息重放（redo）；需要回滚的系统还要有 undo 信息。LSN / redo 点和数据页上的 LSN 用来确定恢复位置。</li>
+      <li><strong>checkpoint：</strong>定期把状态推进到一个明确起点，记录 redo 起点；之后的日志可以按保留策略回收。checkpoint 是状态推进和恢复加速，不只是“压缩日志”。</li>
+      <li><strong>内存中的可变 / 不可变：</strong>LSM 类引擎先写可变的 MemTable，满了以后冻结成不可变 MemTable，再刷成 SSTable；LevelDB 的 Snapshot / Version 也依赖这种版本结构。</li>
+    </ul>
+    <p>WAL 的完整机制、PostgreSQL 的 WAL buffer / segment 结构、checkpoint 与 redo / undo 已单独整理成 <a href="wal.html">WAL：日志先行、checkpoint 与崩溃恢复</a>。</p>
+
+    <h2>快照：时间点视图，不等于备份</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:44%"><col style="width:36%"></colgroup>
+        <thead>
+          <tr><th>类型</th><th>实现方式</th><th>代价与边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>指针型 / 写时复制</td><td>创建时只记录数据块指针或元数据，原数据被修改时才复制对应块</td><td>创建快、占空间少；仍依赖原始数据，原盘损坏或原数据被覆盖会影响恢复能力</td></tr>
+          <tr><td>镜像型 / 全量副本</td><td>创建时复制当时的全部数据</td><td>独立性好，但占相等容量、创建有成本；仍需额外备份应对误删、逻辑错误和灾难</td></tr>
+          <tr><td>数据库 MVCC 快照</td><td>按事务快照选择可见版本，通常通过版本链 / undo 实现</td><td>是逻辑可见性视图，不是块设备快照；旧版本在事务结束后才能清理</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>快照的核心是“某个时间点的数据视图”，所以读取可以在写继续发生时保持一致。它不是没有代价的魔法：写时复制快照要追踪共享块，MVCC 快照要保留旧版本；旧版本何时可以回收，取决于还有没有读者或快照引用它。</p>
+    <p>源笔记里“后一个写覆盖前一个写，不需要更新前一个写”描述的是旧版本被取代后的回收，不是压缩算法。快照保留策略会直接决定空间放大；读者持有的快照也会阻止 compaction 清理旧版本。</p>
+
+    <div class="note">
+      <p><strong>快照不是备份。</strong>同一存储系统上的快照和源数据通常共享底层资源；误删、逻辑损坏、勒索软件或存储设备故障仍可能同时影响两者。备份需要独立介质或独立的故障域，并验证可恢复性。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-space" role="tabpanel" aria-labelledby="tab-space" tabindex="0" hidden>
+    <h2>压缩：用 CPU 换空间和 I/O</h2>
+    <ul class="plain">
+      <li><strong>压缩什么：</strong>页 / 块、列字段、整个文件，或网络传输中的字节流。块大小决定压缩率和随机读解压成本；列存通常比行存更容易压缩。</li>
+      <li><strong>代价：</strong>压缩和解压要消耗 CPU，压缩块也可能让随机读取需要解压整个块；压缩率和 CPU 成本要与访问模式一起看。</li>
+      <li><strong>例子：</strong>Lucene / LevelDB 的块压缩、列存的字典 / RLE / delta 编码，以及网络传输压缩。GFS 的 master checkpoint 以紧凑的 B 树状结构保存元数据，可直接映射进内存；它属于 checkpoint 的状态表示，不是通用日志压缩。</li>
+    </ul>
+    <p>源笔记还提到 Linux 的 slab 分配器。它是内核内存分配机制，不是数据压缩算法；两者都节省资源，但优化对象不同。</p>
+
+    <h2>校验：发现损坏，不负责修复</h2>
+    <p>校验码（checksum / CRC）检查数据是否与写入时一致，能发现静默损坏、传输错误、torn page 等问题。它通常只负责<strong>检测</strong>，发现错误后仍要丢弃坏页、从副本或备份修复，或者返回错误。</p>
+    <p>校验粒度取决于系统：GFS 以 64KB block 做 32 位校验，HDFS 以 512B chunk 加 4B CRC 校验；数据库还会校验页和日志记录。end-to-end 校验比只在某一层校验更容易发现跨层传输或缓存造成的损坏。</p>
+    <p>校验码不是加密，也不能防止恶意篡改；它也不替代副本和备份。</p>
+
+    <h2>标记删除：先隐藏，再回收</h2>
+    <p>删除一个可变文件或在大块不可变文件里原地挖洞，往往会破坏正在并发读取的版本。常见做法是先写一个删除标记（tombstone / tombstone record），让读路径把它当作已删除，再在 compaction、merge 或周期性 GC 时真正回收空间。</p>
+    <ul class="plain">
+      <li><strong>LSM：</strong>删除写 tombstone；直到 compaction 把旧版本和 tombstone 一起合并，空间才回收。tombstone 也可能长期占据空间。</li>
+      <li><strong>Lucene：</strong>删除先写入文件级 <code>.del</code> 标记，段合并时才真正丢掉文档。</li>
+      <li><strong>GFS：</strong>文件删除后 master 先把文件改成隐藏名并延迟回收 chunk；之后由垃圾回收清理副本。</li>
+    </ul>
+    <p>标记删除用延迟空间回收换来快速删除和不破坏不可变数据；代价是读路径要过滤标记、空间暂时放大，并且 compaction / GC 需要正确的保留规则。</p>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>哪些是单机套路，哪些已经跨节点</h2>
+    <ul class="plain">
+      <li><strong>单机套路：</strong>锁保护本地共享状态、WAL 负责本机崩溃恢复、快照提供本地时间点视图、checksum 校验本机数据、tombstone 让不可变文件延迟回收。</li>
+      <li><strong>跨节点后新增：</strong>租约和 fencing、节点故障检测、选主、共识、副本冲突和跨节点事务。它们不能只靠单机锁或 WAL 解决。</li>
+      <li><strong>Raft 不是锁：</strong>Raft 解决多副本日志的共识和 leader；可以用 Raft 实现强一致的锁服务（例如 etcd），但持锁者暂停后仍可能越过租期继续写，所以资源端仍需 fencing 或等价校验。</li>
+    </ul>
+    <p>复制并不取代单机：每个副本仍要写自己的日志、做 fsync、恢复本地状态；复制协议只是把写顺序和副本状态在多个单机之间组织起来。详见 <a href="../problems/replication.html">复制</a>、<a href="../problems/consistency-and-consensus.html">一致性与共识</a> 和 <a href="responsibilities.html">单机职责</a>。</p>
+
+    <h2>源笔记的校对</h2>
+    <ul class="plain">
+      <li><strong>乐观锁版本比较：</strong>比较的是用户读到的版本与数据库中当前版本是否相等；更新成功后版本号加一。不是“提交版本号大于当前版本就更新”。</li>
+      <li><strong>MySQL 锁语法：</strong><code>UPDATE</code> 自己会申请排他锁；不能给 <code>UPDATE</code> 追加 <code>LOCK IN SHARE MODE</code> 来指定共享锁。共享锁是 <code>SELECT ... FOR SHARE</code>，旧写法是 <code>LOCK IN SHARE MODE</code>。</li>
+      <li><strong>快照压缩：</strong>“后一个写覆盖前一个写”不是压缩，而是旧版本的失效和回收；快照引用会阻止回收。</li>
+      <li><strong>GFS checkpoint：</strong>原论文说的是类似 B 树的紧凑元数据 checkpoint，可直接映射进内存查表；不要把它和通用日志压缩混为一谈。</li>
+      <li><strong>slab 分配器：</strong>是内存分配机制，不是数据压缩。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>结论：</strong>这些确实是单机存储系统的常用实现套路，但不是孤立的小技巧。锁、日志、快照、校验和删除共同回答“同一台机器上的并发、恢复、一致性和空间怎么处理”；一旦出现多个副本，问题就升级成一致性、成员管理和故障检测，单机套路只能作为底层基础。</p>
+    </div>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《基础架构常见问题》（有道云笔记 · 基础架构设计）。链式图来自原笔记，原图对应 Martin Kleppmann 的 <a href="https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html" target="_blank" rel="noopener">How to do distributed locking</a>。</p>
+    <p>图片：<code>assets/storage-patterns/01.png</code>（lease 过期）、<code>assets/storage-patterns/02.png</code>（fencing token）；本篇只保留 html，不生成 md。</p>
+    <p>相关页面：<a href="wal.html">WAL</a>、<a href="storage.html">单机存储</a>、<a href="transactions.html">单机事务</a>、<a href="../../systems/standalone/mysql.html">MySQL / InnoDB</a>、<a href="../../systems/standalone/leveldb.html">LevelDB</a>、<a href="../problems/membership-and-failure.html">成员与故障检测</a>、<a href="../problems/replication.html">复制</a>。</p>
+    <p>参考：<a href="https://www.postgresql.org/docs/current/mvcc.html" target="_blank" rel="noopener">PostgreSQL MVCC</a>、<a href="https://github.com/google/leveldb/blob/main/doc/impl.md" target="_blank" rel="noopener">LevelDB 实现文档</a>、<a href="https://lucene.apache.org/core/" target="_blank" rel="noopener">Apache Lucene</a>、<a href="https://dev.mysql.com/doc/refman/8.0/en/innodb-locking.html" target="_blank" rel="noopener">MySQL InnoDB Locking</a>。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

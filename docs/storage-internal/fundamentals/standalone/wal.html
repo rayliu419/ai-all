@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WAL：日志先行、checkpoint 与崩溃恢复 — 存储内核</title>
+<link rel="stylesheet" href="../style.css?v=20261227">
+<style>
+.doc-head h1 { font-size: clamp(2.2rem, 5vw, 3rem); text-wrap: balance; }
+.doc-head h1 .nw { white-space: nowrap; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-head">
+    <nav class="topnav">
+      <a href="../../overview.html">存储内核</a><span class="sep">/</span>
+      <a href="../overview.html">第 2 层 · 通用原理</a><span class="sep">/</span>
+      <span>单机问题</span>
+    </nav>
+    <h1>WAL：<span class="nw">日志先行</span>、checkpoint 与<span class="nw">崩溃恢复</span></h1>
+    <p class="lede">WAL 把“改数据页”拆成“先把修改追加到日志，再延迟写页”。崩溃后从 checkpoint 记录的 redo 点重放，必要时 undo 未完成事务。本篇按《WAL》笔记整理 WAL 的作用、PostgreSQL 的日志结构和恢复方式，并校正几处容易误解的持久性边界。</p>
+    <div class="refs">
+      <span class="refs-label">来源</span>
+      <ul>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB47bade980a538022953821daf41eb2a4/note/WEBcb28928edd489a0695e9d4ebb08a2c4d/" target="_blank" rel="noopener"><span class="ref-title">WAL</span><span class="ref-meta">有道云笔记 · 基础架构设计</span></a></li>
+      </ul>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="WAL" data-hash>
+    <button type="button" class="tab" id="tab-why" role="tab" aria-controls="panel-why" aria-selected="true" tabindex="0">WAL 解决什么</button>
+    <button type="button" class="tab" id="tab-pg" role="tab" aria-controls="panel-pg" aria-selected="false" tabindex="-1">PostgreSQL 结构</button>
+    <button type="button" class="tab" id="tab-recovery" role="tab" aria-controls="panel-recovery" aria-selected="false" tabindex="-1">checkpoint 与恢复</button>
+    <button type="button" class="tab" id="tab-boundary" role="tab" aria-controls="panel-boundary" aria-selected="false" tabindex="-1">持久性与误区</button>
+  </div>
+
+  <section class="panel" id="panel-why" role="tabpanel" aria-labelledby="tab-why" tabindex="0">
+    <h2>先写日志，再改数据页</h2>
+    <p>WAL（Write-Ahead Logging，写前日志）把每次修改先写进日志，再允许对应的数据页落盘。它服务于两件事：事务的原子性 / 持久性，以及崩溃后的恢复。</p>
+    <p>核心规则不是“日志比数据页先产生”，而是<strong>日志先持久化</strong>：在描述某个修改的 WAL 记录落盘之前，这个修改不能写回数据文件。同步提交时，commit 记录也必须先落盘，才能向客户端确认成功。</p>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:19%"><col style="width:40%"><col style="width:41%"></colgroup>
+        <thead>
+          <tr><th>维度</th><th>WAL</th><th>数据页</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>写形态</td><td>顺序追加；一段日志对应多个事务</td><td>按页 / 块写，常常是不同磁盘位置</td></tr>
+          <tr><td>何时必须落盘</td><td>修改对应数据页之前；commit 确认之前</td><td>可以延迟，等到 checkpoint 或缓冲区需要复用</td></tr>
+          <tr><td>主要用途</td><td>恢复、redo / undo 的依据</td><td>查询和后续更新真正读取的数据</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>为什么先写日志反而更快</h2>
+    <p>一次事务通常只改几个分散的数据页。如果每次提交都同步刷数据页，随机写多、等待长；改成追加 WAL 后，只需要同步一次顺序日志。数据页可以留在内存里，之后批量写回。</p>
+    <p>多个并发事务还可以把 WAL 的刷盘合并成一次，这就是 group commit。一个 <code>fsync</code> 可能同时提交多个事务，因此小事务的提交成本不需要逐个重复支付。</p>
+    <p>WAL 也是在线备份和时间点恢复的基础：有基础备份之后，可以按需重放到目标时间点的 WAL。这部分能力是 WAL 的延伸用途，但前提是日志被归档和正确保留。</p>
+  </section>
+
+  <section class="panel" id="panel-pg" role="tabpanel" aria-labelledby="tab-pg" tabindex="0" hidden>
+    <h2>PostgreSQL：WAL buffer、WAL segment 与数据文件</h2>
+    <figure class="fig">
+      <a href="../../assets/wal/01.png" target="_blank" rel="noopener"><img src="../../assets/wal/01.png" alt="WAL 时间线：checkpoint 的 redo point、shared buffer pool 中的数据页、WAL buffer、WAL segments 和 database cluster；图中标出了检查点之后的多次提交与最后的崩溃点。" loading="lazy"></a>
+      <figcaption>原图：checkpoint / redo point 与 LSN 的时间线。共享缓冲区中的数据页可能落后于已经写出的 WAL；最后一步是崩溃点。图中的 database cluster 指磁盘上的数据文件，不是分布式集群。</figcaption>
+    </figure>
+
+    <ul class="plain">
+      <li><strong>shared buffer pool：</strong>表和索引页先读入内存缓冲区，修改先发生在内存页上。</li>
+      <li><strong>WAL buffer：</strong>修改产生的 WAL 记录先进入内存中的 WAL buffer；提交或后台刷新时再写入 WAL segment。</li>
+      <li><strong>WAL segment：</strong>磁盘上的日志段。图中数据页还停留在内存时，WAL 记录可能已经先写出。</li>
+      <li><strong>database cluster：</strong>PostgreSQL 的数据目录 / 数据文件；数据页最终写回这里。它不是“数据库集群”的节点。</li>
+    </ul>
+
+    <p>LSN（Log Sequence Number）是 WAL 中的字节位置，随着新记录单调递增。数据页和 WAL 记录都通过 LSN 关联：恢复从 checkpoint 的 redo 点开始，数据页上的 LSN 则可以说明某些修改已经应用过。</p>
+    <p>在 PostgreSQL 中，WAL 文件通常放在数据目录的 <code>pg_wal</code> 下，由一组 segment 文件组成；默认 segment 为 16MB、内部 page 为 8KB（可以通过初始化参数调整）。WAL 与主数据文件放在不同磁盘上，可以减少 I/O 竞争。</p>
+  </section>
+
+  <section class="panel" id="panel-recovery" role="tabpanel" aria-labelledby="tab-recovery" tabindex="0" hidden>
+    <h2>checkpoint 把恢复起点往前推</h2>
+    <p>checkpoint 记录一个 redo 起点 / redo LSN：崩溃恢复不需要从 WAL 开头重放，而是从这里往后扫描。PostgreSQL 把最近的 checkpoint 位置保存在 <code>pg_control</code>；启动恢复时先读它和 checkpoint 记录，再从 checkpoint 指定的位置开始 redo。</p>
+    <p>checkpoint 不是一份用户可用的全量备份。它推进的是“恢复可以从哪里开始”和“哪些日志可以回收”的边界；数据页本身仍然按照 WAL 规则写入，checkpoint 记录本身很小。</p>
+    <p>如果崩溃发生在 checkpoint 记录落盘之前，恢复通常从更早的 redo 点开始。只要旧 checkpoint 和后续 WAL 还在，正确性不受影响，只是恢复时间变长。不能把它理解成“checkpoint 没更新就丢了数据”。</p>
+
+    <h2>redo、undo 与几种恢复方式</h2>
+    <ul class="plain">
+      <li><strong>redo：</strong>重放日志，把崩溃前已经记录、但可能还没写回数据页的修改补上。</li>
+      <li><strong>undo：</strong>回滚未完成或已中止事务的修改；在 ARIES 里还会用补偿日志记录 CLR，保证撤销工作本身也可以被重做。</li>
+    </ul>
+
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:25%"><col style="width:40%"><col style="width:35%"></colgroup>
+        <thead>
+          <tr><th>恢复方式</th><th>做法</th><th>边界</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>朴素 redo（无 checkpoint）</td><td>从日志开头重放所有修改</td><td>恢复最慢；源笔记把这类方式称为 naive redo</td></tr>
+          <tr><td>redo + checkpoint</td><td>只从 checkpoint 的 redo 点开始重放</td><td>缩短恢复时间；未提交事务的处理仍要看系统是否另有 undo 或可见性机制</td></tr>
+          <tr><td>undo / redo + checkpoint</td><td>ARIES 路线：分析、redo、undo 未完成事务</td><td>需要事务表、脏页表、undo / CLR；支持 steal / no-force 等更灵活的策略</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>redo 不是“只重放已提交事务”。</strong>在 ARIES 路线里，redo 会重复历史中已经记录到日志的操作，随后 undo 负责回滚未完成事务。PostgreSQL 则依赖 MVCC：崩溃恢复按 WAL 向前 redo，不维护一套 ARIES 式的物理 undo 阶段；未提交元组通过事务状态变得不可见，之后由 VACUUM 清理。</p>
+    </div>
+
+    <p>PostgreSQL 在 checkpoint 之后首次修改某个数据页时，会把整页内容也写进 WAL（full-page write，可关闭）。这样即使数据页在写回时发生 torn page，redo 也能恢复出一致的页。它不是“WAL 等于备份”的理由，而是恢复正确性的细节。</p>
+  </section>
+
+  <section class="panel" id="panel-boundary" role="tabpanel" aria-labelledby="tab-boundary" tabindex="0" hidden>
+    <h2>fsync、提交与 WAL buffer 的边界</h2>
+    <ul class="plain">
+      <li><strong>writeback 不是持久性承诺：</strong>Linux 内核会周期性把脏页写回，但没有一个叫 <code>fsync</code> 的后台进程；<code>fsync(2)</code> 是调用者要求把文件数据及必要元数据同步落盘的接口。写入 WAL buffer 甚至 WAL segment 之后，仍要区分是否已经 <code>fsync</code>。</li>
+      <li><strong>未提交事务也能产生 WAL：</strong>修改发生时就会产生 WAL 记录并进入 WAL buffer，提交前它们也可能被刷到 WAL segment。事务是否提交由 commit 记录和事务状态决定，不是“未提交就不能写日志”。崩溃恢复时，未提交事务的记录会被 undo、忽略或通过可见性规则隐藏。</li>
+      <li><strong>提交可以异步：</strong>PostgreSQL 的 <code>synchronous_commit</code> 决定提交是否等待 WAL flush。异步提交更快，但最近的事务可能丢失；数据库仍保持一致状态，不会因为丢失一组提交而产生不一致。</li>
+      <li><strong>WAL 不是隔离：</strong>锁、MVCC、SSI 负责并发可见性；WAL 负责原子性、持久性和崩溃恢复。WAL 也不能替代复制协议，跨副本一致性仍要靠复制 / 共识。</li>
+      <li><strong>WAL 不是备份：</strong>时间点恢复需要基础备份加归档 WAL；仅有一份 WAL 目录不能恢复丢失的数据文件。</li>
+    </ul>
+
+    <div class="note">
+      <p><strong>源笔记的两处说法需要校正。</strong>第一，Linux 没有名为 fsync 的后台进程；fsync 是主动同步接口。第二，未提交事务的记录并不是不能写入 WAL buffer / WAL segment；可以写，只是提交边界和恢复时的可见性不同。</p>
+    </div>
+
+    <p>把这一篇和 <a href="storage.html">单机存储</a>、<a href="../../systems/standalone/leveldb.html">LevelDB</a>、<a href="../../systems/standalone/mysql.html">MySQL / InnoDB</a> 放在一起看：它们都在用“先写日志、再更新数据、必要时重放 / 回滚”的同一类思路，区别在日志格式、是否使用 undo、checkpoint 方式和上层隔离实现。</p>
+    <p>跨节点时，WAL 还可以作为物理复制的来源；副本怎么追日志、何时算提交、失败怎么办，见 <a href="../problems/replication.html">复制</a> 和 <a href="responsibilities.html">单机职责</a>。</p>
+  </section>
+
+  <footer class="doc-foot">
+    <p>来源：《WAL》（有道云笔记 · 基础架构设计）；按 PostgreSQL 文档与 ARIES 论文校正日志先行、提交持久性和恢复算法的边界。</p>
+    <p>图片：<code>assets/wal/01.png</code>（原笔记的 checkpoint / redo point / LSN 时间线）；本篇只保留 html，不生成 md。</p>
+    <p>参考：<a href="https://www.postgresql.org/docs/current/wal-intro.html" target="_blank" rel="noopener">PostgreSQL — Write-Ahead Logging</a>、<a href="https://www.postgresql.org/docs/current/wal-internals.html" target="_blank" rel="noopener">WAL Internals</a>、<a href="https://www.postgresql.org/docs/current/wal-async-commit.html" target="_blank" rel="noopener">Asynchronous Commit</a>、<a href="https://www.postgresql.org/docs/current/mvcc.html" target="_blank" rel="noopener">PostgreSQL MVCC</a>、<a href="https://dl.acm.org/doi/10.1145/128765.128770" target="_blank" rel="noopener">ARIES 论文（ACM TODS 1992）</a>。</p>
+    <p class="cite">延伸：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a> 第 3 章；<a href="https://www.postgresql.org/docs/current/wal-configuration.html" target="_blank" rel="noopener">WAL Configuration</a>。</p>
+  </footer>
+
+</main>
+<script src="../reader.js"></script>
+</body>
+</html>

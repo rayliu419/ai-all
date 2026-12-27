@@ -119,8 +119,8 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
     <p class="lede">存储系统的内核实现：从 Linux 的 I/O 机制，到跨系统的通用原理，再到具体系统的实现与取舍。内容从有道云笔记迁入，按三层重排。</p>
     <ul class="facts">
       <li>数据源 <b>有道云笔记</b>（不读「非技术」目录）</li>
-      <li>来源 <b>4</b> 个目录、<b>56</b> 篇盘点 + <b>3</b> 篇补充（基础架构设计 2、系统设计 1）</li>
-      <li>已出页面 <b>28</b> 个（Linux 3 / 通用原理 11 / 系统案例 14，含 1 篇总览、1 篇延伸）</li>
+      <li>来源 <b>4</b> 个目录、<b>56</b> 篇盘点 + <b>14</b> 篇补充（基础架构设计 4、系统设计 1、分布式算法 9）</li>
+      <li>已出页面 <b>30</b> 个（Linux 3 / 通用原理 13 / 系统案例 14，含 1 篇总览、1 篇延伸）</li>
     </ul>
   </header>
 
@@ -214,7 +214,9 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
 │   ├── problems/         分布式问题各篇（部分已出 / 待迁）
 │   └── standalone/
 │       ├── storage.html
+│       ├── wal.html
 │       ├── transactions.html
+│       ├── storage-patterns.html
 │       └── responsibilities.html
 └── systems/              第 3 层：系统案例
     ├── landscape.html
@@ -603,7 +605,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
             <td><span class="badge pending">待迁</span></td>
             <td></td>
           </tr>
-          <tr class="map-group"><td colspan="4">基础架构设计（补充 2 篇）</td></tr>
+          <tr class="map-group"><td colspan="4">基础架构设计（补充 4 篇）</td></tr>
           <tr>
             <td>操作系统底层读写</td>
             <td><code>linux/io-stack.html</code></td>
@@ -615,6 +617,73 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
             <td><a href="fundamentals/standalone/storage.html"><code>fundamentals/standalone/storage.html</code></a></td>
             <td><span class="badge done">已出</span></td>
             <td>合并入单机存储：单机组件 / 协议分层、GFS / Lucene / RocketMQ 的文件格式、内存与文件分工</td>
+          </tr>
+          <tr>
+            <td>WAL</td>
+            <td><a href="fundamentals/standalone/wal.html"><code>fundamentals/standalone/wal.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>独立成页：WAL 规则、PostgreSQL 的 WAL buffer / segment、checkpoint、redo / undo 与持久性边界；1 张原图</td>
+          </tr>
+          <tr>
+            <td>基础架构常见问题</td>
+            <td><a href="fundamentals/standalone/storage-patterns.html"><code>fundamentals/standalone/storage-patterns.html</code></a></td>
+            <td><span class="badge done">已出</span></td>
+            <td>独立成页：锁与 lease / fencing、日志与快照、压缩、校验、标记删除；2 张原图，列出单机与跨节点的边界</td>
+          </tr>
+          <tr class="map-group"><td colspan="4">分布式算法（补充 9 篇，另《分布式快照》归计算内核，CAP 原笔记已删除）</td></tr>
+          <tr>
+            <td>CAP原理</td>
+            <td><a href="fundamentals/problems/consistency-and-consensus.html"><code>fundamentals/problems/consistency-and-consensus.html</code></a></td>
+            <td><span class="badge done">已并</span></td>
+            <td>不新开页；并入“CAP 与 PACELC”tab；原笔记已删除，内容保留</td>
+          </tr>
+          <tr>
+            <td>Paxos</td>
+            <td><a href="fundamentals/problems/consistency-and-consensus.html"><code>fundamentals/problems/consistency-and-consensus.html</code></a></td>
+            <td><span class="badge done">已并</span></td>
+            <td>并入 Paxos tab：两阶段、编号、角色、并发 / 活锁、与 2PC 对比；5 张原图</td>
+          </tr>
+          <tr>
+            <td>Raft</td>
+            <td><a href="fundamentals/problems/consistency-and-consensus.html"><code>fundamentals/problems/consistency-and-consensus.html</code></a></td>
+            <td><span class="badge done">已并</span></td>
+            <td>并入 Raft tab：角色、选主 RPC、日志复制、提交规则、读、快照、成员变更；4 张原图</td>
+          </tr>
+          <tr>
+            <td>CRDT</td>
+            <td><a href="fundamentals/problems/consistency-and-consensus.html"><code>fundamentals/problems/consistency-and-consensus.html</code></a></td>
+            <td><span class="badge done">已并</span></td>
+            <td>扩展现有 CRDT tab：数据结构、示意图与边界；8 张原图</td>
+          </tr>
+          <tr>
+            <td>一致性哈希</td>
+            <td><a href="fundamentals/problems/routing-and-partitioning.html"><code>fundamentals/problems/routing-and-partitioning.html</code></a></td>
+            <td><span class="badge done">已并</span></td>
+            <td>并入请求路由 / 重平衡：环元数据放置、Chord、迁移与在途写</td>
+          </tr>
+          <tr>
+            <td>分布式经典算法</td>
+            <td><a href="fundamentals/problems/membership-and-failure.html"><code>fundamentals/problems/membership-and-failure.html</code></a></td>
+            <td><span class="badge done">已并</span></td>
+            <td>并入逻辑时钟 tab：Lamport 时钟图、版本向量 / read repair 例子；2 张原图</td>
+          </tr>
+          <tr>
+            <td>分布式事务协议</td>
+            <td><a href="fundamentals/problems/transactions.html"><code>fundamentals/problems/transactions.html</code></a></td>
+            <td><span class="badge done">已并</span></td>
+            <td>并入 2PC tab：2PC / 3PC 图与故障分析；2 张原图</td>
+          </tr>
+          <tr>
+            <td>Gossip</td>
+            <td><a href="fundamentals/problems/membership-and-failure.html"><code>fundamentals/problems/membership-and-failure.html</code></a></td>
+            <td><span class="badge done">已并</span></td>
+            <td>并入 Gossip tab：传播、版本、反熵、边界；1 张原图</td>
+          </tr>
+          <tr>
+            <td>限流算法</td>
+            <td><a href="../system-design/traffic-management.html"><code>system-design/traffic-management.html</code></a></td>
+            <td><span class="badge done">已并</span></td>
+            <td>并入系统设计流量治理：滑动窗口、漏桶、令牌桶、集群限流</td>
           </tr>
           <tr class="map-group"><td colspan="4">外部补充（不在 56 篇盘点内）</td></tr>
           <tr>
@@ -682,7 +751,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
         <div class="rulebox">
           <h3>第 2 层怎么读</h3>
           <p>先分清“单机要解决什么、分布式新增什么”；再按问题类别列方案和系统选择；最后回到单机，说明强一致性、事务、持久化里分布式层和单机层各负责什么。</p>
-          <p>分布式问题：routing / 分片、复制、一致性与共识、事务与隔离、成员与故障检测、缓存、扩展性、性能。单机问题：介质 / 文件格式 / 存储引擎 / WAL / 恢复、本地事务与隔离、单机职责。完整总览见 <a href="fundamentals/overview.html">通用原理总览</a>。</p>
+          <p>分布式问题：routing / 分片、复制、一致性与共识、事务与隔离、成员与故障检测、缓存、扩展性、性能。单机问题：介质 / 文件格式 / 存储引擎、WAL / checkpoint / 恢复、锁 / 快照 / 压缩 / 校验 / 删除、本地事务与隔离、单机职责。完整总览见 <a href="fundamentals/overview.html">通用原理总览</a>。</p>
         </div>
         <p class="cat-h">已出</p>
         <div class="groups">
@@ -694,17 +763,17 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
             <span class="group-name">分布式问题</span>
             <span class="group-items">
               <a href="fundamentals/problems/routing-and-partitioning.html">Routing 与分区：数据放哪、请求去哪、加减节点怎么迁移</a>
-              <span class="from">分区算法、二级索引、重平衡、请求路由、热点</span>
+              <span class="from">分区算法、二级索引、重平衡、请求路由、热点；一致性哈希的环元数据 / Chord / 迁移</span>
               <a href="fundamentals/problems/replication.html">复制：副本、日志、quorum 与冲突处理</a>
               <span class="from">单主 / 多主 / 无主、同步 / 异步 / quorum、复制延迟、冲突处理</span>
               <a href="fundamentals/problems/geo-replication.html">Geo Replication：跨地域复制、冲突与容灾</a>
               <span class="from">跨 Region 复制、CDC / 流 / 复制服务、冲突与 CRDT、Cassandra / CockroachDB / Spanner 对照、延迟 / 脑裂 / 拓扑变更案例</span>
-              <a href="fundamentals/problems/consistency-and-consensus.html">一致性与共识：模型、共识协议与最终一致性</a>
-              <span class="from">一致性问题场景、模型与会话保证、共识、最终一致性、CRDT、实现方法</span>
+              <a href="fundamentals/problems/consistency-and-consensus.html">一致性与共识：模型、CAP、Paxos / Raft、CRDT 与最终一致性</a>
+              <span class="from">CAP 与 PACELC、一致性问题场景、模型与会话保证、共识、Paxos / Raft 协议细节、最终一致性、CRDT 数据结构、实现方法</span>
               <a href="fundamentals/problems/transactions.html">分布式事务：2PC、saga 与 outbox</a>
-              <span class="from">2PC、saga、outbox、全局隔离、系统选择</span>
+              <span class="from">2PC / 3PC 细节、saga、outbox、全局隔离、系统选择</span>
               <a href="fundamentals/problems/membership-and-failure.html">成员与故障检测：谁参与、谁活着、谁说了算</a>
-              <span class="from">成员变更、故障检测、租约 / 脑裂、Lamport / HLC / TrueTime</span>
+              <span class="from">成员变更、Gossip、故障检测、租约 / 脑裂、Lamport / HLC / TrueTime</span>
               <a href="fundamentals/problems/scalability.html">可扩展性：Scale Cube、分片与自动扩缩容</a>
               <span class="from">Scale Cube、无状态 / 有状态扩展、自动扩缩容、多集群 / cell</span>
             </span>
@@ -714,8 +783,12 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
             <span class="group-items">
               <a href="fundamentals/standalone/storage.html">单机存储：介质、文件格式与引擎</a>
               <span class="from">介质、文件格式、B-tree / LSM、WAL、单机事务边界、单机到分布式</span>
+              <a href="fundamentals/standalone/wal.html">WAL：日志先行、checkpoint 与崩溃恢复</a>
+              <span class="from">WAL 规则、PostgreSQL 的 WAL buffer / segment、checkpoint、redo / undo、fsync 与提交边界</span>
               <a href="fundamentals/standalone/transactions.html">单机事务：ACID、并发异常与隔离级别</a>
               <span class="from">ACID、并发异常、隔离级别、SQL Server 实验、Hibernate / 事务选型</span>
+              <a href="fundamentals/standalone/storage-patterns.html">单机存储常见套路：锁、日志、快照、压缩、校验与删除</a>
+              <span class="from">锁与 lease / fencing、WAL 与快照、压缩、校验、tombstone、单机到副本的边界</span>
               <a href="fundamentals/standalone/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a>
               <span class="from">强一致写时间线、持久性 / 恢复、事务 / 隔离、分片 / 缓存 / 幂等、边界清单</span>
             </span>
@@ -753,7 +826,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--panel);padding:.05
   </section>
 
   <footer class="doc-foot">
-    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇。另补《操作系统底层读写》《分布式架构的单机组件》（基础架构设计）与《Geo Replication》（原系统设计，2026-12-26 迁入）。2026-12-26 已出 28 个页面（Linux 3 / 通用原理 11 / 系统案例 14，含 1 篇总览、1 篇延伸）。</p>
+    <p>数据源：有道云笔记（不读「非技术」目录）。盘点 2026-12-20：4 个来源目录、56 篇。另补《操作系统底层读写》《分布式架构的单机组件》《WAL》《基础架构常见问题》（基础架构设计）、《Geo Replication》（原系统设计，2026-12-26 迁入），以及《CAP原理》《Paxos》《Raft》《CRDT》《一致性哈希》《分布式经典算法》《分布式事务协议》《Gossip》《限流算法》（分布式算法，2026-12-27 并入；CAP 原笔记已删除）。《分布式快照》已归入计算内核。2026-12-27 已出 30 个页面（Linux 3 / 通用原理 13 / 系统案例 14，含 1 篇总览、1 篇延伸）。</p>
     <p>图片：assets/&lt;篇名&gt;/，原分辨率 PNG；html 引用同一批文件。迁移稿不生成 md。</p>
   </footer>
 

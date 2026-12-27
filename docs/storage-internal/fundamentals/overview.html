@@ -322,17 +322,17 @@
         <span class="page-group">分布式问题</span>
         <span class="page-items">
           <a href="problems/routing-and-partitioning.html">Routing 与分区</a><span class="badge">已出</span>
-          <span class="from">一致性哈希、范围 / 哈希分区、重平衡、路由与热点</span>
+          <span class="from">一致性哈希 / vnode、环元数据与 Chord、范围 / 哈希分区、重平衡、路由与热点</span>
           <a href="problems/replication.html">复制</a><span class="badge">已出</span>
           <span class="from">单主 / 多主 / 无主、同步 / 异步、quorum、副本修复、冲突处理</span>
           <a href="problems/geo-replication.html">Geo Replication</a><span class="badge">已出</span>
           <span class="from">跨地域复制、CDC / 流 / 复制服务、冲突与 CRDT、系统对照与案例</span>
           <a href="problems/consistency-and-consensus.html">一致性与共识</a><span class="badge">已出</span>
-          <span class="from">一致性模型、会话保证、问题场景、Paxos / Raft / Zab、CRDT、实现方法</span>
+          <span class="from">CAP 与 PACELC、一致性模型、会话保证、共识、Paxos / Raft 细节、CRDT、实现方法</span>
           <a href="problems/transactions.html">分布式事务</a><span class="badge">已出</span>
-          <span class="from">2PC / 3PC、MVCC、2PL / SSI、saga、outbox、事务协调</span>
+          <span class="from">2PC / 3PC 细节、MVCC、2PL / SSI、saga、outbox、事务协调</span>
           <a href="problems/membership-and-failure.html">成员与故障检测</a><span class="badge">已出</span>
-          <span class="from">心跳 / 租约、gossip、成员变更、逻辑时钟 / TrueTime</span>
+          <span class="from">心跳 / 租约、Gossip、成员变更、Lamport / HLC / TrueTime</span>
           <a href="problems/scalability.html">扩展性</a><span class="badge">已出</span>
           <span class="from">Scale Cube、分片 + 复制、自动扩缩容、多集群</span>
         </span>
@@ -342,8 +342,12 @@
         <span class="page-items">
           <a href="standalone/storage.html">单机存储：介质、文件格式与引擎</a><span class="badge">已出</span>
           <span class="from">介质、文件格式、B-tree / LSM、WAL、单机事务边界、单机到分布式</span>
+          <a href="standalone/wal.html">WAL：日志先行、checkpoint 与崩溃恢复</a><span class="badge">已出</span>
+          <span class="from">WAL 规则、PostgreSQL 的 WAL buffer / segment、checkpoint、redo / undo、fsync 与提交边界</span>
           <a href="standalone/transactions.html">单机事务与隔离</a><span class="badge">已出</span>
           <span class="from">ACID、并发异常、隔离级别、SQL Server / PostgreSQL 实例、Hibernate</span>
+          <a href="standalone/storage-patterns.html">单机存储常见套路：锁、日志、快照、压缩、校验与删除</a><span class="badge">已出</span>
+          <span class="from">锁与 lease / fencing、日志与快照、压缩、校验、标记删除、单机到副本的边界</span>
           <a href="standalone/responsibilities.html">单机职责：强一致性、事务和持久化各由谁负责</a><span class="badge">已出</span>
           <span class="from">强一致写时间线、持久性 / 恢复、事务 / 隔离、分片 / 缓存 / 幂等的职责边界</span>
         </span>
@@ -384,6 +388,12 @@
           <tr><td>replication专题</td><td>分布式问题 → 复制</td><td>主体迁入；复制延迟、多主 / 无主冲突一并归此篇</td></tr>
           <tr><td>一致性和共识专题</td><td>分布式问题 → 一致性与共识；复制</td><td>一致性模型 / 共识归本组；复制延迟与多主 / 无主冲突并入复制篇</td></tr>
           <tr><td>分布式数据最终一致性实现</td><td>分布式问题 → 一致性与共识</td><td>CRDT、state-based、客户端合并、LWW 统一放进最终一致性</td></tr>
+          <tr><td>CAP原理</td><td>分布式问题 → 一致性与共识 → CAP 与 PACELC</td><td>不新开页；CAP 是定理不是算法；保留原文的“三选二”批评，校正可用性定义、ZooKeeper 读语义与“过半故障”说法</td></tr>
+          <tr><td>Paxos / Raft / CRDT</td><td>分布式问题 → 一致性与共识</td><td>不新开页；Paxos / Raft 细节 tab 与 CRDT 数据结构；保留协议图、示例和边界</td></tr>
+          <tr><td>一致性哈希</td><td>分布式问题 → Routing 与分区</td><td>不新开页；环元数据放置、Chord finger table、迁移与在途写</td></tr>
+          <tr><td>分布式事务协议</td><td>分布式问题 → 分布式事务</td><td>不新开页；2PC / 3PC 图、故障与阻塞分析，校正 preCommit 属于 3PC</td></tr>
+          <tr><td>Gossip / 分布式经典算法</td><td>分布式问题 → 成员与故障检测</td><td>不新开页；新增 Gossip tab，补 Lamport 时钟图和版本向量 / read repair 例子</td></tr>
+          <tr><td>分布式快照 / 限流算法</td><td>计算内核 / 系统设计 → 流量治理</td><td>分布式快照已在 computing-internal；限流算法并入 system-design/traffic-management.html</td></tr>
           <tr><td>sharding专题</td><td>分布式问题 → routing 与分区</td><td>正文与 5 张原图一起迁；补重平衡、二级索引、请求路由</td></tr>
           <tr><td>事务与隔离总结</td><td>分布式问题 → 事务与隔离；单机问题 → 单机事务与隔离</td><td>ACID / 异常 / 隔离 / 单机实现归单机；2PC、saga、outbox 归分布式事务</td></tr>
           <tr><td>缓存在系统设计中的作用</td><td>系统设计 → 缓存与消息队列选型</td><td>并入 system-design：保留原图与考虑点，补 cache-aside、write-through、TTL、穿透 / 击穿 / 雪崩</td></tr>
@@ -398,7 +408,7 @@
     <h2>当前状态</h2>
     <ul class="plain">
       <li>本页：第 2 层通用原理总览（单机 vs 分布式、问题—方案地图、系统速览、分工）。</li>
-      <li>已出：<a href="standalone/storage.html">单机存储</a>、<a href="standalone/responsibilities.html">单机职责</a>、<a href="standalone/transactions.html">单机事务与隔离</a>、<a href="problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="problems/replication.html">复制</a>、<a href="problems/geo-replication.html">Geo Replication</a>、<a href="problems/consistency-and-consensus.html">一致性与共识</a>、<a href="problems/transactions.html">分布式事务</a>、<a href="problems/membership-and-failure.html">成员与故障检测</a>、<a href="problems/scalability.html">扩展性</a>。</li>
+      <li>已出：<a href="standalone/storage.html">单机存储</a>、<a href="standalone/wal.html">WAL</a>、<a href="standalone/responsibilities.html">单机职责</a>、<a href="standalone/transactions.html">单机事务与隔离</a>、<a href="standalone/storage-patterns.html">单机存储常见套路</a>、<a href="problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="problems/replication.html">复制</a>、<a href="problems/geo-replication.html">Geo Replication</a>、<a href="problems/consistency-and-consensus.html">一致性与共识</a>、<a href="problems/transactions.html">分布式事务</a>、<a href="problems/membership-and-failure.html">成员与故障检测</a>、<a href="problems/scalability.html">扩展性</a>。</li>
       <li><strong>第 2 层已全部迁完。</strong>缓存、性能两篇按内容归属移至系统设计（<a href="../../system-design/caching-and-messaging.html">缓存与消息队列选型</a>、<a href="../../system-design/performance.html">性能优化</a>）；下一步是第 3 层系统案例。</li>
       <li>第 3 层：系统案例会展开本页“系统速览”的每一行；第 1 层 Linux 已暂停。</li>
     </ul>

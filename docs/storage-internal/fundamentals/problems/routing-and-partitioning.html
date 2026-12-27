@@ -16,11 +16,12 @@
       <span>分布式问题</span>
     </nav>
     <h1>Routing 与分区</h1>
-    <p class="lede">分区解决的是单机容量和吞吐的上限：把数据集切成片，分给多个节点。切完之后会多出三个问题——按什么规则切（分区算法）、节点增减时怎么搬（重平衡）、请求怎么找到正确的节点（请求路由）。本文按“问题 → 候选方案 → 代价 → 系统选择”整理《sharding专题》，并补上二级索引、重平衡和路由的细节。</p>
+    <p class="lede">分区解决的是单机容量和吞吐的上限：把数据集切成片，分给多个节点。切完之后会多出三个问题——按什么规则切（分区算法）、节点增减时怎么搬（重平衡）、请求怎么找到正确的节点（请求路由）。本文按“问题 → 候选方案 → 代价 → 系统选择”整理《sharding专题》，并补上二级索引、重平衡、路由以及《一致性哈希》的元数据放置与迁移细节。</p>
     <div class="refs">
       <span class="refs-label">来源</span>
       <ul>
         <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEBa4242da1ff0dc76ba0683cf0a33f5ac5/" target="_blank" rel="noopener"><span class="ref-title">sharding专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBbcebe75b58a34fe3cceb09ce6b11d897/note/WEB1b5ce3a4819e3b0cf34e805225a761d0/" target="_blank" rel="noopener"><span class="ref-title">一致性哈希</span><span class="ref-meta">有道云笔记 · 分布式算法</span></a></li>
       </ul>
     </div>
   </header>
@@ -83,7 +84,7 @@
     <h3>Hash key 分区</h3>
     <ul class="plain">
       <li><strong>做法：</strong>先对 key 做哈希得到一个值，再按哈希值落到某个分片 / 节点。直接 <code>hash(key) % N</code> 很简单，但节点数 N 变化时大部分 key 的归属都会改变。</li>
-      <li><strong>一致性哈希：</strong>把节点和 key 都映射到一个哈希环上，节点负责自己相邻的一段，加减节点时只迁移相邻区间的 key。虚拟节点（vnode）让一个物理节点对应多个环上位置，从而平衡负载、减少单点抖动。</li>
+      <li><strong>一致性哈希：</strong>把节点和 key 都映射到一个哈希环上，节点负责自己相邻的一段，加减节点时只迁移相邻区间的 key。虚拟节点（vnode）让一个物理节点对应多个环上位置，从而平衡负载、减少单点抖动。环的元数据可以集中保存、每个节点保存全量，或只保存部分路由；详见<a href="#routing">请求路由</a>。</li>
       <li><strong>优点：</strong>数据分布比较均匀，热点更少。</li>
       <li><strong>缺点：</strong>range query 查询效率低，通常需要跨所有分片 fan-out；单个热点 key 仍然会落到单个分片。</li>
     </ul>
@@ -184,6 +185,16 @@
     <div class="note">
       <p><strong>和分区算法的关系：</strong>“固定分区数”，以及“一致性哈希少搬数据”，解决的是同一个问题的两个层面——前者控制分区粒度，后者控制节点变化时的迁移范围。把分区数设得远大于节点数（例如每个节点负责多个分区 / vnode），可以让每次扩容只迁移少数分区，而不是重新洗牌所有数据。</p>
     </div>
+
+    <h2>一致性哈希扩容：迁移与在途写入</h2>
+    <p>加入节点时，新节点会接管环上若干个 vnode 区间，对应的数据要从原来的负责节点迁移过来。常见流程是：先让新节点加入成员 / 副本组，复制或追平这些区间的数据，再切换归属和路由；迁移期间旧节点继续服务，或把请求转给新节点。</p>
+    <ul class="plain">
+      <li><strong>先复制，再切换：</strong>把快照 / 副本 / 日志追上之后再切路由。还没追齐就把流量切到新节点，会读到不完整数据。</li>
+      <li><strong>迁移期间的重定向：</strong>用 handoff、临时转发或显式迁移状态处理请求。客户端会看到旧路由，需要重试上限、退避和版本刷新。</li>
+      <li><strong>在途写冲突：</strong>扩缩容期间，写可能在新旧 owner 上都出现过。需要版本向量、时间戳、read repair / anti-entropy 或业务合并规则来决定最终值；一致性哈希本身不解决这个问题。</li>
+      <li><strong>旧数据清理：</strong>确认新 owner 已经持久化并追上后，再清理旧副本。过早删除会扩大数据丢失窗口。</li>
+    </ul>
+    <p>所以扩缩容不是“重新算一次哈希”那么简单。哈希决定搬哪些范围，复制和一致性协议决定如何把数据安全地搬过去；这些机制的组合见<a href="replication.html">复制</a>和<a href="membership-and-failure.html">成员与故障检测</a>。</p>
   </section>
 
   <section class="panel" id="panel-routing" role="tabpanel" aria-labelledby="tab-routing" tabindex="0" hidden>
@@ -225,6 +236,27 @@
       </table>
     </div>
 
+    <h2>一致性哈希的环元数据放在哪里</h2>
+    <p>一致性哈希把 <code>key → partition / vnode → node</code> 这条映射放在环上。除了“环怎么算”，还要回答：环的元数据放在什么地方，查询请求该怎么找到目标节点。</p>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:20%"><col style="width:40%"><col style="width:40%"></colgroup>
+
+        <thead>
+          <tr><th>放置方式</th><th>做法与优点</th><th>代价与适用场景</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>集中式环</td><td>一个专门的负载均衡器保存完整环，客户端先问它，再由它转发或返回目标节点。实现简单。</td><td>单点故障和容量瓶颈，不适合高度动态的大集群；适合节点少、变化少或作为原型。</td></tr>
+          <tr><td>每个节点保存完整环</td><td>每个节点都知道完整映射，请求一次跳转到负责节点。Dynamo 风格系统常用这种做法。</td><td>成员变化要通知所有节点并更新环版本；环较大时元数据广播和一致性成本上升。</td></tr>
+          <tr><td>部分复制 / Chord 式路由</td><td>每个节点只保存部分路由，沿着后继指针或 finger table 逐跳转发。节点变化只影响局部指针。</td><td>查询可能多次转发；严格的 Chord 使用 finger table 才有 O(log N) 跳数，仅保存前驱 / 后继通常做不到。需要处理并发加入、离开和旧路由。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="note">
+      <p><strong>不是每个请求都要重新构造完整的环：</strong>对 key 做哈希、在本地映射中找 vnode 通常是常数或对数级计算，相对网络和磁盘并不慢。真正可能拖慢请求的是转发跳数、路由缓存失效和重平衡期间的数据迁移。客户端和服务端都可以缓存映射，并用版本号 / 重定向刷新。</p>
+      <p><strong>一致性哈希只决定归属：</strong>它说明“哪个节点应该负责这个范围”，不负责复制、持久化、并发写冲突或故障恢复。成员变化后，节点视图可能短暂不一致，必须配合版本、gossip / 协调服务和副本修复。</p>
+    </div>
+
     <h2>核心难点：路由元数据本身也要一致、也要复制</h2>
     <p>“请求路由”表面上是客户端查表，实际要回答：谁有权决定分区分配到哪个节点？节点宕机后谁把它负责的分区交给别人？这些决定怎样让所有参与者和客户端都看到同一个版本？这回到了成员关系、共识和复制的问题。</p>
     <ul class="plain">
@@ -259,7 +291,14 @@
         </thead>
         <tbody>
           <tr><td>换 key / 组合 key</td><td>把热点维度打散，例如在 rowkey / 分区键里加哈希前缀、日期桶，或改用更均匀的字段</td><td>需要重新设计业务模型和查询方式，可能涉及数据迁移</td></tr>
-          <tr><td>加盐（salting）</td><td>原笔记给的做法：在热点 key 前加入随机串，让不同请求哈希到不同分区；读取时也要读多台机器并合并；要维护“哪些 key 需要随机加串”的额外信息</td><td>写入被打散，但读取变 fan-out；随机前缀让同一逻辑 key 分散后，统计 / 范围查询更复杂</td></tr>
+          <tr><td>加盐（salting）</td><td>
+            原笔记给的做法：
+            <ul>
+              <li>在热点 key 前加入随机串，让不同请求哈希到不同分区。</li>
+              <li>读取时也要读多台机器并合并。</li>
+              <li>要维护“哪些 key 需要随机加串”的额外信息。</li>
+            </ul>
+          </td><td>写入被打散，但读取变 fan-out；随机前缀让同一逻辑 key 分散后，统计 / 范围查询更复杂</td></tr>
           <tr><td>拆分热点分区</td><td>把过大的 region / shard 再切开或迁移到其他节点</td><td>依赖动态分区和重平衡能力；切换期间的路由和副本状态要处理</td></tr>
           <tr><td>缓存 / 读副本</td><td>把热点数据缓存到多个节点，或增加只读副本</td><td>主要缓解读压力；写入仍然是单分区 / 单 leader 的串行路径</td></tr>
           <tr><td>请求合并 / 限流</td><td>相同请求合并，或对热点 key 限流速 / 降级</td><td>牺牲部分请求或增加应用复杂度，只是保护系统，不改变数据布局</td></tr>
@@ -317,7 +356,13 @@
       <li><strong>以点查为主、要求分布均匀：</strong>hash / 一致性哈希 / hash slot（Cassandra、Redis Cluster、DynamoDB）。</li>
       <li><strong>要在线扩容且尽量少搬数据：</strong>一致性哈希 + vnode、hash slot，或把分区数设得远大于节点数。</li>
       <li><strong>需要按非分区键查询：</strong>在“本地索引 fan-out”和“全局索引写放大 / 延迟 / 一致性”之间选；不要默认两者等价。</li>
-      <li><strong>运维复杂度：</strong>固定分区简单但初始分区数难选；动态分区省心但要控制 split / merge 和迁移；云服务把路由、重平衡藏到服务端，用户仍要负责 key 设计和热点。</li>
+      <li><strong>运维复杂度：</strong>
+        <ul>
+          <li>固定分区简单，但初始分区数难选。</li>
+          <li>动态分区省心，但要控制 split / merge 和迁移。</li>
+          <li>云服务把路由、重平衡藏到服务端，用户仍要负责 key 设计和热点。</li>
+        </ul>
+      </li>
     </ul>
 
     <div class="note">
@@ -326,8 +371,8 @@
   </section>
 
   <footer class="doc-foot">
-    <p>来源：《sharding专题》（有道云笔记 · 链接所在目录），5 张原图按正文出现顺序放在 <code>assets/routing-and-partitioning/</code>。补充内容核对自公开资料；第 2 层只做 high level 系统对照，具体系统实现见第 3 层案例。</p>
-    <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://www.cs.princeton.edu/courses/archive/fall09/cos518/papers/chash.pdf" target="_blank" rel="noopener">Consistent Hashing and Random Trees</a>、<a href="https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/mapping-routing-field" target="_blank" rel="noopener">Elasticsearch routing</a>、<a href="https://www.elastic.co/docs/manage-data/data-store/index-basics" target="_blank" rel="noopener">Elasticsearch index basics</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/" target="_blank" rel="noopener">Redis Cluster spec</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Cassandra guarantees</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexes.html" target="_blank" rel="noopener">Cassandra secondary indexes</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html" target="_blank" rel="noopener">DynamoDB partition key design</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://hbase.apache.org/book.html#arch.regions" target="_blank" rel="noopener">HBase regions</a>、<a href="https://www.mongodb.com/docs/manual/sharding/" target="_blank" rel="noopener">MongoDB sharding</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>、<a href="https://kafka.apache.org/documentation/#design" target="_blank" rel="noopener">Kafka design</a>。</p>
+    <p>来源：《sharding专题》（有道云笔记 · 链接所在目录）与《一致性哈希》（有道云笔记 · 分布式算法，2026-12-27 并入），5 张原图按正文出现顺序放在 <code>assets/routing-and-partitioning/</code>。《一致性哈希》没有原图。补充内容核对自公开资料；第 2 层只做 high level 系统对照，具体系统实现见第 3 层案例。</p>
+    <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://www.cs.princeton.edu/courses/archive/fall09/cos518/papers/chash.pdf" target="_blank" rel="noopener">Consistent Hashing and Random Trees</a>、<a href="https://pdos.csail.mit.edu/papers/chord:sigcomm01/chord_sigcomm.pdf" target="_blank" rel="noopener">Chord (SIGCOMM 2001)</a>、<a href="https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/mapping-routing-field" target="_blank" rel="noopener">Elasticsearch routing</a>、<a href="https://www.elastic.co/docs/manage-data/data-store/index-basics" target="_blank" rel="noopener">Elasticsearch index basics</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/" target="_blank" rel="noopener">Redis Cluster spec</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Cassandra guarantees</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexes.html" target="_blank" rel="noopener">Cassandra secondary indexes</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html" target="_blank" rel="noopener">DynamoDB partition key design</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://hbase.apache.org/book.html#arch.regions" target="_blank" rel="noopener">HBase regions</a>、<a href="https://www.mongodb.com/docs/manual/sharding/" target="_blank" rel="noopener">MongoDB sharding</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>、<a href="https://kafka.apache.org/documentation/#design" target="_blank" rel="noopener">Kafka design</a>。</p>
   </footer>
 
 </main>

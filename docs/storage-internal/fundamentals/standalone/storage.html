@@ -163,7 +163,7 @@
 
     <h3>SSTable 与 WAL 各自解决什么</h3>
     <p><strong>SSTable</strong>（Sorted String Table）把键值对按 key 排好，写成不可变文件。常见结构是数据块 + 索引块 + 过滤器块（Bloom filter）+ footer；块级压缩和 checksum。不可变带来两个好处：写路径简单、读路径可以做二分和合并；代价是更新/删除要写新版本，旧版本靠 compaction 清理。</p>
-    <p><strong>WAL</strong>（Write-Ahead Log）是追加写的日志。它先把“要改什么”顺序写下来，再改数据页；崩溃后从 WAL 重放。典型日志记录包含长度、类型、LSN、校验码和负载；实际系统还会做 group commit、checkpoint、日志段轮转。WAL 解决的是持久性和恢复，不是查询加速。</p>
+    <p><strong>WAL</strong>（Write-Ahead Log）是追加写的日志。它先把“要改什么”顺序写下来，再改数据页；崩溃后从 WAL 重放。典型日志记录包含长度、类型、LSN、校验码和负载；实际系统还会做 group commit、checkpoint、日志段轮转。WAL 解决的是持久性和恢复，不是查询加速。完整展开见 <a href="wal.html">WAL：日志先行、checkpoint 与崩溃恢复</a>；锁、快照、压缩、校验和删除等常用套路见 <a href="storage-patterns.html">单机存储常见套路</a>。</p>
     <p><strong>Manifest</strong> 这类元数据文件记录当前有哪些文件、属于哪一层、key 范围、序列号和 compaction 状态。系统用一次原子切换（例如 CURRENT 文件）发布一个新的版本，崩溃后从 manifest 恢复文件集合。</p>
     <p>这三个系统例子来自《分布式架构的单机组件》，但它们并不是同一种“append log”：</p>
     <ul class="plain">

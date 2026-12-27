@@ -36,6 +36,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
       <span class="refs-label">来源</span>
       <ul>
         <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB774fa4d68d6078742e606b4d29c79a3e/" target="_blank" rel="noopener"><span class="ref-title">分布式存储系统的详细比较</span><span class="ref-meta">有道云笔记 · 通用理论及思考</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEB1586043476a56f2c06835cc36cbb9532/note/WEB2b8ebdc6103800075774d8bb991c3561/" target="_blank" rel="noopener"><span class="ref-title">论文阅读：Bayou</span><span class="ref-meta">有道云笔记 · 论文阅读</span></a></li>
       </ul>
     </div>
   </header>
@@ -74,8 +75,8 @@ pre code { background: none; padding: 0; font-size: inherit; }
             <td class="sys">Bayou</td>
             <td>弱连接 / 移动环境下的复制数据库研究系统</td>
             <td>不按中心节点分配；客户端可读写任意可达副本</td>
-            <td>write-any；副本之间通过两两 anti-entropy 交换写日志，再按依赖和合并过程收敛</td>
-            <td>无中心 master；断连是常态，副本可达性和同步进度不靠全局协调</td>
+            <td>write-any；副本之间两两通过 anti-entropy 交换写日志，按依赖和合并过程重放；primary 决定提交顺序</td>
+            <td>不按 master 做分区路由；有 designated primary 负责提交，断连时仍可读写，未提交写保持 tentative</td>
           </tr>
           <tr>
             <td class="sys">GFS</td>
@@ -133,10 +134,10 @@ pre code { background: none; padding: 0; font-size: inherit; }
         <tbody>
           <tr>
             <td class="sys">Bayou</td>
-            <td>write-any；本地先执行 dependency_check，失败时运行应用提供的 mergeproc；可能是 tentative</td>
-            <td>read-any；可读本地副本当前状态，也提供只读 committed / stable 数据的方式</td>
+            <td>write-any；本地先执行 dependency_check，失败时运行应用提供的 mergeproc；接受后先 tentative，由 primary 提交</td>
+            <td>read-any；可读任意副本，full view 含暂定写；也可只读 committed / stable 数据</td>
             <td>读写都偏向本地可达副本</td>
-            <td>应用定义：依赖检查 + 合并过程；时间戳 + 暂定写 / 提交写</td>
+            <td>应用定义的依赖检查 + 合并过程；primary 定序提交</td>
             <td>最终一致；断连时仍可读写</td>
           </tr>
           <tr>
@@ -267,7 +268,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
     <h2>冲突处理的三种性格</h2>
     <ul class="plain">
       <li><strong>提交前定序：</strong>Raft、Multi-Paxos 或 primary 在应用写之前就排好顺序；提交过的写不会出现两个分叉的提交顺序。</li>
-      <li><strong>提交后检测：</strong>vector clock 记录因果关系，发现并发版本后交给应用或数据库合并；Dynamo 2007 和 Bayou 属于这一类。</li>
+      <li><strong>提交后检测：</strong>Dynamo 2007 用 vector clock 找出并发版本；Bayou 用应用定义的 dependency_check 找冲突，再由 mergeproc 合并。两者都是写完之后交给应用语义处理。</li>
       <li><strong>用时间戳定胜负：</strong>LWW 为每个单元取“时间戳最大”的版本；Cassandra 用 per-cell timestamp。实现简单，但依赖时钟，可能丢并发更新。</li>
     </ul>
     <p>所以谈“冲突解决”时，要追问：冲突在什么粒度上检测？谁有资格合并？合并结果是否会被所有副本以同样顺序重放？只回答“用 LWW”“用 vector clock”还不够。</p>
@@ -294,7 +295,8 @@ pre code { background: none; padding: 0; font-size: inherit; }
       <li><strong>dependency_check：</strong>查询当前状态，并给出写者预期看到的结果。</li>
       <li><strong>mergeproc：</strong>依赖检查失败时，由应用定义的合并 / 替代过程。</li>
     </ul>
-    <p>副本收到写后先在本地评估依赖。如果没有冲突，就直接应用 update；如果检测到冲突，就执行 mergeproc，得到一个符合业务约束的替代更新，再写入。依赖检查和合并过程都属于写请求本身，因此副本在离线、延迟收到其他写之后仍然能重复这个判断。</p>
+    <p>副本收到写后先在本地评估依赖。如果没有冲突，就直接应用 update；如果检测到冲突，就执行 mergeproc，得到一个符合业务约束的替代更新，再写入。依赖检查和合并过程都属于写请求本身，因此副本在离线、延迟收到其他写之后仍然能重复这个判断。副本接受写后会给它分配 WriteID（逻辑时间戳 + serverID），写日志按这个标识定位和排序。</p>
+    <p>依赖检查也不只为 write-write 冲突准备。它还能把写之前读到的值、甚至“A 账户至少还要有 100 元”这类跨数据项的完整性约束写进查询，因此也能发现 read-write 冲突。vector clock 只说明版本之间的因果并发关系，不能表达这类数据语义。</p>
 
     <figure class="fig tall">
       <a href="../assets/landscape/02.png" target="_blank" rel="noopener"><img src="../assets/landscape/02.png" alt="Bayou Write 的伪代码，以及会议预约冲突时用 merge procedure 选择替代时间点的例子。" loading="lazy"></a>
@@ -311,19 +313,25 @@ pre code { background: none; padding: 0; font-size: inherit; }
 }</code></pre>
 
     <p>会议预约的例子体现了这个接口的用途：写者本来想插入一个 12/18 13:30–14:30 的会议，dependency_check 查询同一时间段是否已有会议。如果查到冲突，mergeproc 依次尝试当天 15:00、次日 09:30 等备选时间；如果全部不可行，就把一次 ErrorLog 插入当作合并结果。合并规则是业务语义，不是数据库统一规定的 LWW。</p>
+    <p>合并过程在冲突检测后运行，但不会锁住记录，副本始终可读写。为了所有副本收敛到同一结果，它只能依赖当前数据和写请求自带的参数，必须是确定性的。自动解决不了时，仍要产出一个 revised update，例如向 ErrorLog 插入一条冲突记录，留给人工处理。</p>
 
-    <h2>复制与最终收敛</h2>
-    <p>本地接受的写最初是暂定的，客户端可以立刻读到这个暂定值。服务器之间执行 anti-entropy 时交换写日志，并按照依赖、时间戳和合并过程重新排序或重放；最终目标是任意两个收到同一组写的副本得到相同的数据库状态。</p>
+    <h2>复制、提交与两个视图</h2>
+    <p>本地接受的写最初是暂定的，效果立刻出现在 full view 里。每个副本维护一份写日志，服务器之间用 anti-entropy 两两交换缺少的写。如果新收到的写应插到已执行写之前，副本要先撤销后面的执行结果再重放；这依赖 Undo Log。</p>
+    <p>提交顺序由 designated primary 决定。主副本只负责提交，不是唯一读写入口，也不是分区 owner。已提交写按提交顺序放在日志前部，所有暂定写排在其后；暂定写之间按 <code>&lt;timestamp, serverID&gt;</code> 排序。提交不依赖多数派：主副本不可达时，客户端仍能从其他副本读写，只是新写会停在暂定状态，等主副本重新可达后再提交。</p>
     <ul class="plain">
-      <li><strong>read-any：</strong>从本地副本读取，可能包含尚未传播到其他副本、甚至还会被合并改写的暂定写。</li>
-      <li><strong>committed / stable 读：</strong>如果应用不能接受暂定值，就要表达对已提交 / 稳定数据的需求，只读已经进入稳定顺序的写。</li>
-      <li><strong>收敛依赖的前提：</strong>网络最终会恢复、副本最终会完成 anti-entropy，并且合并过程是确定性的、每个副本都按相同顺序重放。</li>
+      <li><strong>read-any：</strong>客户端可读取任意可达副本。full view 是执行全部已知写（含暂定写）后的状态；会议室预约等暂定结果可以立即读取，也允许继续产生依赖这些结果的新写。</li>
+      <li><strong>committed view：</strong>只包含已提交写。需要稳定数据的应用可以选择这个视图，不能接受暂定结果的读请求也走这里。</li>
+      <li><strong>收敛依赖的前提：</strong>网络最终会恢复、副本最终会完成 anti-entropy，mergeproc 是确定性的，并且所有副本按同一全序重放。</li>
     </ul>
     <p>这也解释了 Bayou 在比较表里为什么是“最终一致”。它不提供跨副本的全局写锁，也不保证任意时刻读到同一个值；它提供的是断连可用，以及在网络条件允许时把写收敛成同一份状态。</p>
 
     <h2>它给后面的系统留下了什么</h2>
-    <p>Bayou 展示了“无主 + 接受本地写 + 事后协调”的完整路线：可用性可以通过 write-any 换到，冲突可以通过语义合并而不是覆盖来处理。后来的无主存储系统用 quorum、hinted handoff、vector clock 或 LWW 等不同机制解决类似问题，但都没有消除同一个代价：写的时候不排队，冲突和一致性的复杂度就会转移到读、合并和修复阶段。</p>
+    <p>Bayou 展示了“write-any + 接受本地写 + 事后协调”的完整路线：可用性可以通过 write-any 换到，冲突可以通过语义合并而不是覆盖来处理。后来的无主存储系统用 quorum、hinted handoff、vector clock 或 LWW 等不同机制解决类似问题，但都没有消除同一个代价：写的时候不排队，冲突和一致性的复杂度就会转移到读、合并和修复阶段。</p>
     <p>用它来读 Cassandra 和 Dynamo 时，会更容易看到差别：Cassandra 用时间戳 LWW 取代应用 merge 过程，Dynamo 2007 用 vector clock 检测并发版本；Bayou 则把语义合并直接放进写 API。</p>
+
+    <div class="note">
+      <p><strong>它不是 CRDT，也不是只能读 stable。</strong>Bayou 没有为每个数据类型定义可交换 / 可结合的合并函数，而是让应用写 dependency_check 和 mergeproc，再按写日志的全序确定性重放。full view 本来就会展示暂定写；stable / committed 是客户端可选的读视图。</p>
+    </div>
   </section>
 
   <section class="panel" id="panel-gfs" role="tabpanel" aria-labelledby="tab-gfs" tabindex="0" hidden>
@@ -656,10 +664,10 @@ pre code { background: none; padding: 0; font-size: inherit; }
   </section>
 
   <footer class="doc-foot">
-    <p>来源：《分布式存储系统的详细比较》（有道云笔记 · 通用理论及思考）。原笔记的 12 张图按出现顺序保存为 <code>assets/landscape/01.png</code>–<code>12.png</code>；GFS 架构图在原笔记出现两次（03、05），正文引用 03，其余 11 张用于各系统说明。</p>
+    <p>来源：《分布式存储系统的详细比较》（有道云笔记 · 通用理论及思考）与《Managing Update Conflicts in Bayou》的论文阅读笔记（有道云笔记 · 论文阅读）。原比较笔记的 12 张图按出现顺序保存为 <code>assets/landscape/01.png</code>–<code>12.png</code>；GFS 架构图在原笔记出现两次（03、05），正文引用 03，其余 11 张用于各系统说明。</p>
     <p>参考：</p>
     <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
-      <li>Bayou：<a href="https://www.cs.princeton.edu/courses/archive/fall15/cos518/studpres/bayou.pdf" target="_blank" rel="noopener">Managing Update Conflicts in Bayou</a></li>
+      <li>Bayou：<a href="https://www.cs.princeton.edu/courses/archive/fall15/cos518/papers/bayou.pdf" target="_blank" rel="noopener">Managing Update Conflicts in Bayou</a></li>
       <li>GFS：<a href="https://research.google/pubs/the-google-file-system/" target="_blank" rel="noopener">The Google File System</a></li>
       <li>Dynamo：<a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf" target="_blank" rel="noopener">Dynamo: Amazon's Highly Available Key-value Store</a></li>
       <li>DynamoDB 2022：<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service</a></li>

@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>一致性与共识：模型、共识协议与最终一致性 — 存储内核</title>
 <link rel="stylesheet" href="../style.css?v=20261223">
+<style>
+.crdt-figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:start;margin:0 0 1.2rem}
+.crdt-figs .fig{margin:0}
+.crdt-figs .fig figcaption{font-size:.72rem}
+@media (max-width:640px){.crdt-figs{grid-template-columns:1fr}}
+</style>
 </head>
 <body>
 <main class="page">
@@ -16,21 +22,28 @@
       <span>分布式问题</span>
     </nav>
     <h1>一致性与共识</h1>
-    <p class="lede">复制解决“有几份”，一致性模型回答“客户端能看到什么顺序”，共识回答“多个节点怎样对同一个顺序 / 值达成一致”。两者经常一起出现，但不是同一层的东西。本文按“模型 → 会话保证 → 共识 → 最终一致性 → CRDT → 系统选择”整理《一致性和共识专题》和《分布式数据最终一致性实现》。</p>
+    <p class="lede">复制解决“有几份”，一致性模型回答“客户端能看到什么顺序”，共识回答“多个节点怎样对同一个顺序 / 值达成一致”。两者经常一起出现，但不是同一层的东西。本文按“模型与 CAP → 会话保证 → 共识 → Paxos / Raft → 最终一致性 → CRDT → 系统选择”整理《一致性和共识专题》《分布式数据最终一致性实现》，并补入《CAP原理》《Paxos》《Raft》《CRDT》的协议细节。</p>
     <div class="refs">
       <span class="refs-label">来源</span>
       <ul>
         <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/D28C3C1BBA184388A44FCA2D2BC14255/" target="_blank" rel="noopener"><span class="ref-title">一致性和共识专题</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
         <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBa55da33eeeff482064d9292dc75b7c83/note/WEB16b2a593251ea913bd227de6f91aa8bf/" target="_blank" rel="noopener"><span class="ref-title">分布式数据最终一致性实现</span><span class="ref-meta">有道云笔记 · 链接所在目录</span></a></li>
+        <li><span class="ref"><span class="ref-title">CAP原理</span><span class="ref-meta">有道云笔记 · 分布式算法（原笔记已删除）</span></span></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBbcebe75b58a34fe3cceb09ce6b11d897/note/WEB72e9eb68b0af442e5fc0d3850418bc2b/" target="_blank" rel="noopener"><span class="ref-title">Paxos</span><span class="ref-meta">有道云笔记 · 分布式算法</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBbcebe75b58a34fe3cceb09ce6b11d897/note/WEB6768d08e25cb46537dc92497a566394d/" target="_blank" rel="noopener"><span class="ref-title">Raft</span><span class="ref-meta">有道云笔记 · 分布式算法</span></a></li>
+        <li><a class="ref" href="https://note.youdao.com/web/#/file/WEBbcebe75b58a34fe3cceb09ce6b11d897/note/WEB23293d884a29e8f6b514f12358319d07/" target="_blank" rel="noopener"><span class="ref-title">CRDT</span><span class="ref-meta">有道云笔记 · 分布式算法</span></a></li>
       </ul>
     </div>
   </header>
 
   <div class="tabs" role="tablist" aria-label="一致性与共识" data-hash>
     <button type="button" class="tab" id="tab-models" role="tab" aria-controls="panel-models" aria-selected="true" tabindex="0">问题与模型</button>
+    <button type="button" class="tab" id="tab-cap" role="tab" aria-controls="panel-cap" aria-selected="false" tabindex="-1">CAP 与 PACELC</button>
     <button type="button" class="tab" id="tab-sessions" role="tab" aria-controls="panel-sessions" aria-selected="false" tabindex="-1">会话保证</button>
     <button type="button" class="tab" id="tab-scenarios" role="tab" aria-controls="panel-scenarios" aria-selected="false" tabindex="-1">问题场景</button>
     <button type="button" class="tab" id="tab-consensus" role="tab" aria-controls="panel-consensus" aria-selected="false" tabindex="-1">共识</button>
+    <button type="button" class="tab" id="tab-paxos" role="tab" aria-controls="panel-paxos" aria-selected="false" tabindex="-1">Paxos</button>
+    <button type="button" class="tab" id="tab-raft" role="tab" aria-controls="panel-raft" aria-selected="false" tabindex="-1">Raft</button>
     <button type="button" class="tab" id="tab-eventual" role="tab" aria-controls="panel-eventual" aria-selected="false" tabindex="-1">最终一致性</button>
     <button type="button" class="tab" id="tab-crdt" role="tab" aria-controls="panel-crdt" aria-selected="false" tabindex="-1">CRDT</button>
     <button type="button" class="tab" id="tab-systems" role="tab" aria-controls="panel-systems" aria-selected="false" tabindex="-1">系统选择</button>
@@ -116,7 +129,65 @@
     <p>异步复制会带来复制延迟（读到旧值、非单调读、跨分区因果乱序），多主 / 无主会带来并发写冲突和顺序不确定；网络分区和进程崩溃让“哪些节点还活着、谁说了算”本身变成需要协议的问题。这些问题的处理方式，决定了系统对外提供上面哪一种一致性模型。复制延迟的表现与解决办法见<a href="replication.html">复制</a>篇。</p>
 
     <div class="callout">
-      <p><strong>CAP 的边界：</strong>CAP 讨论的是发生网络分区时，强一致（通常指线性一致）和可用性之间的取舍；没有分区时两者可以同时满足。不要把“三选二”理解成平时也只能选两个；也不要以为选了 AP 就可以不做冲突解决。</p>
+      <p><strong>CAP 的边界：</strong>CAP 讨论的是发生网络分区时，强一致（通常指线性一致）和可用性之间的取舍；没有分区时两者可以同时满足。不要把“三选二”理解成平时也只能选两个；也不要以为选了 AP 就可以不做冲突解决。完整讨论见<a href="#cap">CAP 与 PACELC</a>。</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-cap" role="tabpanel" aria-labelledby="tab-cap" tabindex="0" hidden>
+    <h2>CAP 是定理，不是算法</h2>
+    <p>CAP 不是某个协议或算法，而是 Brewer 提出、Gilbert 和 Lynch 形式化证明的不可能性结论。它讨论的是：在异步网络中，如果网络可能分区，系统无法同时保证线性一致（C）和始终可用（A）。分区容忍（P）是模型前提，不是和 C / A 并列的第三个“可选项”。</p>
+    <p>CAP 只回答了“分区时不能在强一致与可用之间两头都要”这一条边界。它没有展开多种一致性模型，也没有刻画正常情况下的延迟取舍。它适合用来校准直觉，不适合单独作为系统选型框架。</p>
+
+    <h2>三个词分别是什么</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:10%"><col style="width:45%"><col style="width:45%"></colgroup>
+
+        <thead>
+          <tr><th>字母</th><th>含义</th><th>澄清</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>C</td><td>线性一致（linearizability，也叫原子一致性）：每个操作在调用与返回之间某个时刻原子生效，所有操作有一个尊重真实时间顺序的全序</td><td>不是 ACID 的 C，也不是可串行化（serializable）的别名。ACID 的 C 是应用不变式，可串行化是事务并发隔离的模型</td></tr>
+          <tr><td>A</td><td>可用性：每个发给未故障节点的请求最终都必须得到响应</td><td>不是 99.99% 的 SLA，也不是低延迟。CAP 的 A 没有给响应时间设上界</td></tr>
+          <tr><td>P</td><td>分区容忍：网络可能丢消息、延迟或切断通信，这必须被纳入模型</td><td>不是平时可以关闭的功能。只要系统部署在可能分区的网络上，P 就是必须面对的假设</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      <p><strong>不是“三选二”：</strong>P 是网络环境的性质，不是系统可以放弃的开关。一个必须在可能分区的网络中工作的复制系统，设计时就要假设分区可能发生。所谓“CA 系统”，如果指分区时停止服务，那其实是接受分区期间的不可用，并不是不需要 P。</p>
+      <p><strong>不是“过半节点坏掉才触发”：</strong>CAP 的触发条件是分区使协调无法完成，不是单纯“超过一半机器故障”。失去多数派或合法 leader 是常见情形，但读策略、quorum、租约等都会影响实际行为。</p>
+    </div>
+
+    <h2>分区时会发生什么</h2>
+    <p>设想一个三副本组，写入要等多数派确认。网络把它切成 2+1：多数派继续持有最新状态，少数派收不到新的写。如果少数派仍要立即响应读请求，就可能返回旧值，这放弃了线性一致；如果它坚持线性一致，就只能拒绝或等待，这放弃了可用性。</p>
+    <p>反过来，如果分区后仍有一个合法多数派，写入通常可以继续。单个节点故障、或者五节点 ZooKeeper 掉一个节点，并不自动触发 C / A 二选一。真正要观察的是：网络是否切断了完成协调所必需的路径，以及这个副本组还能不能形成合法多数派。</p>
+    <div class="note">
+      <p><strong>ZooKeeper 不是“读永远最新”的 CP：</strong>ZooKeeper 常被简单标成 CP，但更准确的说法是：写经 leader 和多数派排序，失去多数派时新写无法确认。读默认不是线性一致，可能由本地副本返回旧状态。“不能保证正确就不响应”不能概括它的所有读操作。</p>
+    </div>
+
+    <h2>CAP 的边界与 PACELC</h2>
+    <p>CAP 的模型很窄，因此常被批评为“过于简化”。它主要分析网络分区，不刻画任意节点故障、多个分区，也没有回答正常运行时延迟和一致性的取舍；节点崩溃可以表现为不可通信，但 CAP 本身不是完整的故障模型。它也没有细分成线性一致、因果一致、最终一致等不同保证，更像一条不可能性边界，而不是系统分类表。</p>
+    <div class="note">
+      <p><strong>PACELC：</strong>如果发生分区（P），在可用性（A）和一致性（C）之间取舍；否则（E），在延迟（L）和一致性（C）之间取舍。正常时也一直有代价，只是问题从“分区时能不能响应”变成“响应得多快”。</p>
+      <p><strong>CAP 不是过时：</strong>它仍有价值，因为它明确划出“分区时不能同时线性一致且始终可用”。但它太粗，实际设计还要看每种操作的一致性模型、延迟目标、故障模型，以及分区期间如何降级。</p>
+    </div>
+    <p>同步复制通常提高一致性保证，但会增加写延迟；异步复制延迟更低，却可能在故障切换时丢掉尚未复制的已确认写。这些日常取舍归 PACELC 管，和“分区时选择 C 还是 A”是两个问题。</p>
+
+    <h2>ACID 的 C 与 CAP 的 C</h2>
+    <p>ACID 的 C 指应用不变式，例如账户余额不能为负、外键引用的行不能凭空消失。CAP 的 C 指多副本上的线性一致，也就是多个客户端看到的顺序像一个副本。两者只是碰巧都用了 consistency 这个词。ACID 的 C 与实现细节的讨论见<a href="../standalone/transactions.html">单机事务</a>。</p>
+
+    <h2>工程上怎么用</h2>
+    <ul class="plain">
+      <li><strong>按数据和操作决定保证，不按“整个系统”一刀切。</strong>支付、余额、库存扣减、唯一性约束、锁和 leader 选举通常需要线性一致或共识；目录、feed、统计展板等可以只要求最终一致或会话保证。</li>
+      <li><strong>同时看正常路径和故障路径。</strong>同步 quorum 提高一致性，但增加写延迟；异步复制降低延迟，却可能在切换时丢已确认写。这些取舍由 PACELC 展开；CAP 只覆盖其中分区时的 A / C 取舍。</li>
+      <li><strong>AP 不是“不做冲突解决”。</strong>分区期间继续接受写之后，仍要定义 LWW、CRDT、业务合并或人工处理，否则不保证收敛。</li>
+      <li><strong>把分区时的降级行为写清楚。</strong>拒绝写、只提供旧读、排队等待、切到另一个 Region，或者事后补偿，都会给用户不同的错误面。</li>
+      <li><strong>不要把一个标签当成架构结论。</strong>许多系统会在不同操作、不同表、不同部署上混用强一致、会话保证和最终一致，CP / AP 标签通常过于粗糙。</li>
+    </ul>
+
+    <div class="callout">
+      <p><strong>一句话：</strong>CAP 告诉你分区时做不到什么，PACELC 提醒你正常时也在付代价。选型还要落到具体操作和故障场景，不能只贴一个 CP / AP 标签。</p>
     </div>
   </section>
 
@@ -132,7 +203,15 @@
           <tr><th>保证</th><th>含义</th><th>典型问题 / 实现</th></tr>
         </thead>
         <tbody>
-          <tr><td>Read-your-writes</td><td>同一会话写完数据后，后续读操作能看到这次写</td><td>问题：写 leader，读落到没同步的 follower。实现：读走 leader；记录写位置（LSN / 事务号 / 版本）并等副本追上；多设备时由服务端集中保存写信息</td></tr>
+          <tr><td>Read-your-writes</td><td>同一会话写完数据后，后续读操作能看到这次写</td><td>
+            <strong>问题：</strong>写 leader，读落到没同步的 follower。
+            <strong>实现：</strong>
+            <ul>
+              <li>读走 leader</li>
+              <li>记录写位置（LSN / 事务号 / 版本）并等副本追上</li>
+              <li>多设备时由服务端集中保存写信息</li>
+            </ul>
+          </td></tr>
           <tr><td>Monotonic reads</td><td>一个会话一旦读到某个版本，后续读不会返回更旧的版本</td><td>问题：先读快副本、再读慢副本。实现：同一用户固定同一个副本；客户端 / 网关记录已见版本，拒绝更旧结果，或选进度不低于上次的副本</td></tr>
           <tr><td>Monotonic writes</td><td>同一个进程的写操作在其他副本上按顺序应用</td><td>需要复制 / 应用保持 per-process 顺序，或使用会话 token / 因果元数据；否则后写的可能先被看到</td></tr>
           <tr><td>Writes-follow-reads</td><td>如果会话读到了值 v，之后的写是在 v 的基础上继续，不会基于更旧的值覆盖掉它</td><td>需要把读到的版本带到后续写，或在服务端做版本检查；否则会出现“读到了新值，却用旧值覆盖”的写</td></tr>
@@ -225,8 +304,8 @@
           <tr><th>协议</th><th>核心思路</th><th>说明</th></tr>
         </thead>
         <tbody>
-          <tr><td>Paxos / Multi-Paxos</td><td>proposer / acceptor / learner；准备、承诺、接受阶段；多数派接受后值被选定</td><td>单值 Paxos 决定一个值；Multi-Paxos 为每条日志位置运行共识，用于复制日志；实践中需要处理 leader 选主和优化</td></tr>
-          <tr><td>Raft</td><td>leader 选举 + 日志复制 + 安全性；term、日志索引、commit index</td><td>把共识拆成更容易理解的模块；被 etcd、TiKV 等使用；读的一致性还需要 ReadIndex / lease 等读协议</td></tr>
+          <tr><td><a href="#paxos">Paxos / Multi-Paxos</a></td><td>proposer / acceptor / learner；准备、承诺、接受阶段；多数派接受后值被选定</td><td>单值 Paxos 决定一个值；Multi-Paxos 为每条日志位置运行共识，用于复制日志；实践中需要处理 leader 选主和优化</td></tr>
+          <tr><td><a href="#raft">Raft</a></td><td>leader 选举 + 日志复制 + 安全性；term、日志索引、commit index</td><td>把共识拆成更容易理解的模块；被 etcd、TiKV 等使用；读的一致性还需要 ReadIndex / lease 等读协议</td></tr>
           <tr><td>Zab</td><td>ZooKeeper 的原子广播；leader 选主、epoch、按顺序广播事务</td><td>保证事务按 leader 顺序交付；ZooKeeper 的写是线性一致的，读默认可能由本地副本处理，需要 sync / 一致性读选项</td></tr>
           <tr><td>Viewstamped Replication</td><td>primary-backup 模型，通过 view change 切换主节点</td><td>较早的共识协议；与 Raft 思路相近，原笔记将 viewstamp replication 列为解决复制一致性的方法之一</td></tr>
           <tr><td>State Machine Replication</td><td>确定性状态机 + 共识排序的日志；所有副本按同一顺序应用命令</td><td>不是单个协议，而是一种复制架构；Raft / Paxos / Zab 等可作为它的共识内核</td></tr>
@@ -248,6 +327,199 @@
       <p><strong>共识不等于“每写都追求最强一致性”。</strong>共识需要多次网络往返和多数派持久化，成本不低。很多系统只把共识用于元数据、选主、配置和关键提交，数据读取仍用本地副本 / 缓存；也有系统通过分区把共识组缩小（每个 range / partition 独立一组），在规模和一致性之间折中。</p>
       <p><strong>共识与线性一致：</strong>共识日志可以支撑线性一致操作，但并不自动等于线性一致读。读 leader 时还需要确认它仍是当前 leader（租约 / ReadIndex / quorum 读），否则网络分区中的旧 leader 可能返回过期值。</p>
     </div>
+  </section>
+
+  <section class="panel" id="panel-paxos" role="tabpanel" aria-labelledby="tab-paxos" tabindex="0" hidden>
+    <h2>Paxos 决定一个值，Multi-Paxos 决定日志</h2>
+    <p>Basic Paxos 用多数派让多个节点对<strong>一个值</strong>达成一致。把日志的每个位置看成一个 Paxos 实例，为每个位置选出一条命令，再加上稳定 leader、批量复制和流水线等工程优化，就是 Multi-Paxos 的常见形态。它不是“所有问题都能解决”的万能协议。</p>
+    <ul class="plain">
+      <li><strong>故障模型：</strong>只处理崩溃故障，不处理拜占庭故障。</li>
+      <li><strong>安全性与活性：</strong>安全性不依赖时钟。活性需要网络最终能通信，工程上还要处理选 leader、提案竞争和日志空洞。</li>
+      <li><strong>Basic Paxos 的范围：</strong>只决定一个值。复制状态机或实现日志，还需要实例管理、日志、快照和恢复。</li>
+      <li><strong>它不是事务协议：</strong>Paxos 能复制事务管理器的日志，但不等于提供 2PC、隔离级别或 ACID。</li>
+    </ul>
+
+    <figure class="fig">
+      <img src="../../assets/consistency/01.png" alt="Basic Paxos 两阶段：proposer 发送 Prepare 和 Accept，acceptor 返回 Promise 和 Accepted；acceptors 需要持久化 minProposal、acceptedProposal 和 acceptedValue。">
+      <figcaption>Basic Paxos 的 Prepare / Promise 与 Accept / Accepted。Acceptor 必须把 minProposal、acceptedProposal、acceptedValue 写入稳定存储。</figcaption>
+    </figure>
+
+    <h2>角色、编号与持久状态</h2>
+    <ul class="plain">
+      <li><strong>Proposer：</strong>提出提案，用提案编号标识一次尝试。</li>
+      <li><strong>Acceptor：</strong>对提案做承诺和接受。它按编号顺序工作，并记录自己见过的最高 accepted 提案。</li>
+      <li><strong>Learner：</strong>从 acceptor 得知已经被多数派接受的值。</li>
+    </ul>
+    <p>一个节点可以同时是 proposer、acceptor 和 learner。提案编号必须唯一且递增，常用 <code>(sequence, nodeId)</code> 生成。Acceptor 要把 <code>minProposal</code>、<code>acceptedProposal</code>、<code>acceptedValue</code> 持久化，否则重启后可能忘记承诺。</p>
+
+    <h2>两个阶段</h2>
+    <ol>
+      <li><strong>Prepare / Promise：</strong>proposer 发送 <code>Prepare(n)</code>。如果 n 大于 acceptor 已承诺的编号，acceptor 承诺不再接受更小的编号，并返回已经接受过的、编号最大的提案和值。</li>
+      <li><strong>Accept / Accepted：</strong>proposer 从多数派拿到回复后，必须采用回复中编号最大的 accepted value。如果没有 accepted value，才可以使用自己的初始值。然后发送 <code>Accept(n, value)</code>。acceptor 在编号不小于已承诺编号时接受它，否则拒绝。</li>
+      <li><strong>Learn：</strong>当多数派接受同一个 <code>(n, value)</code> 时，值就被选定。learner 可以从 acceptor 的回复或后续通知中得知结果。</li>
+    </ol>
+    <p><strong>为什么 accept 阶段必须采用已接受的值：</strong>如果之前的某个值已经被多数派接受，新 proposer 的 Prepare 多数派必然和那个多数派有交集。交集里的 acceptor 会返回已接受的值。忽略它就可能选出不同值，破坏安全性。</p>
+
+    <div class="note">
+      <p><strong>promise 不等于一定接受：</strong>如果 accept 到达前 acceptor 又收到更高编号的 Prepare，它会拒绝旧编号的 accept。这影响进度，不影响安全性。已经选定的值不能被改掉。</p>
+      <p><strong>同一实例只能决定一个值：</strong>如果值尚未被选定，proposer 可以换更大编号重试。如果值已经选定，后续提案必须遵守已接受值。需要决定下一个值（例如下一条日志）时，使用新的 Paxos 实例。</p>
+    </div>
+
+    <figure class="fig">
+      <img src="../../assets/consistency/02.png" alt="Paxos 标准流程时序：client 请求、proposer 发起 Prepare、多数派 Promise、Accept、多数派接受、learner 学习。">
+      <figcaption>标准路径：Prepare → Promise → Accept → Accepted → Learn。多数派接受同一个值时，值被选定。</figcaption>
+    </figure>
+
+    <h2>故障、竞争与活锁</h2>
+    <p>少数 acceptor 挂掉时，只要还有合法多数派，Paxos 仍能完成决定。proposer 在广播途中挂掉时，新 proposer 用更大编号重新 Prepare，并从回复中继承已经 accepted 的值。多个 proposer 同时竞争时，可能因为持续抬高编号而活锁：安全性没有问题，但系统一直没有进展。</p>
+    <figure class="fig">
+      <img src="../../assets/consistency/03.png" alt="Paxos 时序图：一个 acceptor 失联，其余多数派仍完成 Promise、Accept 和 Learn。">
+      <figcaption>一个 acceptor 失联：只要仍有合法多数派，Paxos 可以完成决定。</figcaption>
+    </figure>
+    <figure class="fig">
+      <img src="../../assets/consistency/04.png" alt="Paxos 时序图：proposer 在广播途中失败，新 proposer 用更大编号 Prepare，并继承已经 accepted 的值。">
+      <figcaption>proposer / leader 在广播途中失败：新 proposer 用更大编号重新 Prepare，已经 accepted 的值必须被继承。</figcaption>
+    </figure>
+    <figure class="fig">
+      <img src="../../assets/consistency/05.png" alt="Paxos 活锁时序图：旧 leader 和新 leader 交替用更大编号竞争，可能长期无法完成决定。">
+      <figcaption>活锁：两个 proposer 交替抬高编号，安全性不受影响，但系统可能一直没有进展。工程上常靠稳定 leader、退避和 batch 缓解。</figcaption>
+    </figure>
+
+    <h2>与 2PC / 3PC 的区别</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup>
+
+        <thead>
+          <tr><th>维度</th><th>2PC / 3PC</th><th>Paxos</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>目标</td><td>决定一个分布式事务是 commit 还是 abort</td><td>让多个节点对一个值达成一致，通常再扩展为日志</td></tr>
+          <tr><td>表决规则</td><td>2PC 需要所有参与者投 yes 才能 commit，3PC 增加 precommit 阶段</td><td>只要求多数派 accept，不要求所有 acceptor 同意</td></tr>
+          <tr><td>协调者 / proposer 故障</td><td>2PC 协调者故障可能让参与者进入 in-doubt 并阻塞；3PC 在它的假设下减少部分阻塞</td><td>proposer 故障后可以换编号重试，安全性依赖 quorum 交集。活性仍需网络最终可用</td></tr>
+          <tr><td>协议角色</td><td>原子提交协议，配合本地事务和资源管理器使用</td><td>共识协议，可用于复制日志、状态机、元数据或选主</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="note">
+      <p><strong>不要把 2PC / 3PC 当成 Paxos 的简化版：</strong>2PC / 3PC 解决的是分布式事务的原子提交，Paxos 解决的是多节点对一个决定达成一致。Spanner 这类系统会把 Paxos 复制和 2PC 组合使用：Paxos 复制每个 Paxos 组，跨组事务再走 2PC。细节见<a href="transactions.html">分布式事务</a>。</p>
+      <p><strong>Zab 不是 Basic Paxos 的实现：</strong>ZooKeeper 的 Zab 是 primary-backup 的原子广播协议，和 Paxos 在 quorum、leader 排序上相近，但不是标准 Paxos 的直接实现。ZooKeeper 的读默认可能由本地副本处理，也不等于“读永远最新”。</p>
+    </div>
+
+    <h2>工程边界</h2>
+    <ul class="plain">
+      <li><strong>不是拜占庭共识：</strong>节点必须按协议执行。如果节点可能伪造、篡改消息，需要 PBFT 或 PoS 等拜占庭容错协议。</li>
+      <li><strong>不是数据库事务：</strong>共识只负责把操作排成一个所有副本同意的顺序，事务隔离、约束和回滚仍由数据库层处理。</li>
+      <li><strong>锁和选主：</strong>可以用 Paxos 复制的状态机来保存锁 / 选主结果，但锁还需要租约、fencing token 和资源端校验。不要把一个 Basic Paxos 决定直接当作“永久互斥锁”。</li>
+      <li><strong>不保证活性：</strong>完全异步、会丢消息的网络中无法保证每次都终止，竞争和故障可能让共识暂停。实际系统依靠超时、随机退避、leader 和稳定网络假设来推进。</li>
+    </ul>
+  </section>
+
+  <section class="panel" id="panel-raft" role="tabpanel" aria-labelledby="tab-raft" tabindex="0" hidden>
+    <h2>Raft 把共识拆成三个模块</h2>
+    <p>Raft 的核心是 leader election、log replication 和 safety。它假设网络会延迟、分区、丢包、重复和重排，节点会发生崩溃故障，但不处理拜占庭故障。它的设计目标是让共识更容易理解和工程化，不是“所有一致性系统必须使用 Raft”。</p>
+    <figure class="fig">
+      <img src="../../assets/consistency/06.png" alt="Raft 角色转换：follower 超时成为 candidate，candidate 获得多数票成为 leader，发现更高 term 的服务器后回到 follower。">
+      <figcaption>Raft 的角色转换：follower 超时成为 candidate，candidate 获得多数票成为 leader。任期更大的服务器会让节点退回 follower。</figcaption>
+    </figure>
+
+    <h2>角色、term 与选举超时</h2>
+    <ul class="plain">
+      <li><strong>Leader：</strong>接收客户端写请求，向 follower 发 Heartbeat / AppendEntries，推进 commitIndex，并决定何时把日志应用到状态机。</li>
+      <li><strong>Follower：</strong>响应 leader 的心跳和日志复制，超时后发起选举。</li>
+      <li><strong>Candidate：</strong>发起选举，向其他节点请求投票；获得多数票后成为 leader。</li>
+    </ul>
+    <p><strong>term（任期）</strong>是单调递增的编号，用于区分不同的 leader 和选举轮次。每个 RPC 都携带 term：收到更大 term 的请求时，节点更新自己的 term 并转为 follower。随机化选举超时用于减少多个 candidate 同时竞争导致的 split vote。</p>
+
+    <h2>选主</h2>
+    <ol>
+      <li>follower 的选举超时到期后，term 加一，转为 candidate，先投自己一票。</li>
+      <li>向其他节点发送 <code>RequestVote</code>。每个节点在每个 term 最多投一票。</li>
+      <li>candidate 获得多数票，并且在这期间没有收到更高 term 的 RPC，就成为 leader，开始发送心跳。</li>
+      <li>如果选举超时或出现更高 term，candidate / leader 退回 follower，等待下一轮选举。</li>
+    </ol>
+    <p>投票条件里有一个关键限制：candidate 的日志必须至少和投票者一样新。比较时先看最后一条日志的 term，再看最后一条日志的 index。这个限制保证已经提交的日志不会在选主时丢失。</p>
+
+    <h2>RPC 关键字段</h2>
+    <div class="table-wrap">
+      <table class="thin table-fixed">
+<colgroup><col style="width:18%"><col style="width:52%"><col style="width:30%"></colgroup>
+
+        <thead>
+          <tr><th>RPC</th><th>请求关键字段</th><th>响应关键字段</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>RequestVote</td><td><code>term</code>、<code>candidateId</code>、<code>lastLogIndex</code>、<code>lastLogTerm</code></td><td><code>term</code>、<code>voteGranted</code></td></tr>
+          <tr><td>AppendEntries</td><td><code>term</code>、<code>leaderId</code>、<code>prevLogIndex</code>、<code>prevLogTerm</code>、<code>entries</code>、<code>leaderCommit</code></td><td><code>term</code>、<code>success</code>、<code>conflictIndex</code> / <code>conflictTerm</code>（实现优化）</td></tr>
+          <tr><td>InstallSnapshot</td><td><code>term</code>、<code>leaderId</code>、<code>lastIncludedIndex</code>、<code>lastIncludedTerm</code>、<code>offset</code>、<code>data</code>、<code>done</code></td><td><code>term</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>发送方先发 RPC，接收方处理后返回结果，发送方再更新本地状态：发 RequestVote 的 candidate 处理投票结果，发 AppendEntries 的 leader 处理 follower 的成功、失败、日志冲突或更高 term。</p>
+
+    <h2>日志复制</h2>
+    <p>leader 收到客户端命令后先追加到自己的日志，再通过 <code>AppendEntries</code> 复制给 follower。日志条目包含 term、index 和 command。leader 维护每个 follower 的 <code>nextIndex</code> 和 <code>matchIndex</code>。</p>
+    <div class="note">
+      <p><strong>一致性检查：</strong>AppendEntries 带上新条目之前的 <code>prevLogIndex</code> 和 <code>prevLogTerm</code>。follower 在自己日志里找不到相同 term 和 index 的前缀时拒绝请求，leader 再回退重试。</p>
+      <p><strong>冲突处理：</strong>leader 找到双方最后一个匹配的位置，让 follower 删除其后的冲突后缀，再追加 leader 的日志。follower 可能缺少日志、多出旧 term 的日志，或两者兼有。</p>
+    </div>
+    <figure class="fig">
+      <img src="../../assets/consistency/07.png" alt="Raft 日志示意：leader 和各 follower 的日志包含 term 和 index，committed entries 由多数派确认。">
+      <figcaption>日志条目由 term 和 index 定位。leader 与 followers 的日志可能不同，已经提交的前缀不能丢。</figcaption>
+    </figure>
+
+    <h2>复制状态机与提交规则</h2>
+    <p>复制的状态机由共识模块、日志和状态机组成。所有副本按相同顺序应用相同的日志命令，因此得到相同状态。leader 只有在一条日志被多数派持久化后，才能推进 <code>commitIndex</code>；follower 按 leader 发来的 <code>leaderCommit</code> 更新提交位置。</p>
+    <figure class="fig">
+      <img src="../../assets/consistency/08.png" alt="复制状态机架构：客户端把命令发给共识模块，共识模块写入日志，状态机按日志顺序应用命令。">
+      <figcaption>复制状态机架构：共识模块管理复制日志，状态机按相同顺序应用命令。日志用于故障恢复和追赶。</figcaption>
+    </figure>
+    <div class="note">
+      <p><strong>提交规则的关键细节：</strong>leader 不能仅凭“旧 term 的某条日志出现在多数派上”就推进 commitIndex。Raft 要求 leader 通过当前 term 的日志条目来推进提交；当前 term 的条目提交后，之前的条目也随之提交。这避免了旧 term 条目被错误地覆盖。</p>
+      <p><strong>日志匹配性质：</strong>如果两个日志在相同 index 的条目有相同 term，那么这两个条目之前的所有日志都相同。这个性质配合选主限制，保证已提交日志不会丢失。</p>
+    </div>
+
+    <h2>日志不一致的典型情况</h2>
+    <p>Raft 论文中的例子展示了 follower 可能缺少 leader 的日志、拥有 leader 没有的旧 term 日志，或者两种情况同时存在。leader 以双方最后一个匹配的前缀为准，让 follower 截断冲突后缀并补齐。</p>
+    <figure class="fig">
+      <img src="../../assets/consistency/09.png" alt="Raft 日志不一致示意：(a) 到 (f) 展示 follower 缺失日志、多出旧 term 日志或两者兼有的情况。">
+      <figcaption>可能缺失、可能多出、也可能两者兼有的 follower 日志。leader 的日志前缀用于纠正；未提交的冲突条目可以被覆盖，已提交条目不会丢。</figcaption>
+    </figure>
+    <ul class="plain">
+      <li><strong>follower / candidate 挂了：</strong>leader 会继续重试 AppendEntries。恢复后的节点按日志规则追赶。</li>
+      <li><strong>旧 leader 被隔离：</strong>旧 leader 可能继续向自己发送日志，但在收到更高 term 的响应后必须退回 follower。</li>
+      <li><strong>split vote：</strong>多个 candidate 同时竞选时可能分票，下一轮用随机超时降低再次碰撞的概率。</li>
+      <li><strong>网络分区：</strong>少数派一侧无法形成合法多数派，不能提交新日志；多数派一侧可以继续工作。</li>
+    </ul>
+
+    <h2>客户端与一致性读</h2>
+    <ul class="plain">
+      <li><strong>请求处理：</strong>客户端通常先发给 leader，非 leader 会拒绝或返回 leader 信息；超时后可以重试其他节点。请求可以带客户端 ID 和序列号，用于幂等 / 去重。</li>
+      <li><strong>线性一致读：</strong>常见做法是 ReadIndex：leader 先确认自己仍是当前 leader，并记录已提交位置，再等状态机应用到该位置后读。也可以通过租约读，但租约依赖有界的时钟漂移。</li>
+      <li><strong>提交空日志：</strong>一些实现（例如部分实验代码）通过提交一个当前 term 的空日志来建立提交位置。这是一种实现手段，不是 Raft 对所有读操作的自动保证。</li>
+      <li><strong>本地 / follower 读：</strong>不经过 leader 确认时，可能读到落后于提交点的状态。除非使用 ReadIndex、租约或外部一致性机制，否则不要把本地读当作线性一致。</li>
+    </ul>
+
+    <h2>日志压缩与快照</h2>
+    <p>日志不能无限增长，所以 Raft 周期性地生成快照。快照是<strong>本地日志压缩</strong>，包含截至 <code>lastIncludedIndex</code> / <code>lastIncludedTerm</code> 的状态机状态，不是分布式快照，也不是跨系统的 checkpoint。</p>
+    <ul class="plain">
+      <li>leader 发现某 follower 需要的日志已被压缩时，发送 <code>InstallSnapshot</code>；follower 接收后会替换 / 截断日志前缀，并更新快照元数据。</li>
+      <li>实现中会出现两套编号：真实的日志编号用于比较和通信（<code>lastApplied</code>、<code>commitIndex</code>、<code>prevLogIndex</code>、<code>nextIndex</code>、<code>matchIndex</code>），数组下标用于访问切片中的具体日志（例如 <code>logs[realIndex - lastIncludedIndex]</code>）。</li>
+      <li>快照和日志操作要保证崩溃后可以恢复；快照内容、日志、当前 term、投票信息都要按协议持久化。</li>
+    </ul>
+
+    <h2>成员变更</h2>
+    <p>运行时改变参与者集合必须避免“新旧配置没有交集，两边各选出一个 leader”的安全问题。Raft 论文提出 joint consensus：先进入同时包含旧配置和新配置的联合配置（<code>C_old,new</code>）。联合配置提交后，再切换到只包含新配置的 <code>C_new</code>。工程上也常见每次只增删一个成员的做法，但它需要严格的重叠和提交顺序。</p>
+    <p>成员变更还会影响 quorum 大小、日志复制、快照和 leader 位置。变更期间不能简单重启整个集群。</p>
+
+    <h2>实现与边界</h2>
+    <ul class="plain">
+      <li><strong>不是拜占庭算法：</strong>Raft 假设节点按协议执行，不能防止伪造或篡改消息。</li>
+      <li><strong>不是事务：</strong>Raft 只给操作排序，不提供跨 key 的隔离、约束、回滚和多语句事务。</li>
+      <li><strong>不是线性一致的自动保证：</strong>写入经过多数派提交不等于读自动最新，读路径还需要 ReadIndex、租约或一致读协议。</li>
+      <li><strong>依赖多数派：</strong>失去多数派时不能提交新日志，系统会牺牲可用性；Raft 也无法在网络分区时让两侧都接受写。</li>
+      <li><strong>工程重点：</strong>广播时间应远小于选举超时，选举超时应远小于机器平均故障间隔（<code>broadcastTime ≪ electionTimeout ≪ MTBF</code>）。时间参数、持久化和日志索引实现是最容易出错的部分。</li>
+    </ul>
   </section>
 
   <section class="panel" id="panel-eventual" role="tabpanel" aria-labelledby="tab-eventual" tabindex="0" hidden>
@@ -301,6 +573,11 @@
     </ul>
     <p>满足这些性质后，副本无需“先选主再写”，也不需要为每一次合并做协调；只要信息最终都传播到，就会收敛。DDB global tables 的 LWW 可以建模为 LWW-Register；购物车因为“加商品”是集合并集，可以建模为 Set / OR-Set 一类 CRDT；版本向量本身用于检测并发，是构造合并规则的基础，不是完整的数据类型。</p>
 
+    <div class="note">
+      <p><strong>强最终一致不等于线性一致：</strong>CRDT 保证的是“见过同一组更新的副本最终得到相同状态”。它不保证所有副本在任意时刻读到相同值，也不保证读写有实时全序；合并前的中间读可能看到不同状态。</p>
+      <p><strong>合并之外还要传播：</strong>CRDT 不承诺更新一定到达。系统仍需要最终传播、反熵或可靠广播。op-based 需要因果顺序、幂等或恰好一次投递；state-based 通常靠周期性同步和 anti-entropy 合并状态。</p>
+    </div>
+
     <h2>两种实现形态</h2>
     <div class="table-wrap">
       <table class="thin table-fixed">
@@ -319,14 +596,71 @@
       </table>
     </div>
 
+    <h2>一个直观例子：并发加元素</h2>
+    <figure class="fig narrow">
+      <img src="../../assets/consistency/10.png" alt="两个副本并发 add Cat 和 add Dog，同步后都得到集合 {Cat, Dog}。">
+      <figcaption>两个副本并发 add Cat / add Dog，交换后取并集，最终都得到 <code>{Cat, Dog}</code>。这是 G-Set 型 CRDT 的基础行为。</figcaption>
+    </figure>
+
     <h2>常见 CRDT 数据结构</h2>
-    <ul class="plain">
-      <li><strong>G-Counter：</strong>只增计数器，每个副本维护自己的计数，合并时逐分量取最大再求和。</li>
-      <li><strong>PN-Counter：</strong>正向和反向两个 G-Counter，支持增减；合并后得到最终计数值。</li>
-      <li><strong>LWW-Register：</strong>带时间戳的单值寄存器，保留时间戳最大的写；实现简单但会丢并发写。</li>
-      <li><strong>OR-Set / 2P-Set：</strong>支持增删的集合；OR-Set 用 observed-remove 记录元素的新增，2P-Set 删除后不能重新添加，删除语义要按业务选。</li>
-      <li><strong>购物车 / 协作文档：</strong>购物车商品集合作并集；协作文档（如 Yjs / Automerge 一类实现）使用操作 CRDT / 序列 CRDT 保持文本编辑收敛。</li>
-    </ul>
+    <h3>Counter</h3>
+    <p><strong>Op-based counter：</strong>副本直接广播 increment / decrement 操作。加法满足交换律和结合律，所以操作到达顺序可以不同。但加法不幂等，传输需要因果顺序、幂等或恰好一次语义；重复应用会多算。</p>
+    <p><strong>G-Counter（Grow-only Counter）：</strong>每个副本维护一个向量，只在“自己”的分量上加一。合并时对每个分量取最大值，查询时求和。它只能增加，但状态大小随副本数增长。</p>
+    <div class="crdt-figs">
+      <figure class="fig">
+        <img src="../../assets/consistency/11.png" alt="Op-based counter：两个副本分别 INCR 3 和 DECR 1，同步后都得到 2。">
+        <figcaption>Op-based counter：操作满足交换律和结合律，但加法不幂等。</figcaption>
+      </figure>
+      <figure class="fig">
+        <img src="../../assets/consistency/12.png" alt="G-Counter：每个副本维护自己的分量，合并时逐分量取最大，查询时求所有分量之和。">
+        <figcaption>G-Counter：逐分量取最大合并，查询时求和。A 加 1、B 加 3 后合并得到 4。</figcaption>
+      </figure>
+    </div>
+    <p><strong>PN-Counter：</strong>用一个 G-Counter 记录正向增加，再用一个 G-Counter 记录负向减少。合并时分别合并，查询值为正向总和减负向总和。它支持增减，但删除 / 回退仍表现为增量。</p>
+
+    <h3>Register</h3>
+    <p><strong>LWW-Register：</strong>每次写入都带一个时间戳，合并时保留时间戳最大的值。它实现简单，但依赖一个全序时间戳；并发写只能留下一个赢家。时间依赖墙钟时，时钟偏移可能让较晚发生的写输给较早的写。</p>
+    <figure class="fig">
+      <img src="../../assets/consistency/13.png" alt="LWW Register 时间线：多个副本写入不同值时，按时间戳保留最大时间戳的结果。">
+      <figcaption>LWW-Register：用时间戳决定保留哪个写。它收敛，但会丢弃并发写；时间戳的生成方式决定结果是否符合业务预期。</figcaption>
+    </figure>
+
+    <h3>Set</h3>
+    <p><strong>Set 的删除冲突：</strong>一个副本 add，另一个副本 remove，如果没有额外元信息，两个副本在同步后可能得到不同的最终集合。所以支持删除的 CRDT 需要记录“谁观察到了哪些新增”，或规定删除与新增的优先级。</p>
+    <figure class="fig narrow">
+      <img src="../../assets/consistency/14.png" alt="Set 并发 add 与 remove 的冲突：两个副本同步后会得到不同结果，因此需要额外元信息。">
+      <figcaption>add 与 remove 并发时的冲突。没有额外元信息，集合结果会因操作顺序不同而不同。</figcaption>
+    </figure>
+
+    <p><strong>G-Set（Grow-Only Set）：</strong>只支持 add，合并就是集合并集。更新天然满足交换、结合、幂等；删除要么不支持，要么转到支持删除的集合类型。</p>
+
+    <h3>2P-Set</h3>
+    <p><strong>2P-Set（Two-Phase Set）：</strong>用两个 G-Set 表示：A 记录添加过的元素，R 记录删除过的元素。元素在 A 中且不在 R 中时才算存在。问题是被删除的元素永远不能再添加，R 还会一直保留墓碑。</p>
+    <figure class="fig narrow">
+      <img src="../../assets/consistency/15.png" alt="2P-Set：A 集合记录添加，R 集合记录删除；查询时要求元素在 A 中且不在 R 中。">
+      <figcaption>2P-Set：A 与 R 两个集合。删除后不能重新加入，删除记录长期占用空间。</figcaption>
+    </figure>
+
+    <h3>LWW-element-Set</h3>
+    <p><strong>LWW-element-Set：</strong>给每个元素维护更新时间戳，用时间戳决定该元素处于“存在”还是“已删除”状态。它解决了 2P-Set 不能重新添加的问题，但仍然依赖时间戳的全序；并发 add / remove 的赢家由时间决定，时钟偏差会影响结果。</p>
+    <figure class="fig narrow">
+      <img src="../../assets/consistency/16.png" alt="LWW-element-Set：给元素附加时间戳，删除时也带时间戳；查询按时间戳判断元素是否存在。">
+      <figcaption>LWW-element-Set：每个元素带时间戳，按时间戳比较新增和删除。它仍然是用 LWW 做冲突解决。</figcaption>
+    </figure>
+
+    <h3>OR-Set</h3>
+    <p><strong>OR-Set（Observed-Remove Set）：</strong>每次 add 都给元素生成一个唯一 tag，remove 只删除当前副本已经观察到的那些 tag。并发的 add(e) 使用不同 tag，所以即使另一个副本同时 remove(e)，这个新增仍会保留，通常称为“add wins”。</p>
+    <figure class="fig">
+      <img src="../../assets/consistency/17.png" alt="OR-Set：每次 add 生成唯一 tag，remove 删除已观察到的 tag；并发 add 和 remove 时，未被观察到的 tag 仍保留。">
+      <figcaption>OR-Set：remove 只删除已观察到的 tag；并发 add 的 tag 会保留，因此语义是 add wins。代价是 tag 会增长，需要垃圾回收。</figcaption>
+    </figure>
+    <div class="note">
+      <p><strong>同一次删除为什么可能“复活”：</strong>如果副本 B 新增了元素，A 没有看到这个新增就执行 remove，A 只删除了它见过的 tag。之后 A、B 同步，B 的 tag 仍然存在，元素会重新出现。这是 OR-Set 的 add-wins 语义，不是实现 bug。</p>
+      <p><strong>tag 不一定非要用墙钟时间戳：</strong>时间戳可以作为唯一 tag 的一部分，但纯时间戳可能碰撞，也依赖时钟。工程上常用随机数、节点 ID、逻辑时间戳等组合，再按空间和垃圾回收成本做取舍。把时间戳 tag 直接等同于 LWW 语义也不正确。</p>
+      <p><strong>状态增长：</strong>OR-Set 的每个 add 都产生 tag。重复 add / remove、同步恢复后，tag 需要压缩或清理；否则内存、传输和合并成本会越来越大。</p>
+    </div>
+
+    <p><strong>协作文档：</strong>Yjs / Automerge 一类实现使用操作 CRDT / 序列 CRDT，让多人在离线或并发编辑后按规则合并。购物车等“加商品”可以建模为集合；但“库存不能超过 N”“余额不能为负”这类业务不变量仍需要协调。</p>
 
     <h2>CRDT 的边界</h2>
     <ul class="plain">
@@ -411,7 +745,7 @@
       <li><strong>用 quorum 证明线性一致：</strong>多数派读写只保证一定条件下的集合相交，还需要版本、顺序、合法 leader / 读协议；并发写、sloppy quorum、成员变化都会破坏简单论证。</li>
       <li><strong>把“最终一致”当成“最终会正确”：</strong>收敛依赖冲突解决规则；没有规则就可能长期不一致，LWW 可能丢写，合并规则错误可能收敛到错误状态。</li>
       <li><strong>以为因果一致会自动收敛：</strong>因果一致只保留因果顺序，并发写没有先后关系；它们最终取哪个值仍要由 LWW、CRDT 或业务规则决定。</li>
-      <li><strong>把 CAP 理解成“三选二”：</strong>CAP 的取舍发生在网络分区时；没有分区时一致性和可用性可以同时成立。不同系统在分区时可能选 CP 或 AP，或提供可调选项。</li>
+      <li><strong>把 CAP 理解成“三选二”：</strong>CAP 的取舍发生在网络分区时；没有分区时一致性和可用性可以同时成立。不同系统在分区时可能选 CP 或 AP，或提供可调选项。详见<a href="#cap">CAP 与 PACELC</a>。</li>
       <li><strong>把 LWW 当成“无冲突”：</strong>LWW 是冲突解决策略，代价是丢弃写；时钟偏差还可能让因果上更晚的写被丢掉。需要不丢数据时，选择 CRDT / 合并 / 用户解决。</li>
       <li><strong>用墙钟时间决定分布式顺序：</strong>节点时钟有偏差，时间戳不能直接代表 happens-before；使用逻辑时钟 / 版本向量、HLC 或有界误差的 TrueTime，并明确网络延迟的影响。</li>
       <li><strong>以为 FLP 说明共识不可用：</strong>FLP 说明完全异步、确定性模型下不能同时保证安全性和所有执行都终止；实际协议在部分同步 / 超时 / 随机化假设下提供活性，安全性优先。</li>
@@ -426,8 +760,8 @@
   </section>
 
   <footer class="doc-foot">
-    <p>来源：《一致性和共识专题》与《分布式数据最终一致性实现》（有道云笔记 · 链接所在目录）。《一致性和共识专题》的 3 张原图属于复制延迟 / 冲突部分，已放入<a href="replication.html">复制</a>篇（<code>assets/replication/</code>）；本页按“问题 → 方案 → 代价 → 系统选择”重排并补全。</p>
-    <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener">Raft 论文</a>、<a href="https://lamport.azurewebsites.net/pubs/paxos-simple.pdf" target="_blank" rel="noopener">Paxos Made Simple</a>、<a href="https://www.usenix.org/legacy/event/atc10/tech/full_papers/Hunt.pdf" target="_blank" rel="noopener">ZooKeeper 论文</a>、<a href="https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html" target="_blank" rel="noopener">ZooKeeper 文档</a>、<a href="https://etcd.io/docs/v3.8/learning/api_guarantees/" target="_blank" rel="noopener">etcd API guarantees</a>、<a href="https://developer.hashicorp.com/consul/docs/architecture/consensus" target="_blank" rel="noopener">Consul consensus</a>、<a href="https://www.usenix.org/system/files/conference/osdi12/osdi12-final-16.pdf" target="_blank" rel="noopener">Spanner OSDI 2012</a>、<a href="https://www.cockroachlabs.com/docs/stable/architecture/overview.html" target="_blank" rel="noopener">CockroachDB architecture</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>、<a href="https://link.springer.com/chapter/10.1007/978-3-642-24550-3_29" target="_blank" rel="noopener">Conflict-Free Replicated Data Types</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GlobalTables.html" target="_blank" rel="noopener">DynamoDB global tables</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Cassandra guarantees</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/replication/" target="_blank" rel="noopener">Redis replication</a>。</p>
+    <p>来源：《一致性和共识专题》《分布式数据最终一致性实现》（有道云笔记 · 链接所在目录）、《CAP原理》（有道云笔记 · 分布式算法，2026-12-27 并入；原笔记已删除，内容保留）、《Paxos》《Raft》《CRDT》（有道云笔记 · 分布式算法，2026-12-27 并入）。《一致性和共识专题》的 3 张原图属于复制延迟 / 冲突部分，已放入<a href="replication.html">复制</a>篇（<code>assets/replication/</code>）；Paxos / Raft / CRDT 的原图放在 <code>assets/consistency/01–17.png</code>；本页按“问题 → 方案 → 代价 → 系统选择”重排并补全。</p>
+    <p>参考：<a href="https://dataintensive.net/" target="_blank" rel="noopener">Designing Data-Intensive Applications</a>、<a href="https://dl.acm.org/doi/10.1145/564585.564601" target="_blank" rel="noopener">Gilbert &amp; Lynch: Brewer's Conjecture</a>、<a href="https://doi.org/10.1109/MC.2012.37" target="_blank" rel="noopener">Brewer: CAP Twelve Years Later</a>、<a href="https://arxiv.org/abs/1509.05393" target="_blank" rel="noopener">A Critique of the CAP Theorem</a>、<a href="https://www.cs.umd.edu/~abadi/papers/abadi-pacelc.pdf" target="_blank" rel="noopener">Abadi: PACELC</a>、<a href="https://raft.github.io/raft.pdf" target="_blank" rel="noopener">Raft 论文</a>、<a href="https://lamport.azurewebsites.net/pubs/paxos-simple.pdf" target="_blank" rel="noopener">Paxos Made Simple</a>、<a href="https://www.usenix.org/legacy/event/atc10/tech/full_papers/Hunt.pdf" target="_blank" rel="noopener">ZooKeeper 论文</a>、<a href="https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html" target="_blank" rel="noopener">ZooKeeper 文档</a>、<a href="https://etcd.io/docs/v3.8/learning/api_guarantees/" target="_blank" rel="noopener">etcd API guarantees</a>、<a href="https://developer.hashicorp.com/consul/docs/architecture/consensus" target="_blank" rel="noopener">Consul consensus</a>、<a href="https://www.usenix.org/system/files/conference/osdi12/osdi12-final-16.pdf" target="_blank" rel="noopener">Spanner OSDI 2012</a>、<a href="https://www.cockroachlabs.com/docs/stable/architecture/overview.html" target="_blank" rel="noopener">CockroachDB architecture</a>、<a href="https://docs.pingcap.com/tidb/stable/tidb-architecture" target="_blank" rel="noopener">TiDB architecture</a>、<a href="https://link.springer.com/chapter/10.1007/978-3-642-24550-3_29" target="_blank" rel="noopener">Conflict-Free Replicated Data Types</a>、<a href="https://www.usenix.org/system/files/atc22-elhemali.pdf" target="_blank" rel="noopener">DynamoDB 2022</a>、<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GlobalTables.html" target="_blank" rel="noopener">DynamoDB global tables</a>、<a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/guarantees.html" target="_blank" rel="noopener">Cassandra guarantees</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/replication/" target="_blank" rel="noopener">Redis replication</a>。</p>
   </footer>
 
 </main>
