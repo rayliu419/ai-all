@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>数据存储选型 — 系统设计</title>
+<title>数据存储选型 — 业务系统非功能性</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
@@ -489,7 +489,7 @@ img { max-width: 100%; border-radius: 6px; display: block; margin: 12px auto; }
 </table>
 
 <div class="warning-box">
-  <strong>代价：</strong>多一份数据就多一份一致性责任——同步延迟、补偿任务、双写失败的处理。旁路索引的一致性方案（Outbox / CDC）见 <a href="microservices-read-query.html">微服务 Read Query 处理</a> 与 <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a>。
+  <strong>代价：</strong>多一份数据就多一份一致性责任——同步延迟、补偿任务、双写失败的处理。旁路索引的一致性方案（Outbox / CDC）见 <a href="../biz-system-functional/microservices-read-query.html">微服务 Read Query 处理</a> 与 <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a>。
 </div>
 
 <!-- ============ 6 ============ -->
@@ -601,7 +601,7 @@ $$L = \lambda \times W$$
 
 <div class="footer">
   <p><strong>数据存储选型</strong> — 整理自内部笔记《业务系统 - 组件选型》，并依据 TiDB / AnalyticDB / pgvector / RocksDB 现行资料勘误。</p>
-  <p>延伸阅读：<a href="caching-and-messaging.html">缓存与消息队列选型</a> · <a href="data-processing-and-olap.html">数据处理与 OLAP</a> · <a href="microservices-read-query.html">微服务 Read Query 处理</a> · <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a> · <a href="DB-switch.html">DB 切换</a></p>
+  <p>延伸阅读：<a href="caching-and-messaging.html">缓存与消息队列选型</a> · <a href="data-processing-and-olap.html">数据处理与 OLAP</a> · <a href="../biz-system-functional/microservices-read-query.html">微服务 Read Query 处理</a> · <a href="../storage-internal/fundamentals/problems/geo-replication.html">Geo Replication</a> · <a href="DB-switch.html">DB 切换</a></p>
 </div>
 
 <script>

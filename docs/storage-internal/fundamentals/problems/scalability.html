@@ -116,7 +116,7 @@
       <li><strong>实例：</strong>无状态服务实例 + 就绪 / 存活探针；支持优雅下线、连接 drain、健康检查；根据指标扩缩容。</li>
       <li><strong>共享依赖：</strong>数据库、Redis、消息队列、认证 / 配置中心必须各自可扩展或有容量上限；否则前端实例再多也会堵在这里。</li>
       <li><strong>异步化：</strong>把非关键 / 慢路径放到队列，计算 worker 无状态、可水平扩展；队列本身要支持分区和背压。</li>
-      <li><strong>缓存：</strong>读多场景用缓存 / CDN 减少源端压力，但缓存一致性另有代价（见<a href="../../../system-design/caching-and-messaging.html">缓存</a>）。</li>
+      <li><strong>缓存：</strong>读多场景用缓存 / CDN 减少源端压力，但缓存一致性另有代价（见<a href="../../../biz-system-non-functional/caching-and-messaging.html">缓存</a>）。</li>
     </ol>
 
     <h2>加实例不等于线性扩容</h2>
@@ -156,7 +156,7 @@
         <tbody>
           <tr><td>Sharding（Z 轴）</td><td>数据容量、跨分片的聚合读写吞吐；让数据分布在更多节点</td><td>单分片热点、跨分片查询 / 事务、全局一致性；不自动提供高可用</td><td>分区算法、routing、重平衡、数据迁移、跨分片操作</td></tr>
           <tr><td>Replication（副本）</td><td>数据安全 / 可用性、读扩展（只读副本 / 本地读）；多副本可以承受节点故障</td><td>写吞吐通常不会随副本数线性增加；单个分片 leader / quorum 仍可能瓶颈</td><td>写放大、网络、存储、复制延迟、冲突和/或选主</td></tr>
-          <tr><td>Cache（缓存）</td><td>热点读的延迟和读吞吐，减少源端负载</td><td>不增加源数据的写入能力，也不提供主数据持久化</td><td>不一致、失效、穿透 / 击穿 / 雪崩（见<a href="../../../system-design/caching-and-messaging.html">缓存</a>）</td></tr>
+          <tr><td>Cache（缓存）</td><td>热点读的延迟和读吞吐，减少源端负载</td><td>不增加源数据的写入能力，也不提供主数据持久化</td><td>不一致、失效、穿透 / 击穿 / 雪崩（见<a href="../../../biz-system-non-functional/caching-and-messaging.html">缓存</a>）</td></tr>
           <tr><td>Multi-cluster / cell</td><td>突破单集群规模、降低故障影响范围、支持地域 / 租户隔离</td><td>全局一致性、跨集群查询 / 事务，跨集群路由</td><td>运维、复制、成本、跨集群延迟和一致性</td></tr>
         </tbody>
       </table>
@@ -304,7 +304,7 @@
           <tr><td>TiDB / TiKV</td><td>Z</td><td>Region 按 key 范围分片；Raft 复制；PD 调度 / 分裂 / 合并 / 负载均衡</td><td>跨 region 事务成本、协调 / 事务、PD 调度、热 region；见系统案例</td></tr>
           <tr><td>HDFS</td><td>Z + 块副本</td><td>大文件切 block，DataNode pipeline 复制；NameNode 管理元数据</td><td>NameNode 元数据 / 内存 / 请求、小文件；HA 是另一套机制</td></tr>
           <tr><td>SQS / Kinesis</td><td>中间件分片 / 配额</td><td>SQS 标准队列 / FIFO；Kinesis shard / 分区；按服务配额扩展</td><td>有状态中间件的吞吐上限、顺序、积压、成本；应用扩容不等于中间件自动扩容</td></tr>
-          <tr><td>CDN / 缓存</td><td>读扩展</td><td>边缘 / 内存副本；减少源站读</td><td>不增加写容量；失效、回源、源站仍是瓶颈；见<a href="../../../system-design/caching-and-messaging.html">缓存</a></td></tr>
+          <tr><td>CDN / 缓存</td><td>读扩展</td><td>边缘 / 内存副本；减少源站读</td><td>不增加写容量；失效、回源、源站仍是瓶颈；见<a href="../../../biz-system-non-functional/caching-and-messaging.html">缓存</a></td></tr>
         </tbody>
       </table>
     </div>

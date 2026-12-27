@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Generate diagrams for the component-selection notes.
 
-Output: docs/system-design/images/*.png (high-DPI PNGs)
+Output: docs/biz-system-non-functional/images/*.png (high-DPI PNGs)
 
-Run:  venv/bin/python docs/system-design/generate_diagrams.py
+Run:  venv/bin/python docs/biz-system-non-functional/generate_diagrams.py
 """
 
 import os

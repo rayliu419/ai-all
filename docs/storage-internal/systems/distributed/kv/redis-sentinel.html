@@ -208,7 +208,7 @@ sentinel parallel-syncs mymaster 1</code></pre>
       <p><strong>它不是 Redis Cluster：</strong>Sentinel 解决“master 挂了谁来接”的高可用问题，不负责把 key 分到多个 master。Redis Cluster 用 hash slot 分片并由集群节点自己处理故障转移，客户端会收到 MOVED / ASK；两套机制不能混着描述。</p>
     </div>
 
-    <p>相关页面：<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../../system-design/DB-switch.html">DB 切换</a>、<a href="../../../../system-design/high-availability.html">高可用设计模式</a>。</p>
+    <p>相关页面：<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../../biz-system-non-functional/DB-switch.html">DB 切换</a>、<a href="../../../../biz-system-non-functional/high-availability.html">高可用设计模式</a>。</p>
   </section>
 
   <section class="panel" id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" tabindex="0" hidden>
@@ -262,7 +262,7 @@ sentinel parallel-syncs mymaster 1</code></pre>
 
     <h2>版本与来源</h2>
     <p>Sentinel 2 是当前文档描述的版本，自 Redis 2.8 起随 Redis 发布；Sentinel 1（Redis 2.6）已废弃。阅读旧资料时，注意把 Sentinel 的主从故障转移和 Redis Cluster 的 slot 重定向分开。</p>
-    <p>相关页面：<a href="hbase.html">HBase</a>、<a href="cassandra.html">Cassandra</a>、<a href="dynamodb.html">DynamoDB</a>、<a href="../../landscape.html">分布式存储系统总览</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../../../system-design/DB-switch.html">DB 切换</a>。</p>
+    <p>相关页面：<a href="hbase.html">HBase</a>、<a href="cassandra.html">Cassandra</a>、<a href="dynamodb.html">DynamoDB</a>、<a href="../../landscape.html">分布式存储系统总览</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../../../biz-system-non-functional/DB-switch.html">DB 切换</a>。</p>
   </section>
 
   <footer class="doc-foot">
@@ -271,7 +271,7 @@ sentinel parallel-syncs mymaster 1</code></pre>
     <ul class="plain" style="margin:.3rem 0 0;padding-left:1.1rem">
       <li>Redis：<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/" target="_blank" rel="noopener">High availability with Redis Sentinel</a>。本页的 SDOWN / ODOWN、quorum、leader 选举、副本选择与配置传播均参照该文档。</li>
       <li>Redis：<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/replication/" target="_blank" rel="noopener">Replication</a>、<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/scaling/" target="_blank" rel="noopener">Scale with Redis Cluster</a>。</li>
-      <li>相关：<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../../system-design/DB-switch.html">DB 切换</a>、<a href="../../../../system-design/high-availability.html">高可用设计模式</a>、<a href="../../../../system-design/caching-and-messaging.html">缓存与消息队列选型</a>。</li>
+      <li>相关：<a href="../../../fundamentals/problems/replication.html">复制</a>、<a href="../../../fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../../fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>、<a href="../../../../biz-system-non-functional/DB-switch.html">DB 切换</a>、<a href="../../../../biz-system-non-functional/high-availability.html">高可用设计模式</a>、<a href="../../../../biz-system-non-functional/caching-and-messaging.html">缓存与消息队列选型</a>。</li>
     </ul>
   </footer>
 

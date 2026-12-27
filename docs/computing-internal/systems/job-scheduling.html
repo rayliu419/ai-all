@@ -179,7 +179,7 @@ WHERE NextExecution = 1641082500
 
     <h2>重复执行是常态</h2>
     <p>源笔记问：如果 worker 只是数据库更新有问题，但任务其实执行了，怎么办？它给出的答案是正确的方向：任务需要幂等，或者自己检查是否属于重复执行。更完整的做法是让调度系统传递唯一的执行 id，执行器用持久化的执行状态、去重表或事务性输出判重。调度器能保证的是“至少调度一次”，不能替业务保证“副作用恰好发生一次”。</p>
-    <p>这也是为什么 <a href="../../system-design/idempotency.html">幂等性</a> 页面应该和本页一起读：幂等不是调度器的重试开关，而是任务与输出端共同承担的协议。</p>
+    <p>这也是为什么 <a href="../../biz-system-non-functional/idempotency.html">幂等性</a> 页面应该和本页一起读：幂等不是调度器的重试开关，而是任务与输出端共同承担的协议。</p>
   </section>
 
   <section class="panel" id="panel-dag" role="tabpanel" aria-labelledby="tab-dag" tabindex="0" hidden>
@@ -247,7 +247,7 @@ WHERE NextExecution = 1641082500
 
     <h2>源笔记最值得保留的两句话</h2>
     <p>第一，调度器分片的是工作分配，不是业务状态；worker 会加入和退出，所以分配要能被重新计算。第二，至少一次交付不等于任务只执行一次，失败检测有误判，任务必须能在重复执行下保持正确。</p>
-    <p>相关页面：<a href="mapreduce.html">MapReduce</a>（master / worker 的批处理调度）、<a href="flink.html">Flink</a>（JobManager / TaskManager）、<a href="../../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../system-design/idempotency.html">微服务中的幂等性</a>、<a href="../../system-design/high-availability.html">高可用设计模式</a>。</p>
+    <p>相关页面：<a href="mapreduce.html">MapReduce</a>（master / worker 的批处理调度）、<a href="flink.html">Flink</a>（JobManager / TaskManager）、<a href="../../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a>、<a href="../../storage-internal/fundamentals/problems/transactions.html">分布式事务</a>、<a href="../../biz-system-non-functional/idempotency.html">微服务中的幂等性</a>、<a href="../../biz-system-non-functional/high-availability.html">高可用设计模式</a>。</p>
   </section>
 
   <footer class="doc-foot">
@@ -267,7 +267,7 @@ WHERE NextExecution = 1641082500
       <li>PostgreSQL：<a href="https://www.postgresql.org/docs/current/ltree.html" target="_blank" rel="noopener">ltree</a>；递归查询见 <a href="https://www.postgresql.org/docs/current/queries-with.html" target="_blank" rel="noopener">WITH Queries</a>。</li>
       <li>Airflow 的 <a href="https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dags.html" target="_blank" rel="noopener">DAGs</a>、Argo 的 <a href="https://argo-workflows.readthedocs.io/en/latest/" target="_blank" rel="noopener">Argo Workflows</a>，以及 Kubernetes 的 <a href="https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/" target="_blank" rel="noopener">CronJob</a>。</li>
       <li>Spark：<a href="https://spark.apache.org/docs/latest/job-scheduling.html" target="_blank" rel="noopener">Job Scheduling</a>；Quartz：<a href="https://www.quartz-scheduler.org/documentation/" target="_blank" rel="noopener">Documentation</a>。</li>
-      <li>相关：<a href="../../system-design/idempotency.html">微服务中的幂等性</a>、<a href="../../system-design/high-availability.html">高可用设计模式</a>、<a href="../../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
+      <li>相关：<a href="../../biz-system-non-functional/idempotency.html">微服务中的幂等性</a>、<a href="../../biz-system-non-functional/high-availability.html">高可用设计模式</a>、<a href="../../storage-internal/fundamentals/problems/membership-and-failure.html">成员与故障检测</a>。</li>
     </ul>
   </footer>
 

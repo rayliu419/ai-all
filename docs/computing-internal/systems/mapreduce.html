@@ -90,7 +90,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
 
     <h2>一个数据流视角</h2>
     <p>可以把 MapReduce 看成“受限的两阶段数据流”：固定只有 map 和 reduce 两段，阶段之间必须经过 shuffle。Spark 把“两阶段”扩展成了可组合的 DAG，Flink 进一步把有界输入和持续输入都放进同一套数据流模型。它们都保留了 MapReduce 的两个重要概念：按 key 分区和 shuffle，但不再把“每次都必须落盘”当成唯一路径。</p>
-    <p>相关页面：<a href="../../storage-internal/systems/distributed/distributed-fs/hdfs.html">HDFS</a> 解释了 block 与副本，<a href="../../storage-internal/systems/distributed/distributed-fs/gfs.html">GFS</a> 解释了这类批处理文件系统的设计前提，<a href="../../system-design/data-processing-and-olap.html">数据处理与 OLAP</a> 把批处理放回更大的数据架构里。</p>
+    <p>相关页面：<a href="../../storage-internal/systems/distributed/distributed-fs/hdfs.html">HDFS</a> 解释了 block 与副本，<a href="../../storage-internal/systems/distributed/distributed-fs/gfs.html">GFS</a> 解释了这类批处理文件系统的设计前提，<a href="../../biz-system-non-functional/data-processing-and-olap.html">数据处理与 OLAP</a> 把批处理放回更大的数据架构里。</p>
   </section>
 
   <section class="panel" id="panel-shuffle" role="tabpanel" hidden aria-labelledby="tab-shuffle" tabindex="0">
@@ -226,7 +226,7 @@ pre code { background: none; padding: 0; font-size: inherit; }
 
     <h2>今天的定位</h2>
     <p>MapReduce 的新增使用场景已经相对有限，但它仍是理解分布式批处理的基准：输入切分、分区排序、shuffle、重跑和 speculative execution 都能在它身上看清楚。后来系统的改进也多是针对它的固定成本做扩展：减少落盘、合并阶段、复用中间结果、统一批流，以及把调度从作业内提升为独立的资源管理。</p>
-    <p>相关页面：<a href="flink.html">Flink：流式计算引擎</a>、<a href="../algorithms/distributed-snapshot.html">分布式快照</a>、<a href="../../system-design/data-processing-and-olap.html">数据处理与 OLAP</a>、<a href="../../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</p>
+    <p>相关页面：<a href="flink.html">Flink：流式计算引擎</a>、<a href="../algorithms/distributed-snapshot.html">分布式快照</a>、<a href="../../biz-system-non-functional/data-processing-and-olap.html">数据处理与 OLAP</a>、<a href="../../storage-internal/fundamentals/problems/consistency-and-consensus.html">一致性与共识</a>。</p>
   </section>
 
   <footer class="doc-foot">

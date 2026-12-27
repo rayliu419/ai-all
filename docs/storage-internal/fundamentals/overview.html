@@ -393,12 +393,12 @@
           <tr><td>一致性哈希</td><td>分布式问题 → Routing 与分区</td><td>不新开页；环元数据放置、Chord finger table、迁移与在途写</td></tr>
           <tr><td>分布式事务协议</td><td>分布式问题 → 分布式事务</td><td>不新开页；2PC / 3PC 图、故障与阻塞分析，校正 preCommit 属于 3PC</td></tr>
           <tr><td>Gossip / 分布式经典算法</td><td>分布式问题 → 成员与故障检测</td><td>不新开页；新增 Gossip tab，补 Lamport 时钟图和版本向量 / read repair 例子</td></tr>
-          <tr><td>分布式快照 / 限流算法</td><td>计算内核 / 系统设计 → 流量治理</td><td>分布式快照已在 computing-internal；限流算法并入 system-design/traffic-management.html</td></tr>
+          <tr><td>分布式快照 / 限流算法</td><td>计算内核 / 系统设计 → 流量治理</td><td>分布式快照已在 computing-internal；限流算法并入 biz-system-non-functional/traffic-management.html</td></tr>
           <tr><td>sharding专题</td><td>分布式问题 → routing 与分区</td><td>正文与 5 张原图一起迁；补重平衡、二级索引、请求路由</td></tr>
           <tr><td>事务与隔离总结</td><td>分布式问题 → 事务与隔离；单机问题 → 单机事务与隔离</td><td>ACID / 异常 / 隔离 / 单机实现归单机；2PC、saga、outbox 归分布式事务</td></tr>
-          <tr><td>缓存在系统设计中的作用</td><td>系统设计 → 缓存与消息队列选型</td><td>并入 system-design：保留原图与考虑点，补 cache-aside、write-through、TTL、穿透 / 击穿 / 雪崩</td></tr>
+          <tr><td>缓存在系统设计中的作用</td><td>系统设计 → 缓存与消息队列选型</td><td>并入 biz-system-non-functional：保留原图与考虑点，补 cache-aside、write-through、TTL、穿透 / 击穿 / 雪崩</td></tr>
           <tr><td>scalability专题</td><td>分布式问题 → 扩展性</td><td>Scale Cube、存储的扩展、auto-scale、多集群</td></tr>
-          <tr><td>系统性能优化总结</td><td>系统设计 → 性能优化</td><td>移至 system-design；按“先找瓶颈 → 方向 → 手段 → 瓶颈清单”重排</td></tr>
+          <tr><td>系统性能优化总结</td><td>系统设计 → 性能优化</td><td>移至 biz-system-non-functional；按“先找瓶颈 → 方向 → 手段 → 瓶颈清单”重排</td></tr>
           <tr><td>分布式交叉大图 / 流式系统</td><td>第 3 层（systems）</td><td>跨系统地图和流式存储案例，不进第 2 层</td></tr>
           <tr><td>leveldb / MIT simpleDB / MySQL / MySQL实现ACID</td><td>第 3 层单机案例</td><td>第 2 层只在讲文件格式、存储引擎、单机事务时引用，不重复整篇迁移</td></tr>
         </tbody>
@@ -409,7 +409,7 @@
     <ul class="plain">
       <li>本页：第 2 层通用原理总览（单机 vs 分布式、问题—方案地图、系统速览、分工）。</li>
       <li>已出：<a href="standalone/storage.html">单机存储</a>、<a href="standalone/wal.html">WAL</a>、<a href="standalone/responsibilities.html">单机职责</a>、<a href="standalone/transactions.html">单机事务与隔离</a>、<a href="standalone/storage-patterns.html">单机存储常见套路</a>、<a href="problems/routing-and-partitioning.html">Routing 与分区</a>、<a href="problems/replication.html">复制</a>、<a href="problems/geo-replication.html">Geo Replication</a>、<a href="problems/consistency-and-consensus.html">一致性与共识</a>、<a href="problems/transactions.html">分布式事务</a>、<a href="problems/membership-and-failure.html">成员与故障检测</a>、<a href="problems/scalability.html">扩展性</a>。</li>
-      <li><strong>第 2 层已全部迁完。</strong>缓存、性能两篇按内容归属移至系统设计（<a href="../../system-design/caching-and-messaging.html">缓存与消息队列选型</a>、<a href="../../system-design/performance.html">性能优化</a>）；下一步是第 3 层系统案例。</li>
+      <li><strong>第 2 层已全部迁完。</strong>缓存、性能两篇按内容归属移至系统设计（<a href="../../biz-system-non-functional/caching-and-messaging.html">缓存与消息队列选型</a>、<a href="../../biz-system-non-functional/performance.html">性能优化</a>）；下一步是第 3 层系统案例。</li>
       <li>第 3 层：系统案例会展开本页“系统速览”的每一行；第 1 层 Linux 已暂停。</li>
     </ul>
 
